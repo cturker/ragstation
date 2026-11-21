@@ -60,4 +60,36 @@ describe("Semaphore", () => {
     semaphore.release();
     assert.equal(semaphore.inUse, 0);
   });
+  it("waiting callers of different tenants take turns; one tenant's burst does not go first as a block", async () => {
+    const semaphore = new Semaphore(1);
+    await semaphore.acquire(1000);
+    const order: string[] = [];
+    const wait = (name: string, tenant: string) => semaphore.acquire(1000, { fairnessKey: tenant }).then(() => {
+      order.push(name);
+      semaphore.release();
+    });
+    const all = [wait("a1", "A"), wait("a2", "A"), wait("a3", "A"), wait("b1", "B"), wait("b2", "B")];
+    assert.equal(semaphore.waiting, 5);
+    semaphore.release();
+    await Promise.all(all);
+    assert.deepEqual(order, ["a1", "b1", "a2", "b2", "a3"]);
+    assert.equal(semaphore.inUse, 0);
+    assert.equal(semaphore.waiting, 0);
+  });
+
+  it("an aborted caller leaves its tenant's queue without disturbing the others", async () => {
+    const semaphore = new Semaphore(1);
+    await semaphore.acquire(1000);
+    const controller = new AbortController();
+    const gone = semaphore.acquire(1000, { fairnessKey: "A", abortSignal: controller.signal });
+    const kept = semaphore.acquire(1000, { fairnessKey: "B" });
+    controller.abort();
+    await assert.rejects(gone, (error: unknown) => error instanceof Error && error.name === "AbortError");
+    assert.equal(semaphore.waiting, 1);
+    semaphore.release();
+    await kept;
+    assert.equal(semaphore.inUse, 1);
+    semaphore.release();
+    assert.equal(semaphore.inUse, 0);
+  });
 });

@@ -43,9 +43,11 @@ readiness:
 cleanup:
   retentionMs: 3600000              # how long retired indexes are kept before deletion
 limits:
-  maxConcurrentEmbeddings: 5        # query embeddings at once (shared by every collection and tenant)
-  maxConcurrentGenerations: 2       # answer generations at once
+  maxConcurrentEmbeddings: 5        # query embeddings at once, per embedding model / service (tenants take turns)
+  maxConcurrentGenerations: 2       # answer generations at once, per chat service + model (tenants take turns)
   queueTimeoutMs: 30000             # longer wait for a free slot: 503 MODEL_BACKPRESSURE + Retry-After
+  maxConcurrentIndexJobs: 2         # index jobs running at once; more wait in a queue (status queued)
+  maxConcurrentDocumentBatches: 1   # document embedding calls in flight per external service + model (built-in: always 1)
 rateLimit:
   enabled: true
   windowMs: 60000
@@ -54,6 +56,7 @@ adminAuth:
   enabled: false                    # see docs/admin_auth.md
 observability:
   includeDebugTimings: false        # adds debug.latency to query/retrieve responses
+  logRetentionDays: null            # delete operational log entries older than N days (also the audit log!); null = keep all
 sampleCollection:
   enabled: true                     # create and index "Sample documents" on the very first start
 uploads:

@@ -347,7 +347,9 @@ export function renderRuntimeCard(grid, runtime) {
     queues.forEach((queue) => {
         const busy = queue.busyWith ? `busy with ${BUSY_LABELS[queue.busyWith] ?? queue.busyWith}` : "idle";
         const waiting = `${formatCount(queue.queued?.query)} searches and ${formatCount(queue.queued?.document)} indexing batches waiting`;
-        addRow(`Embedding ${queue.target?.model ?? "-"}`, `${queue.state}, ${busy}; ${waiting}`);
+        const service = queue.target?.serviceId ? ` (${queue.target.serviceId})` : "";
+        const jobs = queue.waitingJobs ? `, from ${formatCount(queue.waitingJobs)} index job${queue.waitingJobs === 1 ? "" : "s"}` : "";
+        addRow(`Embedding ${queue.target?.model ?? "-"}${service}`, `${queue.state}, ${busy}; ${waiting}${jobs}`);
     });
 
     const jobs = runtime.indexJobs;
@@ -357,7 +359,10 @@ export function renderRuntimeCard(grid, runtime) {
     }
 
     (Array.isArray(runtime.limits) ? runtime.limits : []).forEach((limit) => {
-        const label = limit.kind === "generation" ? "Answer generation slots" : limit.kind === "embedding" ? "Query embedding slots" : `${limit.kind} slots`;
+        const kind = limit.kind === "generation" ? "Answer generation slots" : limit.kind === "embedding" ? "Query embedding slots" : `${limit.kind} slots`;
+        // Limits are per target (model, and the service it runs on).
+        const target = limit.target ? [limit.target.model, limit.target.serviceId].filter(Boolean).join(" @ ") : "";
+        const label = target ? `${kind}, ${target}` : kind;
         addRow(label, `${formatCount(limit.inUse)} of ${formatCount(limit.limit)} in use, ${formatCount(limit.waiting)} waiting`);
     });
 

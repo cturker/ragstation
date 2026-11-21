@@ -129,6 +129,10 @@ export const configSchema = z.object({
     maxConcurrentGenerations: z.number().int().positive().default(2),
     /** How long a request may wait for a free embedding or generation slot before 503 MODEL_BACKPRESSURE. */
     queueTimeoutMs: z.number().int().positive().default(30000),
+    /** Index jobs that run at once; more wait in a queue (queued, with a queuePosition). */
+    maxConcurrentIndexJobs: z.number().int().positive().default(2),
+    /** Document embedding calls in flight at once per external embedding service + model (built-in: always 1). */
+    maxConcurrentDocumentBatches: z.number().int().positive().default(1),
   }).strict().optional(),
   rateLimit: z.object({
     enabled: z.boolean().default(true),
@@ -138,6 +142,8 @@ export const configSchema = z.object({
   adminAuth: adminAuthSchema.default(defaultAdminAuthConfig),
   observability: z.object({
     includeDebugTimings: z.boolean().default(false),
+    /** Delete operational log entries (which also feed the audit log) older than this many days; unset = keep all. */
+    logRetentionDays: z.number().int().positive().nullable().default(null),
   }).strict().optional(),
   /** On the very first start (no collection ever created), create and index a sample collection. */
   sampleCollection: z.object({
@@ -348,11 +354,15 @@ export function resolveConfig(
     maxConcurrentGenerations: rawConfig.limits?.maxConcurrentGenerations ?? 2,
     /** Wait for a free slot only; ragTimeoutMs bounds the work itself. */
     queueTimeoutMs: rawConfig.limits?.queueTimeoutMs ?? 30000,
+    maxConcurrentIndexJobs: rawConfig.limits?.maxConcurrentIndexJobs ?? 2,
+    maxConcurrentDocumentBatches: rawConfig.limits?.maxConcurrentDocumentBatches ?? 1,
     rateLimitEnabled: rawConfig.rateLimit?.enabled ?? true,
     rateLimitWindowMs: rawConfig.rateLimit?.windowMs ?? 60000,
     rateLimitMaxRequestsPerWindow: rawConfig.rateLimit?.maxRequestsPerWindow ?? 60,
     adminAuth: rawConfig.adminAuth ?? defaultAdminAuthConfig,
     includeDebugTimings: rawConfig.observability?.includeDebugTimings ?? false,
+    /** null: operational logs (and the audit log) are kept forever. */
+    logRetentionDays: rawConfig.observability?.logRetentionDays ?? null,
     sampleCollectionEnabled: rawConfig.sampleCollection.enabled,
     /** Uploads collections live in `<uploadsDir>/<collection id>`; folder collections never scan it. */
     uploadsDir: path.resolve(cwd, UPLOADS_DIR),

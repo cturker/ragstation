@@ -25,6 +25,7 @@ export type IndexJobEventStage =
   | "cancelled";
 export type IndexJobEventCode =
   | "JOB_QUEUED"
+  | "JOB_WAITING_FOR_SLOT"
   | "JOB_RUNNING"
   | "TARGET_RECORD_CREATED"
   | "PHYSICAL_COLLECTION_CREATING"
@@ -442,10 +443,18 @@ export interface CollectionRegistry {
   /** A running job's "still alive" mark (every JOB_HEARTBEAT_INTERVAL_MS); no-op once the job has finished. */
   recordIndexJobHeartbeat(jobId: string): Promise<void>;
   /**
-   * Fails queued/running jobs with no heartbeat (or, for older rows, no update) for staleThresholdMs:
-   * their process stopped or crashed. The collection goes back to its active index.
+   * Fails running jobs with no heartbeat (or, for older rows, no update) for staleThresholdMs: their process
+   * stopped or crashed. The collection goes back to its active index. Queued jobs are never failed here: they
+   * have not started, and the job runner resumes them (listQueuedJobIds).
    */
   failStaleJobs(staleThresholdMs: number): Promise<number>;
+  /**
+   * Queued jobs of every tenant, oldest first. `staleBefore` (ISO time): only those with no heartbeat (or, without
+   * one, no update) since then, i.e. not held by a running job runner. Optional so test doubles can leave it out.
+   */
+  listQueuedJobIds?(options?: { staleBefore?: string }): Promise<string[]>;
+  /** Deletes operational log entries (also the audit log's source) older than `before` (ISO time); returns how many. */
+  deleteOperationalLogsBefore?(before: string): Promise<number>;
   getPhysicalCollection(name: string): Promise<PhysicalCollectionRecord | null>;
   
   createPhysicalCollectionRecord(input: {

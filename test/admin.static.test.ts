@@ -433,6 +433,15 @@ describe("admin panel static contract", () => {
     assert.equal(js.split("canReindexFromJob(job)").length - 1, 3);
   });
 
+  it("shows a waiting job's queue position and message as the server reports them", async () => {
+    const js = await readAdminScripts();
+    assert.ok(js.includes("`Queue position ${job.queuePosition}`"));
+    assert.ok(js.includes("`Queue position ${job.queuePosition}: ${job.progress?.message"));
+    // The panel never counts the jobs ahead itself.
+    assert.ok(!/queuePosition\s*[-+]\s*1/.test(js));
+    assert.ok(!js.includes("maxConcurrentIndexJobs -"));
+  });
+
   it("loads each collection independently and says when the server is slow", async () => {
     const js = await readAdminScripts();
     // A slow readiness request of one collection never holds back another one: in-flight is per collection.

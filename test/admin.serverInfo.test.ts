@@ -100,8 +100,11 @@ describe("server facts for API clients", () => {
       queueTimeoutMs: runtimeConfig.queueTimeoutMs,
       maxConcurrentEmbeddings: runtimeConfig.maxConcurrentEmbeddings,
       maxConcurrentGenerations: runtimeConfig.maxConcurrentGenerations,
-      maxConcurrentIndexJobs: null,
+      maxConcurrentIndexJobs: runtimeConfig.maxConcurrentIndexJobs,
+      maxConcurrentDocumentBatches: runtimeConfig.maxConcurrentDocumentBatches,
     });
+    assert.equal(body.limits.maxConcurrentIndexJobs, 2, "default: two index jobs at once");
+    assert.equal(body.limits.maxConcurrentDocumentBatches, 1);
     const ollama = body.servicePresets.find((preset: any) => preset.id === "ollama");
     assert.deepEqual(ollama.kinds, ["embedding", "chat"]);
     assert.equal(ollama.apiKeyRequired, false);

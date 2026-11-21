@@ -546,6 +546,18 @@ async function promptAdvancedConfig(rawConfig: RawConfig): Promise<PromptedConfi
             rawConfig.limits?.queueTimeoutMs ?? 30000,
             positiveInteger,
           ),
+          maxConcurrentIndexJobs: await promptNumber(
+            rl,
+            "limits.maxConcurrentIndexJobs",
+            rawConfig.limits?.maxConcurrentIndexJobs ?? 2,
+            positiveInteger,
+          ),
+          maxConcurrentDocumentBatches: await promptNumber(
+            rl,
+            "limits.maxConcurrentDocumentBatches",
+            rawConfig.limits?.maxConcurrentDocumentBatches ?? 1,
+            positiveInteger,
+          ),
         },
         rateLimit: {
           enabled: await promptBoolean(
@@ -573,6 +585,8 @@ async function promptAdvancedConfig(rawConfig: RawConfig): Promise<PromptedConfi
             "observability.includeDebugTimings",
             rawConfig.observability?.includeDebugTimings ?? false,
           ),
+          // Not asked: kept as it is in the file (off unless set by hand).
+          logRetentionDays: rawConfig.observability?.logRetentionDays ?? null,
         },
         sampleCollection: rawConfig.sampleCollection,
         uploads: rawConfig.uploads,

@@ -350,6 +350,9 @@ describe("admin auth routes", () => {
       adminAuth,
       registry: {
         listVisibleCollections: async () => [],
+        // GET /v1/admin/runtime lists only the tenant's own services.
+        listEmbeddingServices: async () => [],
+        listChatServices: async () => [],
       } as any,
     });
 

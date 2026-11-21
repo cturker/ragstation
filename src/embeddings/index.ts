@@ -1,5 +1,4 @@
 import { Embeddings } from "@langchain/core/embeddings";
-import { OpenAIEmbeddings } from "@langchain/openai";
 import type { RagCollection } from "../collections/types.js";
 import type { ResolvedConfig } from "../config.js";
 import {
@@ -8,6 +7,15 @@ import {
   type FetchLike,
 } from "../providers/openaiCompatible.js";
 import { BuiltinEmbeddings, isBuiltinModelCached, type QueryEmbeddingHooks } from "./builtin.js";
+import { createOpenAICompatibleBackend, OpenAICompatibleEmbeddings } from "./openaiCompatibleEmbeddings.js";
+import {
+  clearEmbeddingSchedulers,
+  EmbeddingScheduler,
+  embeddingSchedulers,
+  getEmbeddingScheduler,
+  type DocumentRequestOptions,
+  type EmbeddingSchedulerStatus,
+} from "./scheduler.js";
 import {
   BUILTIN_EMBEDDING_BATCH_SIZE,
   OPENAI_COMPATIBLE_EMBEDDING_BATCH_SIZE,
@@ -17,6 +25,7 @@ import {
   type EmbeddingProvider,
 } from "./models.js";
 
+export { EmbeddingHttpError, OpenAICompatibleEmbeddings } from "./openaiCompatibleEmbeddings.js";
 export { BuiltinModelLoadError, builtinModelRuntimeStates, clearLoadedBuiltinModels, closeBuiltinModels, isBuiltinModelCached } from "./builtin.js";
 export type { BuiltinModelRuntimeState, EmbeddingWaitReason, QueryEmbeddingHooks } from "./builtin.js";
 export * from "./models.js";
@@ -113,29 +122,41 @@ function createOpenAICompatibleEmbeddings(
   runtimeConfig: ResolvedConfig,
   target: EmbeddingTarget,
   fetchImpl?: FetchLike,
-): OpenAIEmbeddings {
+  schedulerKey?: string,
+): OpenAICompatibleEmbeddings {
   const connection = connectionForTarget(runtimeConfig, target);
   if (!connection) {
     throw notConfiguredError(target);
   }
 
-  const baseFetch = fetchImpl ?? fetch;
-  return new OpenAIEmbeddings({
+  const backend = createOpenAICompatibleBackend({
     model: target.model,
+    baseUrl: connection.baseUrl,
     apiKey: connection.apiKey ?? PLACEHOLDER_API_KEY,
-    configuration: {
-      baseURL: connection.baseUrl,
-      // Redirects are not followed (as in the GET /models checks): document text and the key only go to the
-      // URL the admin entered; a redirect fails as an HTTP error instead.
-      fetch: ((url: Parameters<FetchLike>[0], init?: Parameters<FetchLike>[1]) =>
-        baseFetch(url, { ...init, redirect: "manual" })) as FetchLike,
-    },
-    // The SDK defaults to base64, which some local servers do not support.
-    encodingFormat: "float",
-    stripNewLines: false,
+    timeoutMs: runtimeConfig.ragTimeoutMs,
+    fetch: fetchImpl,
+  });
+  const createScheduler = () => new EmbeddingScheduler(backend, {
+    exclusive: false,
+    maxConcurrentDocumentBatches: runtimeConfig.maxConcurrentDocumentBatches,
+  });
+  // One scheduler per service and model, shared by every collection that uses them (tests with their own fetch get
+  // a private one).
+  const scheduler = schedulerKey
+    ? getEmbeddingScheduler(
+      schedulerKey,
+      { provider: "openai-compatible", model: target.model, serviceId: connection.serviceId },
+      createScheduler,
+    )
+    : createScheduler();
+  return new OpenAICompatibleEmbeddings({
+    model: target.model,
+    baseUrl: connection.baseUrl,
+    apiKey: connection.apiKey ?? PLACEHOLDER_API_KEY,
+    timeoutMs: runtimeConfig.ragTimeoutMs,
     batchSize: OPENAI_COMPATIBLE_EMBEDDING_BATCH_SIZE,
-    maxRetries: 1,
-    timeout: runtimeConfig.ragTimeoutMs,
+    scheduler,
+    fetch: fetchImpl,
   });
 }
 
@@ -156,13 +177,46 @@ export async function embedQueryWithStages(
   text: string,
   hooks: QueryEmbeddingHooks = {},
 ): Promise<number[]> {
-  if (embeddings instanceof BuiltinEmbeddings) return embeddings.embedQuery(text, hooks);
+  if (embeddings instanceof BuiltinEmbeddings || embeddings instanceof OpenAICompatibleEmbeddings) {
+    return embeddings.embedQuery(text, hooks);
+  }
   hooks.onStart?.();
   return embeddings.embedQuery(text);
 }
 
+/**
+ * Embeds one document batch of an index job: through the target's scheduler (round-robin between jobs, removed
+ * from the queue when `signal` aborts) when the embeddings have one, else a plain embedDocuments call.
+ */
+export async function embedDocumentBatch(
+  embeddings: Embeddings,
+  texts: string[],
+  options: DocumentRequestOptions = {},
+): Promise<number[][]> {
+  if (embeddings instanceof BuiltinEmbeddings || embeddings instanceof OpenAICompatibleEmbeddings) {
+    return embeddings.embedDocumentBatch(texts, options);
+  }
+  return embeddings.embedDocuments(texts);
+}
+
+export type ExternalEmbeddingQueueState = {
+  target: { provider: "openai-compatible"; model: string; serviceId: string | null };
+  status: EmbeddingSchedulerStatus;
+};
+
+/** The schedulers of external embedding services (GET /v1/admin/runtime); built-in models are listed separately. */
+export function externalEmbeddingQueueStates(): ExternalEmbeddingQueueState[] {
+  return embeddingSchedulers()
+    .filter((entry) => entry.target.provider === "openai-compatible")
+    .map((entry) => ({
+      target: { provider: "openai-compatible" as const, model: entry.target.model, serviceId: entry.target.serviceId },
+      status: entry.scheduler.status(),
+    }));
+}
+
 export function clearEmbeddingInstances(): void {
   instances.clear();
+  clearEmbeddingSchedulers("openai-compatible|");
 }
 
 export function getEmbeddings(
@@ -192,7 +246,7 @@ export function getEmbeddings(
   if (!instance) {
     instance = target.provider === "builtin"
       ? new BuiltinEmbeddings({ model: target.model, cacheDir: embedding.cacheDir })
-      : createOpenAICompatibleEmbeddings(runtimeConfig, target);
+      : createOpenAICompatibleEmbeddings(runtimeConfig, target, undefined, key);
     instances.set(key, instance);
   }
   return instance;

@@ -126,13 +126,14 @@ Server facts a client needs to build its UI, so it never keeps its own copy of t
     "queueTimeoutMs": 30000,
     "maxConcurrentEmbeddings": 5,
     "maxConcurrentGenerations": 2,
-    "maxConcurrentIndexJobs": null
+    "maxConcurrentIndexJobs": 2,
+    "maxConcurrentDocumentBatches": 1
   }
 }
 ```
 
 - `uploads.maxFileSizeBytes` comes from `uploads.maxFileSizeMb`.
-- `limits` are the request limits from the config (`limits.*`): how long a retrieve/query may wait for a free slot, and how many query embeddings and answer generations run at once (shared by every collection and tenant). `maxConcurrentIndexJobs` is `null` while index jobs are not limited (each one starts at once).
+- `limits` are the limits from the config (`limits.*`): how long a retrieve/query may wait for a free slot; how many query embeddings run at once per embedding model/service and answer generations per chat service/model (waiting requests of different tenants take turns); how many index jobs run at once (`maxConcurrentIndexJobs`, more wait in a queue); and how many document embedding calls an external embedding service gets at once (`maxConcurrentDocumentBatches`; a built-in model always runs one call at a time).
 - `servicePresets` are starting points for `POST /v1/admin/embedding-services` and `POST /v1/admin/chat-services` (`kinds` says which fit). Their URLs assume the backend runs in Docker and the service on the same computer; outside Docker use `localhost`.
 
 ### `GET /v1/admin/runtime`
@@ -146,13 +147,18 @@ What the server is busy with right now, read from its live queues, limits and jo
       "target": { "provider": "builtin", "model": "onnx-community/embeddinggemma-2-ONNX", "serviceId": null },
       "state": "ready",
       "busyWith": "document",
-      "queued": { "query": 1, "document": 3 }
+      "queued": { "query": 1, "document": 3 },
+      "waitingJobs": 2
     }
   ],
-  "indexJobs": { "running": 1, "queued": 0, "maxConcurrent": null },
+  "indexJobs": { "running": 2, "queued": 1, "maxConcurrent": 2 },
   "limits": [
-    { "kind": "embedding", "target": null, "inUse": 1, "waiting": 0, "limit": 5 },
-    { "kind": "generation", "target": null, "inUse": 0, "waiting": 0, "limit": 2 }
+    {
+      "kind": "embedding",
+      "target": { "provider": "builtin", "model": "onnx-community/embeddinggemma-2-ONNX", "serviceId": null },
+      "inUse": 1, "waiting": 0, "limit": 5
+    },
+    { "kind": "generation", "target": { "serviceId": "server", "model": "gemma3:4b" }, "inUse": 0, "waiting": 0, "limit": 2 }
   ],
   "process": {
     "cpuPercent": 142.3,
@@ -165,11 +171,11 @@ What the server is busy with right now, read from its live queues, limits and jo
 }
 ```
 
-- `embeddingQueues`: every built-in model this process has started (`state` `loading`, `ready` or `stopped`), what it is embedding now (`busyWith`: `query` = a search, `document` = an index job's batch, `null` = idle) and what waits. Searches go before indexing batches, so a search waits for at most the batch that is running. External embedding services have no queue in the server; their requests only pass `limits`.
-- `indexJobs`: index jobs this server process runs (the CLI indexer runs in its own process and is not counted). `queued` is `0` and `maxConcurrent` `null` while jobs are not limited.
-- `limits`: the query embedding and answer generation slots. `target: null` means the limit is shared by every embedding (or chat) target and tenant.
+- `embeddingQueues`: one scheduler per embedding target this process has used: every built-in model (`state` `loading`, `ready` or `stopped`) and every external service + model (`state` always `ready`). `busyWith` is what it embeds now (`query` = searches, `document` = an index job's batch, `null` = idle), `queued` what waits and `waitingJobs` how many index jobs have batches waiting. Searches go first and searches that wait together are embedded in one call; document batches take turns by job. A built-in model runs one call at a time, so a search waits for at most the batch that is running.
+- `indexJobs`: index jobs this server process runs and the ones waiting for a slot (`limits.maxConcurrentIndexJobs`). The CLI indexer runs in its own process and is not counted.
+- `limits`: the query embedding and answer generation slots, one entry per target used since the server started: embedding `target` = `{ provider, model, serviceId }` (`serviceId` `null` for built-in models, `"server"` for the service from config), generation `target` = `{ serviceId, model }`.
 - `process`: measured inside the server process. `cpuPercent` is the share of one core used (user + system, all threads, so the built-in model's worker counts and the value can exceed 100); `eventLoopLagMs` is how late the main thread's timers fired (a high `p99` or `max` means the HTTP thread was blocked, for example while a large document is parsed). CPU and lag cover the last ~10 seconds, sampled once a second; the first read after the server started has no window yet and shows 0. `rssMb` and `heapUsedMb` are current.
-- Built-in models and limits are shared by every tenant, so they appear as counts; the response never names another tenant's collections, jobs or services.
+- Built-in models and the `"server"` services are shared by every tenant, so they appear as counts; another tenant's services are not listed at all, and the response never names another tenant's collections or jobs.
 
 ### `GET /v1/admin/models`
 
@@ -1001,6 +1007,7 @@ Example response:
         },
         "collectionExists": true,
         "isLatestForCollection": true,
+        "queuePosition": null,
         "progress": {
           "step": 5,
           "stepCount": 6,
@@ -1039,6 +1046,7 @@ Notes:
 - Response includes the `targetPhysicalCollection`, which is useful for operational troubleshooting.
 - A queued or running job has `progress`, summarized by the server from its events: `step` and `stepCount` (build step, or `null` before the first one), `percent` (0-100 or `null`), `message` (the last step reported), `indexedFileCount` (files with indexable content, once the source is read) and `chunkCount` (once chunking is done). Clients show it as is; finished jobs have no `progress`. It also has `stage` (inside step 5: `"embedding"` or `"writing"`, otherwise `null`), `itemsCompleted`, `itemsTotal` and `unit` (taken from the latest event that reports progress) and `updatedAt` (when that event was recorded; shows that a slow job is still alive). All of these are always present and `null` when not known.
 - Every job (here and in the list) has two server-computed booleans: `collectionExists` (the job's collection still exists for the tenant; `false` once it was deleted) and `isLatestForCollection` (no newer job, by `createdAt` and then `id`, exists for the same collection, whatever its status). A client offers "re-index" on a `failed` job only when both are `true`: re-indexing starts a new job from the collection's current settings (`POST /v1/admin/collections/:collectionId/reindex`); it does not repeat the old job.
+- `queuePosition` (server-computed): for a `queued` job that waits for a free slot (`limits.maxConcurrentIndexJobs`), its place in the queue (`1` = next to start); `null` for every other job. While it waits, its `progress.message` says how many jobs are ahead of it, for example `"Waiting for 2 other index jobs (2 run at a time)."`, and its events include `JOB_WAITING_FOR_SLOT`. Jobs start in queue order; cancelling a queued job takes it out of the queue. Queued jobs survive a server restart and are resumed in their order.
 - A succeeded job has `indexedFileCount` (files indexed), `documentCount` (loaded document parts: a PDF gives one per page, so this is not the number of files) and `chunkCount`.
 
 ### `GET /v1/admin/jobs/:jobId/events`

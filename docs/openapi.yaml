@@ -225,7 +225,8 @@ paths:
             EMBEDDING_PROVIDER_NOT_CONFIGURED (the collection uses the openai-compatible provider but
             embedding.baseUrl is not configured), EMBEDDING_PROVIDER_UNREACHABLE (the embedding service cannot be
             reached, or the built-in model cannot be downloaded or loaded), MODEL_BACKPRESSURE (timeout, abort,
-            overload or embedding queue timeout), COLLECTION_INDEXING, or COLLECTION_STORAGE_INCONSISTENT.
+            overload or embedding queue timeout), COLLECTION_INDEXING (details { collectionId, jobStatus: queued |
+            running | null, queuePosition }), or COLLECTION_STORAGE_INCONSISTENT.
             A request that waited longer than limits.queueTimeoutMs for a free slot gets MODEL_BACKPRESSURE with a
             Retry-After header and details { stage: "queued", waitedMs, retryAfterSeconds }.
           headers:
@@ -334,7 +335,8 @@ paths:
             (the collection uses the openai-compatible embedding provider but embedding.baseUrl is not configured),
             EMBEDDING_PROVIDER_UNREACHABLE (the embedding service cannot be reached, or the built-in model cannot
             be downloaded or loaded), MODEL_BACKPRESSURE (timeout, abort, overload or generation/embedding queue
-            timeout), COLLECTION_INDEXING, or COLLECTION_STORAGE_INCONSISTENT.
+            timeout), COLLECTION_INDEXING (details { collectionId, jobStatus, queuePosition }), or
+            COLLECTION_STORAGE_INCONSISTENT.
             A request that waited longer than limits.queueTimeoutMs for a free slot gets MODEL_BACKPRESSURE with a
             Retry-After header and details { stage: "queued" | "generation_queued", waitedMs, retryAfterSeconds }.
           headers:
@@ -1870,20 +1872,29 @@ components:
         limits:
           type: object
           description: Request and job limits from the server's config, so clients never keep their own copy.
-          required: [queueTimeoutMs, maxConcurrentEmbeddings, maxConcurrentGenerations, maxConcurrentIndexJobs]
+          required: [queueTimeoutMs, maxConcurrentEmbeddings, maxConcurrentGenerations, maxConcurrentIndexJobs, maxConcurrentDocumentBatches]
           properties:
             queueTimeoutMs:
               type: integer
               description: How long a retrieve/query may wait for a free slot before 503 MODEL_BACKPRESSURE.
             maxConcurrentEmbeddings:
               type: integer
-              description: Query embeddings running at once (shared by every collection, tenant and embedding target).
+              description: >-
+                Query embeddings in progress at once per embedding target (a built-in model, or an external service
+                and model). Waiting requests of different tenants take turns.
             maxConcurrentGenerations:
               type: integer
-              description: Answer generations running at once (shared by every tenant and chat target).
+              description: >-
+                Answer generations in progress at once per chat target (chat service and model). Waiting requests of
+                different tenants take turns.
             maxConcurrentIndexJobs:
-              type: [integer, "null"]
-              description: Index jobs running at once; null while jobs are not limited (each one starts at once).
+              type: integer
+              description: Index jobs running at once; more jobs wait in a queue (status queued, with a queuePosition).
+            maxConcurrentDocumentBatches:
+              type: integer
+              description: >-
+                Document embedding calls in flight at once per external embedding service and model. A built-in
+                model always runs one call at a time.
         version:
           type: string
         uploads:
@@ -2975,11 +2986,13 @@ components:
         embeddingQueues:
           type: array
           description: >-
-            The built-in embedding models this process has started, each with its queue. Shared by every tenant.
-            External embedding services have no queue in the server (their requests only pass the limits below).
+            One queue per embedding target this process has used: built-in models (shared by every tenant) and
+            external services (only the caller's tenant's services and the server's own "server" service are
+            listed). Queries go first and waiting queries are merged into one call; document batches of index jobs
+            take turns by job.
           items:
             type: object
-            required: [target, state, busyWith, queued]
+            required: [target, state, busyWith, queued, waitingJobs]
             properties:
               target:
                 type: object
@@ -2997,7 +3010,9 @@ components:
               busyWith:
                 type: [string, "null"]
                 enum: [query, document, null]
-                description: What the model is embedding right now (document = an index job's batch).
+                description: >-
+                  What the target is embedding right now (document = an index job's batch). An external service can
+                  run a query call beside document calls; then it says query.
               queued:
                 type: object
                 required: [query, document]
@@ -3006,6 +3021,9 @@ components:
                     type: integer
                   document:
                     type: integer
+              waitingJobs:
+                type: integer
+                description: Index jobs with document batches waiting for this target.
         indexJobs:
           type: object
           required: [running, queued, maxConcurrent]
@@ -3015,11 +3033,14 @@ components:
               description: Index jobs this server process is running (the CLI indexer runs in its own process).
             queued:
               type: integer
-              description: Jobs waiting for a free slot (0 while jobs are not limited).
+              description: Jobs waiting for a free slot (limits.maxConcurrentIndexJobs).
             maxConcurrent:
-              type: [integer, "null"]
+              type: integer
         limits:
           type: array
+          description: >-
+            One entry per target used since the server started (limits are per target, not shared). Another
+            tenant's services are not listed.
           items:
             type: object
             required: [kind, target, inUse, waiting, limit]
@@ -3028,8 +3049,17 @@ components:
                 type: string
                 enum: [embedding, generation]
               target:
-                type: "null"
-                description: null = the limit is shared by every target and tenant.
+                type: object
+                description: >-
+                  embedding: {provider, model, serviceId} (serviceId null for built-in models, "server" for the
+                  service from config); generation: {serviceId, model}.
+                properties:
+                  provider:
+                    type: string
+                  model:
+                    type: [string, "null"]
+                  serviceId:
+                    type: [string, "null"]
               inUse:
                 type: integer
               waiting:
@@ -3914,6 +3944,7 @@ components:
         - targetChromaConfiguration
         - collectionExists
         - isLatestForCollection
+        - queuePosition
         - createdAt
         - updatedAt
       properties:
@@ -3927,6 +3958,12 @@ components:
         isLatestForCollection:
           type: boolean
           description: Computed by the server. No newer job (by createdAt, ties by id) exists for the same collection. A client offers "re-index" on a failed job only when this and collectionExists are both true.
+        queuePosition:
+          type: [integer, "null"]
+          description: >-
+            Computed by the server. For a queued job that waits for a free slot (limits.maxConcurrentIndexJobs):
+            1 = the next job to start. null for every other job. While it waits, progress.message says how many
+            jobs are ahead of it (for example "Waiting for 2 other index jobs (2 run at a time).").
         tenantId:
           type: string
         status:
@@ -4077,6 +4114,7 @@ components:
           type: string
           enum:
             - JOB_QUEUED
+            - JOB_WAITING_FOR_SLOT
             - JOB_RUNNING
             - TARGET_RECORD_CREATED
             - PHYSICAL_COLLECTION_CREATING

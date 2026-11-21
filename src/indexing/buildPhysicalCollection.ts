@@ -4,7 +4,7 @@ import { createPhysicalChromaCollection, assertChromaCollectionReadable, deleteP
 import { createVectorStore } from "../rag.js";
 import type { CreateIndexJobEventInput, RagCollection } from "../collections/types.js";
 import type { ResolvedConfig } from "../config.js";
-import { documentEmbeddingBatchSize, getEmbeddings, type EmbeddingTarget } from "../embeddings/index.js";
+import { documentEmbeddingBatchSize, embedDocumentBatch, getEmbeddings, type EmbeddingTarget } from "../embeddings/index.js";
 import { emitOperationalLog, type OperationalLogSink } from "../observability/logger.js";
 import type { Document } from "@langchain/core/documents";
 
@@ -298,7 +298,9 @@ export async function buildPhysicalCollection(input: {
       const vectors: number[][] = [];
       for (let groupStart = 0; groupStart < slice.length; groupStart += groupSize) {
         const group = slice.slice(groupStart, groupStart + groupSize);
-        vectors.push(...await embeddings.embedDocuments(group.map((chunk) => chunk.pageContent)));
+        // Through the model's scheduler: batches of concurrent jobs take turns, searches go first, and a cancelled
+        // job's waiting batch leaves the queue.
+        vectors.push(...await embedDocumentBatch(embeddings, group.map((chunk) => chunk.pageContent), { jobId: input.jobId, signal }));
         if (signal?.aborted) throw new Error("Build aborted");
         await reportProgress("CHUNKS_EMBEDDED", start + vectors.length);
       }

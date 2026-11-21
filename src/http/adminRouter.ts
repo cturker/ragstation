@@ -61,6 +61,9 @@ import {
 import { SUPPORTED_EXTENSIONS } from "../ingestion/pipeline.js";
 import { concurrencyLimitStates } from "../rag.js";
 import { builtinModelRuntimeStates } from "../embeddings/builtin.js";
+import { externalEmbeddingQueueStates } from "../embeddings/index.js";
+import { waitingForSlotMessage } from "../indexing/jobRunner.js";
+import { SERVER_CHAT_SERVICE_ID } from "../chat.js";
 import { EMBEDDING_PROVIDERS } from "../embeddings/models.js";
 import { SERVICE_PRESETS } from "../providers/presets.js";
 import { appVersion } from "../version.js";
@@ -71,12 +74,30 @@ type UploadRequest = Request & { uploadFolder?: string; rejectedUploads?: Reject
 
 export const JOB_STATUS_VALUES = ["queued", "running", "succeeded", "failed", "cancelled"] as const satisfies readonly IndexJobStatus[];
 
-type SerializedJob = Omit<IndexJob, "lockToken"> & IndexJobContext & { progress?: IndexJobProgressSummary };
+type SerializedJob = Omit<IndexJob, "lockToken"> & IndexJobContext & {
+  /** 1 = next to start; null when the job is not waiting for a slot. */
+  queuePosition: number | null;
+  progress?: IndexJobProgressSummary;
+};
+
+/** Where a queued job stands in the job runner's queue, for the job DTO. */
+type JobQueueInfo = { queuePosition: number | null; jobsAhead: number | null; maxConcurrent: number | null };
 
 // Strip the internal concurrency lock token before serializing a job to any API response.
-function serializeJob({ lockToken, ...job }: IndexJob, jobContext: IndexJobContext, progress?: IndexJobProgressSummary): SerializedJob {
-  const serialized = { ...job, ...jobContext };
-  return progress ? { ...serialized, progress } : serialized;
+function serializeJob(
+  { lockToken, ...job }: IndexJob,
+  jobContext: IndexJobContext,
+  progress?: IndexJobProgressSummary,
+  queue?: JobQueueInfo,
+): SerializedJob {
+  const queuePosition = job.status === "queued" ? queue?.queuePosition ?? null : null;
+  const serialized = { ...job, ...jobContext, queuePosition };
+  if (!progress) return serialized;
+  // A waiting job's message is live (jobs ahead change as others finish), not the one recorded when it was queued.
+  const message = queuePosition !== null && queue?.jobsAhead != null && queue.maxConcurrent
+    ? waitingForSlotMessage(queue.jobsAhead, queue.maxConcurrent)
+    : progress.message;
+  return { ...serialized, progress: { ...progress, message } };
 }
 
 export function createAdminRouter(deps: AppDependencies, runtimeConfig: ResolvedConfig = deps.runtimeConfig ?? config) {
@@ -86,6 +107,18 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
   async function loadActiveJobProgress(context: RequestContext, job: IndexJob): Promise<IndexJobProgressSummary | undefined> {
     if (!isActiveJob(job)) return undefined;
     return summarizeJobProgress(await deps.registry!.listJobEvents(context, job.id));
+  }
+
+  /** The job's place in the job runner's queue (live; the runner is the only source). */
+  function jobQueueInfo(job: IndexJob): JobQueueInfo {
+    const runner = deps.jobRunner;
+    const queuePosition = job.status === "queued" ? runner?.queuePosition?.(job.id) ?? null : null;
+    const status = runner?.status?.();
+    return {
+      queuePosition,
+      jobsAhead: queuePosition !== null && status ? status.running + queuePosition - 1 : null,
+      maxConcurrent: status?.maxConcurrent ?? null,
+    };
   }
   const adminAuth: AdminAuthService = deps.adminAuth ?? createAdminAuthService({
     config: runtimeConfig.adminAuth,
@@ -667,8 +700,8 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
           queueTimeoutMs: runtimeConfig.queueTimeoutMs,
           maxConcurrentEmbeddings: runtimeConfig.maxConcurrentEmbeddings,
           maxConcurrentGenerations: runtimeConfig.maxConcurrentGenerations,
-          // null: index jobs are not limited yet, each one starts at once.
-          maxConcurrentIndexJobs: null,
+          maxConcurrentIndexJobs: runtimeConfig.maxConcurrentIndexJobs,
+          maxConcurrentDocumentBatches: runtimeConfig.maxConcurrentDocumentBatches,
         },
       });
     } catch (error) {
@@ -676,22 +709,49 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
     }
   });
 
-  // What the server is busy with right now: the built-in embedding models' queues, index jobs and the embedding /
-  // generation limits. Read from the live queues, semaphores and job runner (no copy). Built-in models and the
-  // limits are shared by every tenant, so they appear as counts only; nothing names another tenant's collections,
-  // jobs or services.
+  // What the server is busy with right now: the embedding queues (one per model / service), index jobs and the
+  // embedding / generation limits. Read from the live schedulers, semaphores and job runner (no copy). Shared
+  // resources (built-in models, the "server" services from config) are listed with counts only; another tenant's
+  // services are not listed at all, and nothing names another tenant's collections or jobs.
   router.get("/runtime", async (_req, res, next) => {
     try {
-      const jobs = deps.jobRunner?.status?.() ?? { running: 0, queued: 0, maxConcurrent: null };
+      const context = res.locals.requestContext as RequestContext;
+      const jobs = deps.jobRunner?.status?.() ?? { running: 0, queued: 0, maxConcurrent: runtimeConfig.maxConcurrentIndexJobs };
+      const [embeddingServiceIds, chatServiceIds] = deps.registry
+        ? await Promise.all([
+          deps.registry.listEmbeddingServices(context).then((services) => new Set(services.map((service) => service.id))),
+          deps.registry.listChatServices(context).then((services) => new Set(services.map((service) => service.id))),
+        ])
+        : [new Set<string>(), new Set<string>()];
+      const visibleEmbeddingService = (serviceId: string | null) => (
+        serviceId === null || serviceId === SERVER_EMBEDDING_SERVICE_ID || embeddingServiceIds.has(serviceId)
+      );
+      const visibleChatService = (serviceId: string | null) => (
+        serviceId === null || serviceId === SERVER_CHAT_SERVICE_ID || chatServiceIds.has(serviceId)
+      );
       res.json({
-        embeddingQueues: builtinModelRuntimeStates().map((model) => ({
-          target: { provider: "builtin", model: model.model, serviceId: null },
-          state: model.state,
-          busyWith: model.busyWith,
-          queued: model.queued,
-        })),
+        embeddingQueues: [
+          ...builtinModelRuntimeStates().map((model) => ({
+            target: { provider: "builtin", model: model.model, serviceId: null },
+            state: model.state,
+            busyWith: model.busyWith,
+            queued: model.queued,
+            waitingJobs: model.waitingJobs,
+          })),
+          ...externalEmbeddingQueueStates()
+            .filter((queue) => visibleEmbeddingService(queue.target.serviceId))
+            .map((queue) => ({
+              target: queue.target,
+              state: "ready",
+              busyWith: queue.status.busyWith,
+              queued: queue.status.queued,
+              waitingJobs: queue.status.waitingJobs,
+            })),
+        ],
         indexJobs: jobs,
-        limits: concurrencyLimitStates(runtimeConfig),
+        limits: concurrencyLimitStates(runtimeConfig).filter((limit) => (
+          limit.kind === "embedding" ? visibleEmbeddingService(limit.target.serviceId) : visibleChatService(limit.target.serviceId)
+        )),
         process: processStats.read(),
         uptimeSec: Math.floor(process.uptime()),
       });
@@ -1174,7 +1234,7 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
       res.json({
         jobs: await Promise.all(result.jobs.map(async (item) => ({
           ...item,
-          job: serializeJob(item.job, jobContexts.get(item.job.id)!, await loadActiveJobProgress(context, item.job)),
+          job: serializeJob(item.job, jobContexts.get(item.job.id)!, await loadActiveJobProgress(context, item.job), jobQueueInfo(item.job)),
         }))),
         nextCursor: result.nextCursor,
       });
@@ -1199,7 +1259,7 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
       res.locals.jobId = job.id;
       res.locals.physicalCollection = job.targetPhysicalCollection;
       const jobContext = (await deps.registry!.getJobContexts(context, [job])).get(job.id)!;
-      res.json({ job: serializeJob(job, jobContext, await loadActiveJobProgress(context, job)) });
+      res.json({ job: serializeJob(job, jobContext, await loadActiveJobProgress(context, job), jobQueueInfo(job)) });
     } catch (error) {
       next(error);
     }

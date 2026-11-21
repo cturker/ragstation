@@ -145,6 +145,7 @@ export function createRagRouter(deps: AppDependencies, runtimeConfig: ResolvedCo
         abortSignal,
         timeoutMs: runtimeConfig.ragTimeoutMs,
         logEvent: deps.logEvent,
+        jobQueuePosition: deps.jobRunner?.queuePosition?.bind(deps.jobRunner),
       });
       // Reads always use the embedding the active index was built with (and its service), never the default.
       const embedding = await resolveEmbeddingTarget({
@@ -171,6 +172,8 @@ export function createRagRouter(deps: AppDependencies, runtimeConfig: ResolvedCo
         includeDebugTimings: runtimeConfig.includeDebugTimings,
         logEvent: deps.logEvent,
         onStage: stream?.stage,
+        // resolveCollection already checked that the active physical collection is readable in Chroma.
+        collectionVerified: true,
       });
       const { debug, ...publicResult } = result;
 
@@ -220,6 +223,7 @@ export function createRagRouter(deps: AppDependencies, runtimeConfig: ResolvedCo
         abortSignal,
         timeoutMs: runtimeConfig.ragTimeoutMs,
         logEvent: deps.logEvent,
+        jobQueuePosition: deps.jobRunner?.queuePosition?.bind(deps.jobRunner),
       });
       res.locals.collectionId = collection.id;
       res.locals.physicalCollection = collection.activePhysicalCollection;
@@ -246,6 +250,8 @@ export function createRagRouter(deps: AppDependencies, runtimeConfig: ResolvedCo
         includeDebugTimings: runtimeConfig.includeDebugTimings,
         logEvent: deps.logEvent,
         onStage: stream?.stage,
+        // resolveCollection already checked that the active physical collection is readable in Chroma.
+        collectionVerified: true,
       });
       const { debug, chatModel, chatServiceId, embeddingProvider, embeddingModel, ...publicResult } = result;
 

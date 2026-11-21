@@ -1897,14 +1897,32 @@ class SqliteCollectionRegistry implements CollectionRegistry {
     `).run(new Date().toISOString(), jobId);
   }
 
+  async listQueuedJobIds(options: { staleBefore?: string } = {}): Promise<string[]> {
+    const rows = options.staleBefore
+      ? this.db.prepare(`
+        SELECT id FROM index_jobs
+        WHERE status = 'queued' AND COALESCE(heartbeat_at, updated_at) < ?
+        ORDER BY created_at ASC, id ASC
+      `).all(options.staleBefore) as Array<{ id: string }>
+      : this.db.prepare(`
+        SELECT id FROM index_jobs WHERE status = 'queued' ORDER BY created_at ASC, id ASC
+      `).all() as Array<{ id: string }>;
+    return rows.map((row) => row.id);
+  }
+
+  async deleteOperationalLogsBefore(before: string): Promise<number> {
+    return this.db.prepare("DELETE FROM operational_logs WHERE timestamp < ?").run(before).changes;
+  }
+
   async failStaleJobs(staleThresholdMs: number): Promise<number> {
     const thresholdDate = new Date(Date.now() - staleThresholdMs).toISOString();
     const now = new Date().toISOString();
 
     const transaction = this.db.transaction(() => {
+      // Only running jobs: a queued job has not started, and the job runner resumes it (listQueuedJobIds).
       const staleJobs = this.db.prepare(`
         SELECT * FROM index_jobs
-        WHERE status IN ('queued', 'running') AND COALESCE(heartbeat_at, updated_at) < ?
+        WHERE status = 'running' AND COALESCE(heartbeat_at, updated_at) < ?
       `).all(thresholdDate) as IndexJobRow[];
 
       if (staleJobs.length === 0) {
@@ -1915,7 +1933,7 @@ class SqliteCollectionRegistry implements CollectionRegistry {
         this.db.prepare(`
           UPDATE index_jobs
           SET status = 'failed', error = @error, updated_at = @updatedAt, finished_at = @finishedAt
-          WHERE id = @id AND status IN ('queued', 'running')
+          WHERE id = @id AND status = 'running'
         `).run({
           id: job.id,
           error: STALE_JOB_ERROR,

@@ -15,6 +15,8 @@ export async function resolveReadableCollection(
     abortSignal?: AbortSignal;
     assertChromaCollectionReadable?: typeof assertChromaCollectionReadable;
     logEvent?: OperationalLogSink;
+    /** The job runner's queue position of a job (1 = next), for the COLLECTION_INDEXING details. */
+    jobQueuePosition?: (jobId: string) => number | null;
   }
 ): Promise<RagCollection> {
   const collectionId = Array.isArray(req.params.collectionId) ? req.params.collectionId[0] : req.params.collectionId;
@@ -39,7 +41,15 @@ export async function resolveReadableCollection(
 
   if (!collection.activePhysicalCollection) {
     if (collection.status === "creating" || collection.status === "indexing") {
-      throw new HttpError(503, "COLLECTION_INDEXING", "Collection has no active indexed version yet and is currently indexing. Try again when the index job finishes.", { collectionId });
+      // Says whether the first index job is running or still waiting for a slot (and its place in the queue).
+      const job = await deps.registry.getActiveJobForCollection(context, collectionId).catch(() => null);
+      const jobStatus = job && (job.status === "queued" || job.status === "running") ? job.status : null;
+      const queuePosition = job && jobStatus === "queued" ? options?.jobQueuePosition?.(job.id) ?? null : null;
+      throw new HttpError(503, "COLLECTION_INDEXING", "Collection has no active indexed version yet and is currently indexing. Try again when the index job finishes.", {
+        collectionId,
+        jobStatus,
+        queuePosition,
+      });
     }
     throw new HttpError(404, "COLLECTION_NOT_READY", "Collection has no active indexed version yet. Re-index it to make it searchable.", { collectionId });
   }

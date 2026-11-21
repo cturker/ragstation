@@ -399,7 +399,14 @@ export function renderJobs() {
         collectionNode.appendChild(createEl("div", "font-mono text-[11px] text-slate-500 break-all-words", job.collectionId || "-"));
         appendCell(row, "", collectionNode);
 
-        appendCell(row, "", createBadge(job.status, getStatusColor(job.status)));
+        const statusNode = createEl("div", "space-y-1");
+        statusNode.appendChild(createBadge(job.status, getStatusColor(job.status)));
+        // Waiting for a free index slot: the place and the message come from the server.
+        if (job.queuePosition) {
+            statusNode.appendChild(createEl("div", "text-[11px] text-slate-500", `Queue position ${job.queuePosition}`));
+            if (job.progress?.message) statusNode.appendChild(createEl("div", "text-[11px] text-slate-500", job.progress.message));
+        }
+        appendCell(row, "", statusNode);
 
         const target = createEl("div", "space-y-1 break-all-words text-slate-600");
         target.appendChild(createEl("div", "", `Version: ${job.targetVersion || "-"}`));
@@ -500,6 +507,7 @@ export function renderJobDetail() {
         job.startedAt ? `Started ${formatDateTime(job.startedAt)}` : `Created ${formatDateTime(job.createdAt)}`,
         job.finishedAt ? `finished ${formatDateTime(job.finishedAt)}` : null,
         counts || null,
+        job.queuePosition ? `Queue position ${job.queuePosition}: ${job.progress?.message ?? "waiting for a free index slot"}` : null,
         job.progress?.updatedAt ? `Last update ${formatTime(job.progress.updatedAt)}` : null,
     ].filter(Boolean).join(" \u00b7 ");
     if (job.error) elements.jobDetailBody.appendChild(createEl("p", "mb-3 rounded-lg border border-rose-100 bg-rose-50 p-2 text-xs text-rose-700", job.error));

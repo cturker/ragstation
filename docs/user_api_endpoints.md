@@ -568,6 +568,7 @@ data: { ...the same body as the JSON response... }
 
 - `stage` is `queued` (waiting before the query embedding starts), `embedding`, `searching`, `generation_queued` (waiting for a chat LLM slot, `query` only) or `generating` (`query` only). Stages arrive in this order and only when they happen: a request that does not wait gets no `queued` event.
 - `waitingFor` is only on `queued` / `generation_queued`: `indexing` (the embedding model is busy with an index job's batch), `other_requests` (other searches or answers hold the slots) or `model_loading` (the built-in model is loading; on its very first use it is also downloaded). It never names other collections or tenants.
+- Searches that wait for the same embedding model are embedded together in one call, so ten concurrent searches cost about one model round. A client that disconnects leaves the queue: its search is never embedded.
 - The last event is exactly one `result` (the JSON response body) or one `error` (the same error envelope as in JSON mode; its `status` field is the HTTP status the JSON mode would have used).
 - Errors found before the work starts (invalid body, unknown or forbidden collection, collection not ready, `CHAT_NOT_CONFIGURED`) are normal HTTP errors in both modes.
 - While a request waits, a comment line (`: keep-alive`) is sent every 15 s.
@@ -583,7 +584,7 @@ data: { ...the same body as the JSON response... }
 | `COLLECTION_FORBIDDEN` | `403` | Collection exists but is not visible to the current tenant |
 | `COLLECTION_NOT_FOUND` | `404` | Collection does not exist |
 | `COLLECTION_NOT_READY` | `404` | Collection exists but has no active indexed version and is not indexing |
-| `COLLECTION_INDEXING` | `503` | Collection is still indexing and has no active indexed version yet |
+| `COLLECTION_INDEXING` | `503` | Collection is still indexing and has no active indexed version yet. `details`: `collectionId`, `jobStatus` (`queued` = waiting for a free index slot, `running`, or `null`) and `queuePosition` (`1` = next to start; `null` unless queued) |
 | `NO_RELEVANT_CONTEXT` | `422` | Retrieval did not find acceptable chunks |
 | `ANSWER_NOT_IN_RETRIEVED_CONTEXT` | `422` | Chunks were retrieved but cannot support a grounded answer |
 | `EMPTY_MODEL_RESPONSE` | `502` | Model returned an empty answer |

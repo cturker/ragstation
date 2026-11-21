@@ -19,6 +19,7 @@ import {
   embedQueryWithStages,
   EmbeddingProviderNotConfiguredError,
   getEmbeddings,
+  SERVER_EMBEDDING_SERVICE_ID,
   type EmbeddingProvider,
   type EmbeddingTarget,
 } from "./embeddings/index.js";
@@ -231,44 +232,76 @@ async function withTimeout<T>(promise: Promise<T>, timeoutMs: number, label: str
   return withTimeoutAndAbort({ promise, timeoutMs, label, abortSignal });
 }
 
-const embeddingSemaphores = new Map<number, Semaphore>();
-const generationSemaphores = new Map<number, Semaphore>();
+/** Embedding limit target: the model, and for external services the service it runs on. */
+export type EmbeddingLimitTarget = { provider: EmbeddingProvider; model: string; serviceId: string | null };
+/** Generation limit target: the chat service ("server" for the one from config) and model. */
+export type GenerationLimitTarget = { serviceId: string | null; model: string | null };
 
-function getEmbeddingSemaphore(runtimeConfig: ResolvedConfig): Semaphore {
-  let semaphore = embeddingSemaphores.get(runtimeConfig.maxConcurrentEmbeddings);
-  if (!semaphore) {
-    semaphore = new Semaphore(runtimeConfig.maxConcurrentEmbeddings);
-    embeddingSemaphores.set(runtimeConfig.maxConcurrentEmbeddings, semaphore);
-  }
-  return semaphore;
+type LimitEntry<T> = { semaphore: Semaphore; target: T };
+
+/**
+ * One semaphore per target (limits.maxConcurrentEmbeddings per embedding model/service, maxConcurrentGenerations
+ * per chat service/model): a slow or busy service never takes slots from another one. Keyed by the limit too, so a
+ * test (or a config) with another limit gets its own.
+ */
+const embeddingSemaphores = new Map<string, LimitEntry<EmbeddingLimitTarget>>();
+const generationSemaphores = new Map<string, LimitEntry<GenerationLimitTarget>>();
+
+function embeddingLimitTarget(target: EmbeddingTarget): EmbeddingLimitTarget {
+  return {
+    provider: target.provider,
+    model: target.model,
+    serviceId: target.provider === "builtin" ? null : target.serviceId ?? SERVER_EMBEDDING_SERVICE_ID,
+  };
 }
 
-function getGenerationSemaphore(runtimeConfig: ResolvedConfig): Semaphore {
-  let semaphore = generationSemaphores.get(runtimeConfig.maxConcurrentGenerations);
-  if (!semaphore) {
-    semaphore = new Semaphore(runtimeConfig.maxConcurrentGenerations);
-    generationSemaphores.set(runtimeConfig.maxConcurrentGenerations, semaphore);
+function getEmbeddingSemaphore(runtimeConfig: ResolvedConfig, target: EmbeddingTarget): Semaphore {
+  const limitTarget = embeddingLimitTarget(target);
+  const key = `${runtimeConfig.maxConcurrentEmbeddings}|${limitTarget.provider}|${limitTarget.serviceId ?? ""}|${limitTarget.model}`;
+  let entry = embeddingSemaphores.get(key);
+  if (!entry) {
+    entry = { semaphore: new Semaphore(runtimeConfig.maxConcurrentEmbeddings), target: limitTarget };
+    embeddingSemaphores.set(key, entry);
   }
-  return semaphore;
+  return entry.semaphore;
 }
 
-export type ConcurrencyLimitState = {
-  kind: "embedding" | "generation";
-  /** null: the limit is shared by every embedding (or chat) target and tenant. */
-  target: null;
-  inUse: number;
-  waiting: number;
-  limit: number;
-};
+function getGenerationSemaphore(runtimeConfig: ResolvedConfig, chatTarget: ChatTarget): Semaphore {
+  const target: GenerationLimitTarget = { serviceId: chatTarget.serviceId, model: chatTarget.model };
+  const key = `${runtimeConfig.maxConcurrentGenerations}|${target.serviceId ?? ""}|${target.model ?? ""}`;
+  let entry = generationSemaphores.get(key);
+  if (!entry) {
+    entry = { semaphore: new Semaphore(runtimeConfig.maxConcurrentGenerations), target };
+    generationSemaphores.set(key, entry);
+  }
+  return entry.semaphore;
+}
 
-/** The live state of the embedding and generation limits (GET /v1/admin/runtime); read, never copied. */
+export type ConcurrencyLimitState =
+  | { kind: "embedding"; target: EmbeddingLimitTarget; inUse: number; waiting: number; limit: number }
+  | { kind: "generation"; target: GenerationLimitTarget; inUse: number; waiting: number; limit: number };
+
+/**
+ * The live state of every embedding and generation limit used since the server started (GET /v1/admin/runtime);
+ * read, never copied. Only the limits of the current config are listed.
+ */
 export function concurrencyLimitStates(runtimeConfig: ResolvedConfig): ConcurrencyLimitState[] {
-  const embedding = getEmbeddingSemaphore(runtimeConfig);
-  const generation = getGenerationSemaphore(runtimeConfig);
-  return [
-    { kind: "embedding", target: null, inUse: embedding.inUse, waiting: embedding.waiting, limit: embedding.limit },
-    { kind: "generation", target: null, inUse: generation.inUse, waiting: generation.waiting, limit: generation.limit },
-  ];
+  const states: ConcurrencyLimitState[] = [];
+  for (const entry of embeddingSemaphores.values()) {
+    if (entry.semaphore.limit !== runtimeConfig.maxConcurrentEmbeddings) continue;
+    states.push({ kind: "embedding", target: entry.target, inUse: entry.semaphore.inUse, waiting: entry.semaphore.waiting, limit: entry.semaphore.limit });
+  }
+  for (const entry of generationSemaphores.values()) {
+    if (entry.semaphore.limit !== runtimeConfig.maxConcurrentGenerations) continue;
+    states.push({ kind: "generation", target: entry.target, inUse: entry.semaphore.inUse, waiting: entry.semaphore.waiting, limit: entry.semaphore.limit });
+  }
+  return states;
+}
+
+/** Forgets every limit (tests). */
+export function clearConcurrencyLimits(): void {
+  embeddingSemaphores.clear();
+  generationSemaphores.clear();
 }
 
 export async function checkChromaHealth(
@@ -640,6 +673,11 @@ export async function retrieveSources(
     logEvent?: OperationalLogSink;
     /** Called as the request moves through its stages (text/event-stream clients). */
     onStage?: StageListener;
+    /**
+     * The caller already checked that the physical collection is readable (resolveReadableCollection does), so
+     * the check is not repeated (one Chroma round-trip less per request).
+     */
+    collectionVerified?: boolean;
   },
 ): Promise<RetrievalResult & { timings: RetrievalTimings }> {
   const runtimeConfig = options.runtimeConfig;
@@ -661,13 +699,15 @@ export async function retrieveSources(
   const reportStage = createStageReporter(options.onStage);
 
   try {
-    await assertChromaCollectionReadable({
-      name: options.collectionName,
-      runtimeConfig,
-      timeoutMs: runtimeConfig.ragTimeoutMs,
-    });
+    if (!options.collectionVerified) {
+      await assertChromaCollectionReadable({
+        name: options.collectionName,
+        runtimeConfig,
+        timeoutMs: runtimeConfig.ragTimeoutMs,
+      });
+    }
 
-    const semaphore = getEmbeddingSemaphore(runtimeConfig);
+    const semaphore = getEmbeddingSemaphore(runtimeConfig, queryTarget);
     const retrievalStartedAt = Date.now();
     let embeddingStartedAt: number | null = null;
     const markEmbeddingStarted = () => {
@@ -685,6 +725,8 @@ export async function retrieveSources(
           embedQueryWithStages(embeddings, question, {
             onWaiting: (reason) => reportStage({ stage: "queued", waitingFor: reason }),
             onStart: markEmbeddingStarted,
+            // A client that gave up leaves the model's queue; its query is never embedded.
+            signal: options.abortSignal,
           }),
           runtimeConfig.ragTimeoutMs,
           "Query embedding",
@@ -694,6 +736,7 @@ export async function retrieveSources(
         {
           abortSignal: options.abortSignal,
           onQueued: () => reportStage({ stage: "queued", waitingFor: "other_requests" }),
+          fairnessKey: options.context?.tenantId,
         },
       );
     } catch (error) {
@@ -831,6 +874,8 @@ export async function answerQuestion(question: string, options: {
   logEvent?: OperationalLogSink;
   /** Called as the request moves through its stages (text/event-stream clients). */
   onStage?: StageListener;
+  /** See retrieveSources: the physical collection was already checked. */
+  collectionVerified?: boolean;
 }): Promise<{
   answer: string;
   embeddingProvider: EmbeddingProvider;
@@ -899,6 +944,7 @@ export async function answerQuestion(question: string, options: {
       includeDebugTimings: options.includeDebugTimings,
       logEvent: options.logEvent,
       onStage: reportStage,
+      collectionVerified: options.collectionVerified,
     });
   } catch (error) {
     emitQueryFailure(error);
@@ -953,7 +999,7 @@ export async function answerQuestion(question: string, options: {
   try {
     logStep(`chat generation started; timeoutMs=${runtimeConfig.ragTimeoutMs}; reqId=${options.context?.requestId || "-"}`);
     
-    const semaphore = getGenerationSemaphore(runtimeConfig);
+    const semaphore = getGenerationSemaphore(runtimeConfig, chatTarget);
     const generationQueuedAt = Date.now();
     let generationStartedAt: number | null = null;
     let response;
@@ -981,6 +1027,7 @@ export async function answerQuestion(question: string, options: {
         {
           abortSignal: controller.signal,
           onQueued: () => reportStage({ stage: "generation_queued", waitingFor: "other_requests" }),
+          fairnessKey: options.context?.tenantId,
         },
       );
     } catch (error) {

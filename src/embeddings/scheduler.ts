@@ -1,0 +1,345 @@
+/**
+ * One scheduler per embedding target (a built-in model, or an external service + model). Every query and
+ * document embedding for that target goes through it, so the order is decided in one place:
+ *
+ * - Queries go first. Queries that wait together are sent as ONE call (up to MAX_MERGED_QUERIES texts): ten
+ *   concurrent searches cost one model round, not ten.
+ * - Document batches (indexing) are taken from the jobs in turn (round-robin by job), not in arrival order, so a
+ *   small job is never stuck behind every batch of a big one.
+ * - Starvation guard: when document batches wait, queries may keep the target busy for at most
+ *   DOCUMENT_STARVATION_MS (counted from when the last document batch finished, or the first one arrived); then
+ *   the next document batch goes first. Only where queries and documents share one slot (the built-in model).
+ * - A request whose caller gave up (abort signal) leaves the queue at once and is never sent. In a merged query
+ *   call the others still get their vectors; the call itself is aborted only when every caller in it gave up.
+ *
+ * A call already sent cannot be taken back, so a query waits at most for one document batch.
+ *
+ * `exclusive` targets (the built-in model: one worker thread) run one call at a time of any kind. Other targets
+ * (external services) have a query lane (one merged call in flight) and a document lane
+ * (limits.maxConcurrentDocumentBatches calls in flight).
+ */
+
+export type EmbedKind = "query" | "document";
+
+/** What a queued query waits for. */
+export type SchedulerWaitReason = "indexing" | "other_requests";
+
+/** Sends one call to the model or service. `signal` aborts it (external services; a worker batch cannot stop). */
+export type EmbeddingBackend = (texts: string[], kind: EmbedKind, signal: AbortSignal) => Promise<number[][]>;
+
+/** Most query texts sent in one merged call. */
+export const MAX_MERGED_QUERIES = 16;
+/** While document batches wait, queries may keep an exclusive target busy for at most this long in a row. */
+export const DOCUMENT_STARVATION_MS = 1000;
+
+export type EmbeddingSchedulerOptions = {
+  exclusive: boolean;
+  /** Document calls in flight at once (non-exclusive targets only). */
+  maxConcurrentDocumentBatches?: number;
+  maxMergedQueries?: number;
+  documentStarvationMs?: number;
+  now?: () => number;
+};
+
+export type QueryRequestOptions = {
+  signal?: AbortSignal;
+  /** Called once, if the query has to wait, with what it waits for. */
+  onWaiting?: (reason: SchedulerWaitReason) => void;
+  /** Called when the call carrying this query is sent. */
+  onStart?: () => void;
+};
+
+export type DocumentRequestOptions = {
+  /** Batches of the same job share one turn in the round-robin; batches without a job share the "" turn. */
+  jobId?: string;
+  signal?: AbortSignal;
+};
+
+export type EmbeddingSchedulerStatus = {
+  /** What is being embedded now (a query call goes first when both lanes are busy). */
+  busyWith: EmbedKind | null;
+  queued: { query: number; document: number };
+  inFlight: { query: number; document: number };
+  /** Jobs with document batches waiting. */
+  waitingJobs: number;
+};
+
+/** What every queued request has, whatever it resolves to. */
+type Settleable = {
+  reject: (error: Error) => void;
+  signal?: AbortSignal;
+  onAbort?: () => void;
+  settled: boolean;
+};
+
+type Pending<T> = Settleable & {
+  resolve: (value: T) => void;
+};
+
+type QueryItem = Pending<number[]> & {
+  text: string;
+  onStart?: () => void;
+};
+
+type DocumentItem = Pending<number[][]> & {
+  texts: string[];
+  jobKey: string;
+};
+
+export function abortError(message = "The request was aborted."): Error {
+  const error = new Error(message);
+  error.name = "AbortError";
+  return error;
+}
+
+export class EmbeddingScheduler {
+  private readonly queries: QueryItem[] = [];
+  /** Waiting document batches per job; the map's order is the round-robin order. */
+  private readonly documents = new Map<string, DocumentItem[]>();
+  private queryCallsInFlight = 0;
+  private documentCallsInFlight = 0;
+  /** Set while document batches wait: since when they have been passed over (starvation guard). */
+  private documentsWaitingSince: number | null = null;
+  private readonly exclusive: boolean;
+  private readonly maxDocuments: number;
+  private readonly maxMerged: number;
+  private readonly starvationMs: number;
+  private readonly now: () => number;
+
+  constructor(private readonly backend: EmbeddingBackend, options: EmbeddingSchedulerOptions) {
+    this.exclusive = options.exclusive;
+    this.maxDocuments = options.exclusive ? 1 : Math.max(1, options.maxConcurrentDocumentBatches ?? 1);
+    this.maxMerged = Math.max(1, options.maxMergedQueries ?? MAX_MERGED_QUERIES);
+    this.starvationMs = options.documentStarvationMs ?? DOCUMENT_STARVATION_MS;
+    this.now = options.now ?? Date.now;
+  }
+
+  embedQuery(text: string, options: QueryRequestOptions = {}): Promise<number[]> {
+    if (options.signal?.aborted) return Promise.reject(abortError());
+    return new Promise<number[]>((resolve, reject) => {
+      const item: QueryItem = { text, resolve, reject, signal: options.signal, onStart: options.onStart, settled: false };
+      this.watchAbort(item, () => {
+        const index = this.queries.indexOf(item);
+        if (index !== -1) this.queries.splice(index, 1);
+      });
+      this.queries.push(item);
+      this.pump();
+      if (!item.settled && this.queries.includes(item) && options.onWaiting) {
+        try {
+          options.onWaiting(this.waitReason());
+        } catch {
+          // A stage callback must never break the queue.
+        }
+      }
+    });
+  }
+
+  /** Embeds ONE document batch (the caller decides the batch size). */
+  embedDocuments(texts: string[], options: DocumentRequestOptions = {}): Promise<number[][]> {
+    if (options.signal?.aborted) return Promise.reject(abortError());
+    if (texts.length === 0) return Promise.resolve([]);
+    const jobKey = options.jobId ?? "";
+    return new Promise<number[][]>((resolve, reject) => {
+      const item: DocumentItem = { texts, jobKey, resolve, reject, signal: options.signal, settled: false };
+      this.watchAbort(item, () => this.removeDocument(item));
+      let queue = this.documents.get(jobKey);
+      if (!queue) {
+        queue = [];
+        this.documents.set(jobKey, queue);
+      }
+      queue.push(item);
+      if (this.documentsWaitingSince === null && this.documentCallsInFlight === 0) this.documentsWaitingSince = this.now();
+      this.pump();
+    });
+  }
+
+  status(): EmbeddingSchedulerStatus {
+    let documents = 0;
+    for (const queue of this.documents.values()) documents += queue.length;
+    return {
+      busyWith: this.queryCallsInFlight > 0 ? "query" : this.documentCallsInFlight > 0 ? "document" : null,
+      queued: { query: this.queries.length, document: documents },
+      inFlight: { query: this.queryCallsInFlight, document: this.documentCallsInFlight },
+      waitingJobs: this.documents.size,
+    };
+  }
+
+  /** Rejects everything that waits (the model stopped, tests). Calls in flight finish or fail on their own. */
+  rejectAll(error: Error): void {
+    const waiting: Settleable[] = [...this.queries.splice(0)];
+    for (const queue of this.documents.values()) waiting.push(...queue);
+    this.documents.clear();
+    this.documentsWaitingSince = null;
+    for (const item of waiting) this.settle(item, () => item.reject(error));
+  }
+
+  private waitReason(): SchedulerWaitReason {
+    // Exclusive: a query waits for whatever runs. Non-exclusive: queries only wait for the query lane.
+    if (this.exclusive && this.documentCallsInFlight > 0) return "indexing";
+    return "other_requests";
+  }
+
+  private hasDocuments(): boolean {
+    return this.documents.size > 0;
+  }
+
+  private documentsStarved(): boolean {
+    return this.documentsWaitingSince !== null && this.now() - this.documentsWaitingSince >= this.starvationMs;
+  }
+
+  private pump(): void {
+    if (this.exclusive) {
+      if (this.queryCallsInFlight + this.documentCallsInFlight > 0) return;
+      if (this.queries.length > 0 && !(this.hasDocuments() && this.documentsStarved())) {
+        this.sendQueries();
+      } else if (this.hasDocuments()) {
+        this.sendDocument();
+      }
+      return;
+    }
+    if (this.queries.length > 0 && this.queryCallsInFlight === 0) this.sendQueries();
+    while (this.hasDocuments() && this.documentCallsInFlight < this.maxDocuments) this.sendDocument();
+  }
+
+  private sendQueries(): void {
+    const batch = this.queries.splice(0, this.maxMerged);
+    if (batch.length === 0) return;
+    const controller = new AbortController();
+    let abandoned = 0;
+    for (const item of batch) {
+      // From now on an abort only answers this caller; the call is aborted once every caller gave up.
+      this.unwatchAbort(item);
+      if (item.signal) {
+        item.onAbort = () => {
+          this.settle(item, () => item.reject(abortError()));
+          abandoned += 1;
+          if (abandoned === batch.length) controller.abort(abortError());
+        };
+        item.signal.addEventListener("abort", item.onAbort, { once: true });
+      }
+      try {
+        item.onStart?.();
+      } catch {
+        // A stage callback must never break the queue.
+      }
+    }
+    this.queryCallsInFlight += 1;
+    this.call(batch.map((item) => item.text), "query", controller.signal)
+      .then((vectors) => {
+        batch.forEach((item, index) => this.settle(item, () => {
+          const vector = vectors[index];
+          if (vector) item.resolve(vector);
+          else item.reject(new Error("The embedding call returned fewer vectors than texts."));
+        }));
+      }, (error: unknown) => {
+        const failure = error instanceof Error ? error : new Error(String(error));
+        batch.forEach((item) => this.settle(item, () => item.reject(failure)));
+      })
+      .finally(() => {
+        this.queryCallsInFlight -= 1;
+        this.pump();
+      });
+  }
+
+  private sendDocument(): void {
+    // Round-robin: the first job in the map sends one batch, then goes to the back.
+    const first = this.documents.entries().next();
+    if (first.done) return;
+    const [jobKey, queue] = first.value;
+    const item = queue.shift()!;
+    this.documents.delete(jobKey);
+    if (queue.length > 0) this.documents.set(jobKey, queue);
+    // Documents are being served; the starvation clock starts again when this batch is done.
+    this.documentsWaitingSince = null;
+
+    this.unwatchAbort(item);
+    if (item.signal) {
+      item.onAbort = () => this.settle(item, () => item.reject(abortError()));
+      item.signal.addEventListener("abort", item.onAbort, { once: true });
+    }
+    this.documentCallsInFlight += 1;
+    this.call(item.texts, "document", item.signal ?? new AbortController().signal)
+      .then(
+        (vectors) => this.settle(item, () => item.resolve(vectors)),
+        (error: unknown) => this.settle(item, () => item.reject(error instanceof Error ? error : new Error(String(error)))),
+      )
+      .finally(() => {
+        this.documentCallsInFlight -= 1;
+        if (this.hasDocuments() && this.documentsWaitingSince === null) this.documentsWaitingSince = this.now();
+        this.pump();
+      });
+  }
+
+  private call(texts: string[], kind: EmbedKind, signal: AbortSignal): Promise<number[][]> {
+    try {
+      return Promise.resolve(this.backend(texts, kind, signal));
+    } catch (error) {
+      return Promise.reject(error);
+    }
+  }
+
+  private removeDocument(item: DocumentItem): void {
+    const queue = this.documents.get(item.jobKey);
+    if (!queue) return;
+    const index = queue.indexOf(item);
+    if (index !== -1) queue.splice(index, 1);
+    if (queue.length === 0) this.documents.delete(item.jobKey);
+    if (!this.hasDocuments()) this.documentsWaitingSince = null;
+  }
+
+  /** While queued: an abort removes the item and rejects it. */
+  private watchAbort(item: Settleable, remove: () => void): void {
+    if (!item.signal) return;
+    item.onAbort = () => {
+      remove();
+      this.settle(item, () => item.reject(abortError()));
+      this.pump();
+    };
+    item.signal.addEventListener("abort", item.onAbort, { once: true });
+  }
+
+  private unwatchAbort(item: Settleable): void {
+    if (item.signal && item.onAbort) item.signal.removeEventListener("abort", item.onAbort);
+    item.onAbort = undefined;
+  }
+
+  private settle(item: Settleable, finish: () => void): void {
+    if (item.settled) return;
+    item.settled = true;
+    this.unwatchAbort(item);
+    finish();
+  }
+}
+
+export type SchedulerTarget = { provider: "builtin" | "openai-compatible"; model: string; serviceId: string | null };
+
+type RegisteredScheduler = { scheduler: EmbeddingScheduler; target: SchedulerTarget };
+
+/** Every scheduler this process has created, by target key (GET /v1/admin/runtime reads them). */
+const schedulers = new Map<string, RegisteredScheduler>();
+
+export function getEmbeddingScheduler(
+  key: string,
+  target: SchedulerTarget,
+  create: () => EmbeddingScheduler,
+): EmbeddingScheduler {
+  let entry = schedulers.get(key);
+  if (!entry) {
+    entry = { scheduler: create(), target };
+    schedulers.set(key, entry);
+  }
+  return entry.scheduler;
+}
+
+export function embeddingSchedulers(): Array<{ key: string } & RegisteredScheduler> {
+  return [...schedulers.entries()].map(([key, entry]) => ({ key, ...entry }));
+}
+
+/** Forgets schedulers whose key starts with `prefix` (all when omitted); their waiting requests are rejected. */
+export function clearEmbeddingSchedulers(prefix = "", error: Error = new Error("The embedding scheduler was reset.")): void {
+  for (const [key, entry] of schedulers) {
+    if (!key.startsWith(prefix)) continue;
+    entry.scheduler.rejectAll(error);
+    schedulers.delete(key);
+  }
+}

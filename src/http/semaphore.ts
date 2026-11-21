@@ -16,11 +16,18 @@ export type SemaphoreAcquireOptions = {
   abortSignal?: AbortSignal;
   /** Called once, synchronously, when the caller has to wait (every slot is taken). */
   onQueued?: () => void;
+  /**
+   * Waiting callers with different keys take turns (round-robin), callers with the same key go in arrival order.
+   * The RAG paths use the tenant id, so one tenant's burst cannot make another tenant wait behind all of it.
+   */
+  fairnessKey?: string;
 };
 
 export class Semaphore {
   private count = 0;
-  private queue: Array<() => void> = [];
+  /** Waiting callers per fairness key; the map's order is the round-robin order. */
+  private readonly queues = new Map<string, Array<() => void>>();
+  private waitingCount = 0;
 
   constructor(readonly limit: number) {}
 
@@ -31,7 +38,7 @@ export class Semaphore {
 
   /** Callers waiting for a slot right now. */
   get waiting(): number {
-    return this.queue.length;
+    return this.waitingCount;
   }
 
   /**
@@ -53,6 +60,7 @@ export class Semaphore {
     }
 
     const queuedAt = Date.now();
+    const key = options.fairnessKey ?? "";
     return new Promise((resolve, reject) => {
       let isDone = false;
 
@@ -63,8 +71,12 @@ export class Semaphore {
       };
 
       const remove = () => {
-        const index = this.queue.indexOf(execute);
-        if (index !== -1) this.queue.splice(index, 1);
+        const queue = this.queues.get(key);
+        const index = queue ? queue.indexOf(execute) : -1;
+        if (!queue || index === -1) return;
+        queue.splice(index, 1);
+        this.waitingCount -= 1;
+        if (queue.length === 0) this.queues.delete(key);
       };
 
       // Called by release(), which hands its slot over: the count stays the same.
@@ -91,15 +103,30 @@ export class Semaphore {
 
       const timeoutTimer = setTimeout(onTimeout, timeoutMs);
       abortSignal?.addEventListener("abort", onAbort);
-      this.queue.push(execute);
+      const queue = this.queues.get(key);
+      if (queue) queue.push(execute);
+      else this.queues.set(key, [execute]);
+      this.waitingCount += 1;
       options.onQueued?.();
     });
   }
 
   release(): void {
-    const next = this.queue.shift();
+    const next = this.takeNext();
     if (next) next(); // the slot goes straight to the next caller
     else this.count--;
+  }
+
+  /** The first key's oldest caller; that key then goes to the back of the round-robin. */
+  private takeNext(): (() => void) | undefined {
+    const first = this.queues.entries().next();
+    if (first.done) return undefined;
+    const [key, queue] = first.value;
+    const next = queue.shift();
+    this.queues.delete(key);
+    if (queue.length > 0) this.queues.set(key, queue);
+    this.waitingCount -= 1;
+    return next;
   }
 
   /**

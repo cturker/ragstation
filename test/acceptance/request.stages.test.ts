@@ -250,7 +250,7 @@ describe("a request that waits too long for a slot gets 503 with Retry-After", (
         abort: async () => {},
         drain: async () => {},
         shutdown: async () => {},
-        status: () => ({ running: 1, queued: 0, maxConcurrent: null }),
+        status: () => ({ running: 1, queued: 0, maxConcurrent: 2 }),
       },
     });
     try {
@@ -260,14 +260,13 @@ describe("a request that waits too long for a slot gets 503 with Retry-After", (
       const runtime = await (await fetch(`${busy.baseUrl}/v1/admin/runtime`)).json() as any;
       assert.deepEqual(Object.keys(runtime).sort(), ["embeddingQueues", "indexJobs", "limits", "process", "uptimeSec"]);
       assert.ok(Array.isArray(runtime.embeddingQueues));
-      assert.deepEqual(runtime.indexJobs, { running: 1, queued: 0, maxConcurrent: null });
-      assert.deepEqual(runtime.limits.find((limit: any) => limit.kind === "embedding"), {
-        kind: "embedding",
-        target: null,
-        inUse: 1,
-        waiting: 0,
-        limit: 1,
-      });
+      assert.deepEqual(runtime.indexJobs, { running: 1, queued: 0, maxConcurrent: 2 });
+      // One limit per embedding target (model + service), not one shared by all.
+      const embeddingLimit = runtime.limits.find((limit: any) => limit.kind === "embedding" && limit.inUse === 1);
+      assert.ok(embeddingLimit, JSON.stringify(runtime.limits));
+      assert.deepEqual(Object.keys(embeddingLimit.target).sort(), ["model", "provider", "serviceId"]);
+      assert.equal(embeddingLimit.waiting, 0);
+      assert.equal(embeddingLimit.limit, 1);
       assert.ok(Number.isInteger(runtime.uptimeSec));
       assert.deepEqual(Object.keys(runtime.process).sort(), ["cores", "cpuPercent", "eventLoopLagMs", "heapUsedMb", "rssMb"]);
       assert.ok(runtime.process.rssMb > 0 && runtime.process.heapUsedMb > 0 && runtime.process.cores >= 1);
@@ -346,8 +345,13 @@ describe("GET /v1/admin/runtime", () => {
     assert.ok(!text.includes("Tenant B private service"));
     assert.ok(!text.includes("b.test"));
     const body = JSON.parse(text);
-    // Without a job runner nothing is running; the limits are always listed.
-    assert.deepEqual(body.indexJobs, { running: 0, queued: 0, maxConcurrent: null });
-    assert.deepEqual(body.limits.map((limit: any) => limit.kind), ["embedding", "generation"]);
+    // Without a job runner nothing is running; limits are listed per target once a target has been used.
+    assert.equal(body.indexJobs.running, 0);
+    assert.equal(body.indexJobs.queued, 0);
+    assert.ok(Number.isInteger(body.indexJobs.maxConcurrent) && body.indexJobs.maxConcurrent >= 1);
+    for (const limit of body.limits) {
+      assert.ok(["embedding", "generation"].includes(limit.kind));
+      assert.equal(typeof limit.target, "object");
+    }
   });
 });

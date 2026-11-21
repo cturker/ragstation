@@ -17,6 +17,32 @@ import {
 
 type StartupLogger = Pick<Console, "log" | "error">;
 
+/** How often old operational log entries are deleted when observability.logRetentionDays is set. */
+const LOG_RETENTION_CHECK_INTERVAL_MS = 24 * 60 * 60_000;
+
+/**
+ * Deletes operational log entries older than observability.logRetentionDays (no-op when unset). The audit log
+ * (GET /v1/admin/audit-log) reads the same table, so its history goes too.
+ */
+export async function pruneOperationalLogs(input: {
+  registry: CollectionRegistry;
+  runtimeConfig: Pick<ResolvedConfig, "logRetentionDays">;
+  log?: StartupLogger;
+  now?: () => number;
+}): Promise<number> {
+  const days = input.runtimeConfig.logRetentionDays;
+  if (!days || !input.registry.deleteOperationalLogsBefore) return 0;
+  const before = new Date((input.now ?? Date.now)() - days * 24 * 60 * 60_000).toISOString();
+  try {
+    const count = await input.registry.deleteOperationalLogsBefore(before);
+    if (count > 0) (input.log ?? console).log(`Deleted ${count} operational log entries older than ${days} days.`);
+    return count;
+  } catch (error) {
+    (input.log ?? console).error("Deleting old operational log entries failed:", error);
+    return 0;
+  }
+}
+
 export async function runStartupMaintenance(input: {
   registry: CollectionRegistry;
   runtimeConfig: ResolvedConfig;
@@ -40,6 +66,8 @@ export async function runStartupMaintenance(input: {
   } catch (error) {
     log.error("Failed to recover stale jobs on startup:", error);
   }
+
+  await pruneOperationalLogs({ registry: input.registry, runtimeConfig: input.runtimeConfig, log });
 
   try {
     const count = await cleanupFn({
@@ -124,11 +152,16 @@ export async function startServer(input: {
     });
   });
 
-  // Maintenance first (fails stale jobs), then the first-run sample collection. Neither blocks serving.
+  // Maintenance first (fails stale running jobs), then the jobs still queued from before the restart are queued
+  // again (in their order), then the first-run sample collection. None of it blocks serving.
   const startupMaintenancePromise = Promise.resolve()
     .then(() => startupMaintenance({ registry, runtimeConfig, log, logEvent }))
     .catch((error) => {
       log.error("Startup maintenance crashed unexpectedly:", error);
+    })
+    .then(() => jobRunner.resumeQueued?.())
+    .catch((error) => {
+      log.error("Resuming queued index jobs failed:", error);
     })
     .then(() => startupSampleCollection({ registry, jobRunner, runtimeConfig, log, logEvent }))
     .catch((error) => {
@@ -137,6 +170,7 @@ export async function startServer(input: {
 
   // Jobs interrupted while this server runs (for example a CLI indexing process that crashed) are failed
   // within minutes, not only at the next start.
+  // Queued jobs nobody holds (for example a CLI process that stopped before starting its job) are queued here.
   const staleJobCheckIntervalMs = input.staleJobCheckIntervalMs ?? 60_000;
   const staleJobTimer = staleJobCheckIntervalMs > 0
     ? setInterval(() => {
@@ -145,10 +179,23 @@ export async function startServer(input: {
           if (count > 0) log.log(`Failed ${count} interrupted index job(s) (no heartbeat).`);
         })
         .catch((error) => log.error("Checking for interrupted index jobs failed:", error));
+      jobRunner.resumeQueued?.({ staleAfterMs: STALE_JOB_THRESHOLD_MS })
+        .catch((error) => log.error("Resuming orphaned queued index jobs failed:", error));
     }, staleJobCheckIntervalMs)
     : undefined;
   staleJobTimer?.unref?.();
-  const stopBackgroundChecks = () => clearInterval(staleJobTimer);
+
+  // observability.logRetentionDays: old operational log entries (and so audit-log history) are deleted daily.
+  const logRetentionTimer = runtimeConfig.logRetentionDays
+    ? setInterval(() => {
+      void pruneOperationalLogs({ registry, runtimeConfig, log });
+    }, LOG_RETENTION_CHECK_INTERVAL_MS)
+    : undefined;
+  logRetentionTimer?.unref?.();
+  const stopBackgroundChecks = () => {
+    clearInterval(staleJobTimer);
+    clearInterval(logRetentionTimer);
+  };
 
   return { app, server, registry, jobRunner, startupMaintenancePromise, stopBackgroundChecks };
 }

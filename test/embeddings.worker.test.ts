@@ -134,13 +134,14 @@ describe("built-in embeddings in a worker thread", () => {
     await Promise.all([indexing, query]);
   });
 
-  it("rejects waiting requests when the worker crashes and starts a new one for the next request", async () => {
+  it("fails the request the worker crashed on and runs the waiting ones on a new worker", async () => {
     const embeddings = new BuiltinEmbeddings({ model: MODEL, cacheDir: freshCacheDir(), loader: fakeLoader({ busyMs: 100, crashOnText: "CRASH" }) });
     await embeddings.embedQuery("before");
     const crashing = embeddings.embedQuery("CRASH");
     const waiting = embeddings.embedQuery("queued behind the crash");
     await assert.rejects(crashing, /stopped unexpectedly \(exit code 3\)\. The next request starts it again\./);
-    await assert.rejects(waiting, /stopped unexpectedly/);
+    // A query still waiting in the model's queue was never sent to the crashed worker: it runs on the new one.
+    assert.equal((await waiting).length, 2);
     const after = await embeddings.embedQuery("after");
     assert.equal(after.length, 2);
   });

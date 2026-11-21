@@ -12,7 +12,7 @@ Running the backend day to day: health checks, limits, logs, index lifecycle and
 ## Limits
 
 - Rate limiting (on by default): `rateLimit.windowMs` / `rateLimit.maxRequestsPerWindow` per tenant, user, collection and operation, for query, retrieve and re-index. Over the limit the API returns `429 RATE_LIMIT_EXCEEDED` with `Retry-After` and `X-RateLimit-*` headers.
-- Concurrency: `limits.maxConcurrentEmbeddings` and `limits.maxConcurrentGenerations` cap parallel query embeddings and chat calls. A request that waits longer than `limits.queueTimeoutMs` (default 30 s) for a slot returns `503 MODEL_BACKPRESSURE` with `Retry-After`; see [Concurrency model](#concurrency-model).
+- Concurrency: `limits.maxConcurrentEmbeddings` and `limits.maxConcurrentGenerations` cap parallel query embeddings and chat calls per model / service, and `limits.maxConcurrentIndexJobs` (default 2) caps the index jobs that run at once. A request that waits longer than `limits.queueTimeoutMs` (default 30 s) for a slot returns `503 MODEL_BACKPRESSURE` with `Retry-After`; see [Concurrency model](#concurrency-model).
 - JSON request bodies are limited to 1 MB. Document uploads (`POST /v1/admin/collections/:id/files`) are multipart: each file up to `uploads.maxFileSizeMb` (default 50 MB), at most 20 files per request; files are streamed to disk, not held in memory.
 - Rate limits and admin sessions are kept in memory, so they assume a single backend instance.
 
@@ -25,24 +25,34 @@ Running the backend day to day: health checks, limits, logs, index lifecycle and
 
 ## Concurrency model
 
-What one backend process guarantees today when several collections, users and jobs share it, and what it does not. This section is updated as the concurrency work continues.
+What one backend process guarantees when several collections, users and jobs share it, and what it does not.
+
+**How work is scheduled**
+
+- **One embedding scheduler per target** (a built-in model, or an external service + model), shared by every collection that uses it:
+  - Searches go first. Searches that wait together are embedded in **one** call (up to 16 texts): ten concurrent searches cost one model round, not ten.
+  - Document batches of index jobs take turns **by job** (round-robin), so a small job is never stuck behind every batch of a big one.
+  - Starvation guard: while document batches wait, searches may keep a built-in model busy for at most 1 s in a row (counted from the end of the last document batch); then the next document batch goes first. Indexing therefore always progresses, at roughly half speed under constant search load.
+  - A built-in model runs one call at a time (one worker thread), so a search waits at most for the batch that is running (8 texts). An external service gets one merged search call beside `limits.maxConcurrentDocumentBatches` document calls (default 1; raise it for cloud services that serve requests in parallel).
+  - A request whose client disconnects leaves the queue and is never embedded. In a merged call the other searches still get their result; the HTTP request to an external service is cancelled only when every search in it gave up.
+- **Index job queue**: at most `limits.maxConcurrentIndexJobs` jobs (default 2) run at once; more stay `queued` with a `queuePosition` and a "Waiting for N other index jobs" message, and start in order. Cancelling a queued job takes it out of the queue. Queued jobs survive a restart and are resumed in their order; running jobs are marked interrupted (as before). The sample collection's first job uses the same queue. The CLI indexer (`npm run index`) runs in its own process, outside this queue.
+- **Limits per target, tenants take turns**: `limits.maxConcurrentEmbeddings` and `limits.maxConcurrentGenerations` apply per embedding model/service and per chat service/model, so a slow service never takes slots from another one. Waiting requests of different tenants take turns.
+- One Chroma readability check per retrieve/query (not two).
 
 **Guaranteed**
 
 - Collections are isolated as data: each has its own Chroma collections, and a re-index builds a new version next to the active one (blue/green), so reads keep using the active version until the swap. Deleting or re-indexing one collection never changes another one's data.
 - The HTTP server stays responsive while documents are embedded: built-in models run in a worker thread, so indexing never blocks `/health`, the admin panel or other requests on the main thread.
-- A search on a built-in model goes before queued indexing batches: it waits for at most the batch that is running.
+- A search waits at most for one document batch, plus the merged searches ahead of it.
 - A request never waits for a slot without bound: after `limits.queueTimeoutMs` it gets `503 MODEL_BACKPRESSURE` with `Retry-After` and `details: { stage, waitedMs }`.
 - Reads of the same collection do not lock each other. While a collection re-indexes, its reads continue from the active version; uploads and deletes of its documents are refused with `409` until the job ends (by design).
-- A client can see why a request waits (`waitingFor` in the stage stream), where its time went (`timings`) and the current load (`GET /v1/admin/runtime`).
+- A client can see why a request waits (`waitingFor` in the stage stream), where its time went (`timings`), where a job waits (`queuePosition`) and the current load (`GET /v1/admin/runtime`).
 
-**Not guaranteed yet**
+**Not guaranteed**
 
-- Zero delay. The CPU, a built-in model (one worker per model) and Chroma are shared: while a collection is indexed with a built-in model, searches on that model wait for the running batch, and concurrent searches are embedded one at a time.
-- Fairness between index jobs: every re-index starts at once, there is no limit on concurrent jobs, and their batches are served in arrival order.
-- Fairness between tenants and services: the embedding and generation limits are shared by every tenant and target.
-- Query priority on external embedding services (Ollama and others): indexing requests and searches reach the service in arrival order.
-- Reading documents (PDF, DOCX, ...) runs on the main thread, so a very large file can delay other requests while it is parsed.
+- Zero delay. The CPU, a built-in model and Chroma are physically shared: searches on a model that is indexing wait for the running batch, and the machine's cores are shared by the model, the server and Chroma.
+- Load from outside RAGStation: if another application uses the same Ollama (or other) service, the scheduler cannot see or order its requests.
+- Reading documents (PDF, DOCX, ...) still runs on the main thread, so a very large file can delay other requests while it is parsed.
 
 **First measurement** (`npm run test:load`, 12 cores, built-in model, 10 reader clients; the numbers are from one development machine and only show the shape)
 
