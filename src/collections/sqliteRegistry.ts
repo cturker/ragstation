@@ -926,7 +926,7 @@ class SqliteCollectionRegistry implements CollectionRegistry {
       (this.db.prepare(`
         SELECT collection_id, id FROM (
           SELECT collection_id, id,
-                 ROW_NUMBER() OVER (PARTITION BY collection_id ORDER BY created_at DESC, id DESC) AS rank
+                 ROW_NUMBER() OVER (PARTITION BY collection_id ORDER BY created_at DESC, rowid DESC) AS rank
           FROM index_jobs
           WHERE tenant_id = ? AND collection_id IN (${placeholders})
         ) WHERE rank = 1
@@ -1952,10 +1952,10 @@ class SqliteCollectionRegistry implements CollectionRegistry {
       ? this.db.prepare(`
         SELECT id FROM index_jobs
         WHERE status = 'queued' AND COALESCE(heartbeat_at, updated_at) < ?
-        ORDER BY created_at ASC, id ASC
+        ORDER BY created_at ASC, rowid ASC
       `).all(options.staleBefore) as Array<{ id: string }>
       : this.db.prepare(`
-        SELECT id FROM index_jobs WHERE status = 'queued' ORDER BY created_at ASC, id ASC
+        SELECT id FROM index_jobs WHERE status = 'queued' ORDER BY created_at ASC, rowid ASC
       `).all() as Array<{ id: string }>;
     return rows.map((row) => row.id);
   }

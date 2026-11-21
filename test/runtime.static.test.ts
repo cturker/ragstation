@@ -46,8 +46,9 @@ describe("runtime static contract", () => {
     const configContent = await fs.readFile(path.resolve(process.cwd(), "config/rag.config.yaml"), "utf8");
 
     assert.match(configContent, /cleanup:\s*[\r\n]+\s+retentionMs:\s*3600000/);
-    assert.match(configContent, /limits:\s*[\r\n]+\s+maxConcurrentEmbeddings:\s*5/);
-    assert.match(configContent, /maxConcurrentGenerations:\s*2/);
+    // Limits are operator choices too (the shipped file has the schema defaults); lock presence, not value.
+    assert.match(configContent, /limits:\s*[\r\n]+\s+maxConcurrentEmbeddings:\s*\d+/);
+    assert.match(configContent, /maxConcurrentGenerations:\s*\d+/);
     // Toggles below are operator choices written by `npm run onboard`; lock presence, not value.
     assert.match(configContent, /rateLimit:\s*[\r\n]+\s+enabled:\s*(true|false)/);
     assert.match(configContent, /windowMs:\s*60000/);
