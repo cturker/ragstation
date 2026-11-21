@@ -46,8 +46,8 @@ export async function loadHealth({ quiet = false } = {}) {
         }
 
         const failure = [healthResult, readyResult, detailsResult].find((result) => result.status === "rejected");
-        // uptimeSec and timestamp change on every call; compare without them.
-        const comparable = (health) => (health ? { ...health, uptimeSec: undefined, timestamp: undefined } : health);
+        // uptimeSec, timestamp and the process numbers change on every call; compare without them.
+        const comparable = (health) => (health ? { ...health, uptimeSec: undefined, timestamp: undefined, process: undefined } : health);
         const unchanged = JSON.stringify([comparable(state.healthStatus), state.readiness, state.readinessDetails, comparable(state.runtime)])
             === JSON.stringify((() => { const [h, r, d, rt] = JSON.parse(before); return [comparable(h), r, d, comparable(rt)]; })());
         if (quiet && !failure && unchanged) return;
@@ -360,6 +360,12 @@ export function renderRuntimeCard(grid, runtime) {
         const label = limit.kind === "generation" ? "Answer generation slots" : limit.kind === "embedding" ? "Query embedding slots" : `${limit.kind} slots`;
         addRow(label, `${formatCount(limit.inUse)} of ${formatCount(limit.limit)} in use, ${formatCount(limit.waiting)} waiting`);
     });
+
+    const proc = runtime.process;
+    if (proc) {
+        const lag = proc.eventLoopLagMs ?? {};
+        addRow("Server process", `CPU ${proc.cpuPercent}% of one core (${formatCount(proc.cores)} cores), memory ${proc.rssMb} MB, event loop lag p99 ${lag.p99} ms, max ${lag.max} ms`);
+    }
 
     card.appendChild(list);
     grid.appendChild(card);

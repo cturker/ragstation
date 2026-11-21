@@ -13,7 +13,8 @@
     "start": "node dist/server.js",
     "test:integration": "node --import tsx --test test/integration/*.test.ts",
     "typecheck": "tsc --noEmit",
-    "typecheck:test": "tsc -p tsconfig.test.json --noEmit",
+    "typecheck:test": "tsc -p tsconfig.test.json --noEmit && tsc -p tsconfig.scripts.json --noEmit",
+    "test:load": "tsx scripts/loadTest.ts",
     "build:admin-css": "tailwindcss -c admin/tailwind.config.cjs -i admin/tailwind.input.css -o admin/tailwind.css --minify"
   },
   "dependencies": {

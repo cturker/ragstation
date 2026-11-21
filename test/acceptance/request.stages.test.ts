@@ -258,7 +258,7 @@ describe("a request that waits too long for a slot gets 503 with Retry-After", (
       await firstStarted;
 
       const runtime = await (await fetch(`${busy.baseUrl}/v1/admin/runtime`)).json() as any;
-      assert.deepEqual(Object.keys(runtime).sort(), ["embeddingQueues", "indexJobs", "limits", "uptimeSec"]);
+      assert.deepEqual(Object.keys(runtime).sort(), ["embeddingQueues", "indexJobs", "limits", "process", "uptimeSec"]);
       assert.ok(Array.isArray(runtime.embeddingQueues));
       assert.deepEqual(runtime.indexJobs, { running: 1, queued: 0, maxConcurrent: null });
       assert.deepEqual(runtime.limits.find((limit: any) => limit.kind === "embedding"), {
@@ -269,6 +269,10 @@ describe("a request that waits too long for a slot gets 503 with Retry-After", (
         limit: 1,
       });
       assert.ok(Number.isInteger(runtime.uptimeSec));
+      assert.deepEqual(Object.keys(runtime.process).sort(), ["cores", "cpuPercent", "eventLoopLagMs", "heapUsedMb", "rssMb"]);
+      assert.ok(runtime.process.rssMb > 0 && runtime.process.heapUsedMb > 0 && runtime.process.cores >= 1);
+      assert.ok(runtime.process.cpuPercent >= 0);
+      assert.deepEqual(Object.keys(runtime.process.eventLoopLagMs).sort(), ["max", "p50", "p99"]);
 
       const rejected = await post(busy.baseUrl, "/v1/rag/collections/docs/retrieve", { question: "waits" });
       assert.equal(rejected.status, 503);

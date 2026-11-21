@@ -154,6 +154,13 @@ What the server is busy with right now, read from its live queues, limits and jo
     { "kind": "embedding", "target": null, "inUse": 1, "waiting": 0, "limit": 5 },
     { "kind": "generation", "target": null, "inUse": 0, "waiting": 0, "limit": 2 }
   ],
+  "process": {
+    "cpuPercent": 142.3,
+    "rssMb": 912.4,
+    "heapUsedMb": 96.8,
+    "eventLoopLagMs": { "p50": 0.4, "p99": 3.1, "max": 7.9 },
+    "cores": 8
+  },
   "uptimeSec": 5321
 }
 ```
@@ -161,6 +168,7 @@ What the server is busy with right now, read from its live queues, limits and jo
 - `embeddingQueues`: every built-in model this process has started (`state` `loading`, `ready` or `stopped`), what it is embedding now (`busyWith`: `query` = a search, `document` = an index job's batch, `null` = idle) and what waits. Searches go before indexing batches, so a search waits for at most the batch that is running. External embedding services have no queue in the server; their requests only pass `limits`.
 - `indexJobs`: index jobs this server process runs (the CLI indexer runs in its own process and is not counted). `queued` is `0` and `maxConcurrent` `null` while jobs are not limited.
 - `limits`: the query embedding and answer generation slots. `target: null` means the limit is shared by every embedding (or chat) target and tenant.
+- `process`: measured inside the server process. `cpuPercent` is the share of one core used (user + system, all threads, so the built-in model's worker counts and the value can exceed 100); `eventLoopLagMs` is how late the main thread's timers fired (a high `p99` or `max` means the HTTP thread was blocked, for example while a large document is parsed). CPU and lag cover the last ~10 seconds, sampled once a second; the first read after the server started has no window yet and shows 0. `rssMb` and `heapUsedMb` are current.
 - Built-in models and limits are shared by every tenant, so they appear as counts; the response never names another tenant's collections, jobs or services.
 
 ### `GET /v1/admin/models`

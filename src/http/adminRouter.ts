@@ -64,6 +64,7 @@ import { builtinModelRuntimeStates } from "../embeddings/builtin.js";
 import { EMBEDDING_PROVIDERS } from "../embeddings/models.js";
 import { SERVICE_PRESETS } from "../providers/presets.js";
 import { appVersion } from "../version.js";
+import { processStats } from "../observability/processStats.js";
 import { isActiveJob, summarizeJobProgress, type IndexJobProgressSummary } from "../indexing/jobProgress.js";
 
 type UploadRequest = Request & { uploadFolder?: string; rejectedUploads?: RejectedUpload[] };
@@ -691,6 +692,7 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
         })),
         indexJobs: jobs,
         limits: concurrencyLimitStates(runtimeConfig),
+        process: processStats.read(),
         uptimeSec: Math.floor(process.uptime()),
       });
     } catch (error) {

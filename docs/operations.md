@@ -44,6 +44,13 @@ What one backend process guarantees today when several collections, users and jo
 - Query priority on external embedding services (Ollama and others): indexing requests and searches reach the service in arrival order.
 - Reading documents (PDF, DOCX, ...) runs on the main thread, so a very large file can delay other requests while it is parsed.
 
+**First measurement** (`npm run test:load`, 12 cores, built-in model, 10 reader clients; the numbers are from one development machine and only show the shape)
+
+- `/health` stays fast while a collection of 1100 chunks is indexed (p95 about 13 ms), with one exception: a 360-page PDF blocked the main thread for about 0.7 s when parsing started (`/health` max 0.5 s, event loop lag 690 ms).
+- A search on another collection takes about 1 s (p50) and 1.7 s (p95) during indexing, against about 0.45 s on an idle server. The time is spent waiting in the built-in model's queue (`queueMs`), not in the model (about 230 ms) or Chroma (about 55 ms).
+- A 40-chunk reindex that takes 6 s alone takes about 50-60 s while a 1100-chunk reindex runs (8x), but it does finish before the big job does.
+- Searches that clients abort are not executed on the server as finished work, but an aborted search on an external embedding service still reaches that service.
+
 ## Embedding and chat services and their keys
 
 - Embedding services added through the admin panel or `/v1/admin/embedding-services` are stored in the registry (`data/registry.sqlite`), with their API keys in **plain text**. The API never returns a key, and keys are redacted from errors and job errors. Treat the registry file and its backups as secret.
@@ -86,3 +93,4 @@ What one backend process guarantees today when several collections, users and jo
 - `npm run index -- --collection-id <id>`: re-index an existing collection from the command line.
 - `npm run admin:hash-password -- "<password>"`: scrypt hash for a config user.
 - `npm test`, `npm run test:integration` (needs Chroma), `npm run typecheck`, `npm run typecheck:test`.
+- `npm run test:load [-- --scenario 0,1,2,3,4,5,6 --quick --strict --think-ms 3000]`: load test and measurement of the concurrency model ([scripts/loadTest.ts](../scripts/loadTest.ts)). It is a pure HTTP client of the API and builds its own isolated environment: a backend on port 3030 started from `C:\Codes\rs-admin-e2e` (own registry, uploads and config), a Chroma container `rs-admin-e2e-chroma` on port 8030 and a fake OpenAI-compatible embedding service on port 3031; it never touches port 3010, Chroma on 8000 or `data/`, and removes everything when it ends. It needs Docker and the built-in model in `models/`. A full run takes about 40 minutes and uses about 1.5 GB of RAM; `--quick` is a smaller smoke run. Results (`report.md`, `report.json`, `server.log`) go to `.local/load/<timestamp>/`. The pass/fail criteria are provisional and live in one `THRESHOLDS` object at the top of the script; the exit code is 0 unless `--strict` is given.

@@ -2970,7 +2970,7 @@ components:
             (first use after a start; the first use ever also downloads it). Never names collections or tenants.
     RuntimeResponse:
       type: object
-      required: [embeddingQueues, indexJobs, limits, uptimeSec]
+      required: [embeddingQueues, indexJobs, limits, process, uptimeSec]
       properties:
         embeddingQueues:
           type: array
@@ -3036,6 +3036,34 @@ components:
                 type: integer
               limit:
                 type: integer
+        process:
+          type: object
+          description: >-
+            Measured inside the server process: CPU, memory and main-thread event loop delay. CPU and delay cover
+            the last ~10 seconds (sampled once a second); the first read after start has no window yet and reports 0.
+          required: [cpuPercent, rssMb, heapUsedMb, eventLoopLagMs, cores]
+          properties:
+            cpuPercent:
+              type: number
+              description: Share of one core used by the process (user + system, all threads); above 100 when several threads are busy.
+            rssMb:
+              type: number
+            heapUsedMb:
+              type: number
+            eventLoopLagMs:
+              type: object
+              description: How late the main thread's timers fired, in milliseconds (0 = not delayed).
+              required: [p50, p99, max]
+              properties:
+                p50:
+                  type: number
+                p99:
+                  type: number
+                max:
+                  type: number
+            cores:
+              type: integer
+              description: CPU cores available to the process.
         uptimeSec:
           type: integer
     QueryRequest:
