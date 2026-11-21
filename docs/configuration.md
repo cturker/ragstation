@@ -44,9 +44,9 @@ readiness:
 cleanup:
   retentionMs: 3600000              # how long retired indexes are kept before deletion
 limits:
-  maxConcurrentEmbeddings: 5        # query embeddings at once, per embedding model / service (tenants take turns)
+  maxConcurrentEmbeddings: 16       # searches in the embedding stage at once, per embedding model / service (tenants take turns); also how many can be merged into one model call (up to 16)
   maxConcurrentGenerations: 2       # answer generations at once, per chat service + model (tenants take turns)
-  queueTimeoutMs: 30000             # longer wait for a free slot: 503 MODEL_BACKPRESSURE + Retry-After
+  queueTimeoutMs: 30000             # longest wait for a slot plus the model's queue (not a first model load): 503 MODEL_BACKPRESSURE + Retry-After
   maxConcurrentIndexJobs: 2         # index jobs running at once; more wait in a queue (status queued)
   maxConcurrentDocumentBatches: 1   # document embedding calls in flight per external service + model (built-in: always 1)
 rateLimit:
@@ -64,7 +64,7 @@ uploads:
   maxFileSizeMb: 50                 # per file uploaded through the files API (stored in data/collections/<id>)
 ```
 
-`embedding.builtinThreads` sets how many CPU threads the built-in model uses for one inference call (onnxruntime intra-op threads). `0` (default) means automatic: half of the logical cores, at least 1 and at most 8 (6 on a 12-thread machine). Without a limit onnxruntime uses every core, which competes with the HTTP thread, the document parsing worker and Chroma, and made searches 5-10x slower under external CPU load. A number above 0 is used as given; it is read when the model starts, so a change needs a restart. The effective value is shown as `threads` in `GET /v1/admin/runtime`. It has no effect on the `openai-compatible` provider.
+`embedding.builtinThreads` sets how many CPU threads the built-in model uses for one inference call (onnxruntime intra-op threads). `0` (default) means automatic: half of the logical cores, at least 1 and at most 8 (6 on a 12-thread machine). Without a limit onnxruntime uses every core, which competes with the HTTP thread, the document parsing worker and Chroma; searches became markedly slower when other programs loaded the CPU (observed, not measured on its own). A number above 0 is used as given; it is read when the model starts, so a change needs a restart. The effective value is shown as `threads` in `GET /v1/admin/runtime`. It has no effect on the `openai-compatible` provider.
 
 The `embedding.baseUrl` service (`RAG_EMBEDDING_BASE_URL`, key `RAG_EMBEDDING_API_KEY`) is the **server** embedding service. More embedding services can be added at runtime in the admin panel (**Embedding services**) or with `/v1/admin/embedding-services`, without editing files or restarting; they are stored in the registry, per tenant, and the server one is listed there read-only. See the README, Level 5.
 

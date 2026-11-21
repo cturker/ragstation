@@ -12,13 +12,14 @@ Running the backend day to day: health checks, limits, logs, index lifecycle and
 ## Limits
 
 - Rate limiting (on by default): `rateLimit.windowMs` / `rateLimit.maxRequestsPerWindow` per tenant, user, collection and operation, for query, retrieve and re-index. Over the limit the API returns `429 RATE_LIMIT_EXCEEDED` with `Retry-After` and `X-RateLimit-*` headers.
-- Concurrency: `limits.maxConcurrentEmbeddings` and `limits.maxConcurrentGenerations` cap parallel query embeddings and chat calls per model / service, and `limits.maxConcurrentIndexJobs` (default 2) caps the index jobs that run at once. A request that waits longer than `limits.queueTimeoutMs` (default 30 s) for a slot returns `503 MODEL_BACKPRESSURE` with `Retry-After`; see [Concurrency model](#concurrency-model).
+- Concurrency: `limits.maxConcurrentEmbeddings` and `limits.maxConcurrentGenerations` cap parallel query embeddings and chat calls per model / service, and `limits.maxConcurrentIndexJobs` (default 2) caps the index jobs that run at once. A request that waits longer than `limits.queueTimeoutMs` (default 30 s) in total, for a slot and in the embedding model's queue, returns `503 MODEL_BACKPRESSURE` with `Retry-After`; see [Concurrency model](#concurrency-model).
 - JSON request bodies are limited to 1 MB. Document uploads (`POST /v1/admin/collections/:id/files`) are multipart: each file up to `uploads.maxFileSizeMb` (default 50 MB), at most 20 files per request; files are streamed to disk, not held in memory.
 - Rate limits and admin sessions are kept in memory, so they assume a single backend instance.
 
 ## Logs and debug timings
 
 - Every request gets a request id (`x-request-id`, generated if missing), returned in errors and written to the structured operational log, which is also stored in the registry (`operational_logs`). The admin panel's audit log shows the persisted history.
+- `observability.logRetentionDays` (off by default) deletes `operational_logs` entries older than that many days, once at startup and then daily. The audit log (`GET /v1/admin/audit-log`) reads the same table, so **this also deletes the audit history** older than that; leave it off if you need a complete audit trail.
 - Every query and retrieve response has `timings` (`queueMs`, `embeddingMs`, `searchMs`, plus `generationQueueMs` and `generationMs` for query, and `totalMs`); the operational log stores them in `details.timings`. With `Accept: text/event-stream` the request also reports its stage while it runs ([user API](./user_api_endpoints.md#request-stages-and-timings)).
 - Set `observability.includeDebugTimings: true` to add `debug.latency` (`retrievalMs`, `generationMs`, `totalMs`) to query and retrieve responses; it is `false` by default.
 - `GET /v1/admin/runtime` shows what the server is busy with right now: the built-in models' queues, running index jobs and the slots in use. The admin panel shows it in the Health view.
@@ -30,23 +31,23 @@ What one backend process guarantees when several collections, users and jobs sha
 **How work is scheduled**
 
 - **One embedding scheduler per target** (a built-in model, or an external service + model), shared by every collection that uses it:
-  - Searches go first. Searches that wait together are embedded in **one** call (up to 16 texts): ten concurrent searches cost one model round, not ten.
+  - Searches go first. Searches that wait together are embedded in **one** call (up to 16 texts): searches that arrive while the model is busy cost one more model round together, not one round each. How many searches per target can be in the embedding stage at once (waiting or embedding) is `limits.maxConcurrentEmbeddings` (default 16), so that value also caps how many are merged; with a lower value, for example 5, ten simultaneous searches take about three rounds.
   - Document batches of index jobs take turns **by job** (round-robin), so a small job is never stuck behind every batch of a big one.
-  - Starvation guard: while document batches wait, searches may keep a built-in model busy for at most 1 s in a row (counted from the end of the last document batch); then the next document batch goes first. Indexing therefore always progresses, at roughly half speed under constant search load.
-  - A built-in model runs one call at a time (one worker thread), so a search waits at most for the batch that is running (4 texts). The model uses `embedding.builtinThreads` CPU threads (default: half of the logical cores, at most 8), so it leaves room for the HTTP thread, the parsing worker and Chroma. An external service gets one merged search call beside `limits.maxConcurrentDocumentBatches` document calls (default 1; raise it for cloud services that serve requests in parallel).
+  - Starvation guard: while document batches wait, searches may keep a built-in model busy for at most 1 s in a row (counted from the end of the last document batch); then the next document batch goes first, so indexing always progresses under constant search load (how much slower depends on how long a batch takes; not measured separately).
+  - A built-in model runs one call at a time (one worker thread), so a search waits for the call that is running (a document batch of 4 texts, or a merged search call), plus the merged search calls ahead of it if more than 16 searches wait, plus at most one document batch that the starvation guard lets go first. The model uses `embedding.builtinThreads` CPU threads (default: half of the logical cores, at most 8), so it leaves room for the HTTP thread, the parsing worker and Chroma. An external service gets one merged search call beside `limits.maxConcurrentDocumentBatches` document calls (default 1; raise it for cloud services that serve requests in parallel).
   - A request whose client disconnects leaves the queue and is never embedded. In a merged call the other searches still get their result; the HTTP request to an external service is cancelled only when every search in it gave up.
 - **Index job queue**: at most `limits.maxConcurrentIndexJobs` jobs (default 2) run at once; more stay `queued` with a `queuePosition` and a "Waiting for N other index jobs" message, and start in order. Cancelling a queued job takes it out of the queue. Queued jobs survive a restart and are resumed in their order; running jobs are marked interrupted (as before). The sample collection's first job uses the same queue. The CLI indexer (`npm run index`) runs in its own process, outside this queue.
 - **Limits per target, tenants take turns**: `limits.maxConcurrentEmbeddings` and `limits.maxConcurrentGenerations` apply per embedding model/service and per chat service/model, so a slow service never takes slots from another one. Waiting requests of different tenants take turns.
 - One Chroma readability check per retrieve/query (not two).
 - **Document parsing in a worker thread**: reading files (PDF, DOC, DOCX, TXT, MD), their SHA-256 and the chunking of an index job run in one shared worker thread, not in the thread that answers HTTP requests. Files are handled one at a time and jobs interleave between files; a file that cannot be read fails alone, with the same message as before, and a cancelled job stops before the next file. If the worker dies (for example out of memory on a huge file), the file being read fails and the next one starts a new worker. The folder scan and the Chroma calls stay on the main thread (they are asynchronous I/O).
-- **Built-in model threads** (`embedding.builtinThreads`, default automatic = half of the logical cores, 1 to 8): onnxruntime otherwise uses every core and fights the HTTP thread, the parsing worker and Chroma, which made searches 5-10x slower under CPU load. On a 12-thread development machine, 6 threads were the fastest for a search (about 240 ms against 270-440 ms with 10-12) and for a document batch.
+- **Built-in model threads** (`embedding.builtinThreads`, default automatic = half of the logical cores, 1 to 8): onnxruntime otherwise uses every core and competes with the HTTP thread, the parsing worker and Chroma. In a one-off micro-benchmark on a 12-thread development machine, 6 threads were the fastest for a search (about 240 ms; 10-12 threads gave 230-440 ms and were noisier) and for a document batch. Searches got markedly slower when other programs loaded the CPU; that was observed during the load test, not measured on its own.
 
 **Guaranteed**
 
 - Collections are isolated as data: each has its own Chroma collections, and a re-index builds a new version next to the active one (blue/green), so reads keep using the active version until the swap. Deleting or re-indexing one collection never changes another one's data.
-- The HTTP server stays responsive while documents are embedded: built-in models run in a worker thread, and document parsing runs in another worker thread, so indexing never blocks `/health`, the admin panel or other requests on the main thread.
-- A search waits at most for one document batch, plus the merged searches ahead of it.
-- A request never waits for a slot without bound: after `limits.queueTimeoutMs` it gets `503 MODEL_BACKPRESSURE` with `Retry-After` and `details: { stage, waitedMs }`.
+- The HTTP server stays responsive while documents are embedded: built-in models run in a worker thread, and document parsing runs in another worker thread, so embedding and parsing do not run on the thread that answers `/health`, the admin panel and other requests (that thread still does the folder scan and the Chroma calls; the measured lag is below).
+- A search waits for the call that is running and the calls ahead of it as described above, never behind a whole index job.
+- A request never waits without bound: `limits.queueTimeoutMs` (default 30 s) bounds its whole wait, for a slot and then in the embedding model's queue (and for answer generation, for its slot). After that it gets `503 MODEL_BACKPRESSURE` with `Retry-After` and `details: { stage, waitedMs }`, and it leaves the queue. Only the first load (or download) of a built-in model does not count against it. The work itself is bounded by `ragTimeoutMs`; a search that hits it also leaves the model's queue.
 - Reads of the same collection do not lock each other. While a collection re-indexes, its reads continue from the active version; uploads and deletes of its documents are refused with `409` until the job ends (by design).
 - A client can see why a request waits (`waitingFor` in the stage stream), where its time went (`timings`), where a job waits (`queuePosition`) and the current load (`GET /v1/admin/runtime`).
 
@@ -56,21 +57,23 @@ What one backend process guarantees when several collections, users and jobs sha
 - Load from outside RAGStation: if another application uses the same Ollama (or other) service, the scheduler cannot see or order its requests.
 - A single file that is parsed is not interrupted: cancelling a job takes effect before the next file. Parsing a very large file uses one CPU core in the parsing worker and competes with the model and Chroma for cores.
 
-**Measurements** (`npm run test:load`, one development machine with 12 logical cores and the built-in model; the numbers show the shape, not a promise for other hardware)
+**Measurements** (`npm run test:load`, one development machine with 12 logical cores and the built-in model; the numbers show the shape, not a promise for other hardware). Only runs of the same size are compared side by side.
 
-| While another collection is being indexed | Before the scheduler work | After |
-|---|---|---|
-| Search on another collection, p50 / p95 / max | 1001 / 1683 / 2331 ms (full run, 10 clients) | 631 / 965 / 1084 ms (`--quick`, 4 clients) |
-| Main thread blocked when a job starts (event loop lag max) | 565-690 ms | 62 ms |
-| `/health` p95 | 13 ms | 13 ms |
-| Small re-index while a big one runs, compared to running alone | 8x slower | 2-5x slower |
-| Aborted searches that still reached an external embedding service | 150 of 190 | 0 |
-| Unexpected errors | 0 | 0 |
+Search on another collection while one collection is indexed (scenario 1 at `--quick` size: 4 reader clients, a 250-chunk re-index):
 
-- "Before" is the code before the embedding scheduler, the index job queue, the parsing worker and `embedding.builtinThreads`; the "After" runs are the shorter `--quick` size, so only the order of magnitude compares.
+| Code | p50 / p95 / max |
+|---|---|
+| Embedding scheduler and job queue, before `builtinThreads` and the 4-text batch | 880-940 / 1900-2160 / 2120-2400 ms |
+| Current (also `builtinThreads`, built-in batch of 4, parsing worker) | 620-670 / 960-1050 / 1030-1080 ms |
+
+- The baseline before any of this work was measured only at full size (10 reader clients, an 1100-chunk re-index): p50 about 1000 ms, p95 about 1650-1680 ms, max about 2330-2410 ms. That is a different, heavier workload, so it is not in the table.
 - Most of a search's time during indexing is waiting for the model (`queueMs`), not the model itself (about 250 ms for a search) or Chroma (about 55 ms).
-- Heavy CPU load from other programs on the same machine slows the built-in model noticeably; an external embedding service (Ollama on a GPU, a cloud API) avoids that.
-- Run `npm run test:load -- --quick` to measure your own machine (isolated: its own backend, Chroma and data, removed afterwards).
+- Main thread: the event loop lag peaked at 62 ms in the current quick run (text documents). Before the parsing worker it peaked at 565-587 ms when a text re-index started (full size) and at 690 ms when a 360-page PDF started; the PDF case has not been measured again since.
+- Aborted searches on an external embedding service: before the scheduler, 150 of 190 aborted searches still reached the service in a quick run (2 of 183 in a full run on a saturated machine, so the number depends on load); after it, 0 of 191 in a quick run.
+- A small re-index next to a big one: 8-9x slower than alone before the job queue and the round-robin (full size), 2-5x after (quick size, again a different workload).
+- `/health` p95 stayed about 13 ms, and no request failed unexpectedly in any of these runs.
+- Heavy CPU load from other programs on the same machine slows the built-in model; an external embedding service (Ollama on a GPU, a cloud API) does not compete with the backend for CPU.
+- Run `npm run test:load -- --quick` to measure your own machine (isolated: its own backend, Chroma and data, removed afterwards; see [Scripts](#scripts)).
 
 ## Embedding and chat services and their keys
 
@@ -115,4 +118,4 @@ What one backend process guarantees when several collections, users and jobs sha
 - `npm run index -- --collection-id <id>`: re-index an existing collection from the command line.
 - `npm run admin:hash-password -- "<password>"`: scrypt hash for a config user.
 - `npm test`, `npm run test:integration` (needs Chroma), `npm run typecheck`, `npm run typecheck:test`.
-- `npm run test:load [-- --scenario 0,1,2,3,4,5,6 --quick --strict --think-ms 3000]`: load test and measurement of the concurrency model ([scripts/loadTest.ts](../scripts/loadTest.ts)). It is a pure HTTP client of the API and builds its own isolated environment: a backend on port 3030 started from `C:\Codes\rs-admin-e2e` (own registry, uploads and config), a Chroma container `rs-admin-e2e-chroma` on port 8030 and a fake OpenAI-compatible embedding service on port 3031; it never touches port 3010, Chroma on 8000 or `data/`, and removes everything when it ends. It needs Docker and the built-in model in `models/`. A full run takes about 40 minutes and uses about 1.5 GB of RAM; `--quick` is a smaller smoke run. Results (`report.md`, `report.json`, `server.log`) go to `.local/load/<timestamp>/`. The pass/fail criteria are provisional and live in one `THRESHOLDS` object at the top of the script; the exit code is 0 unless `--strict` is given.
+- `npm run test:load [-- --scenario 0,1,2,3,4,5,6 --quick --strict --think-ms 3000 --env-dir DIR --model-cache DIR]`: load test and measurement of the concurrency model ([scripts/loadTest.ts](../scripts/loadTest.ts)). It is a pure HTTP client of the API and builds its own isolated environment: a backend on port 3030 started from `--env-dir` (default `../rs-admin-e2e` next to the repository; own registry, uploads and config, deleted at the end; never the repository itself), a Chroma container `rs-admin-e2e-chroma` on port 8030 and a fake OpenAI-compatible embedding service on port 3031. It refuses to start when one of these ports is already in use, stops when its own backend exits, starts that backend without the shell's `RAG_*` variables, never touches port 3010, Chroma on 8000 or `data/`, and removes everything when it ends (also after a crash or Ctrl+C). It needs Docker and the built-in model in `--model-cache` (default `models/` in the repository; a missing model is downloaded, about 350 MB). A full run takes about 40 minutes and uses about 1.5 GB of RAM; `--quick` is a smaller smoke run. Results (`report.md`, `report.json`, `server.log`) go to `.local/load/<timestamp>/`. The pass/fail criteria are provisional and live in one `THRESHOLDS` object at the top of the script; the exit code is 0 unless `--strict` is given.

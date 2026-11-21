@@ -152,7 +152,7 @@ Default summary response shape:
         "maxRequestsPerWindow": 60
       },
       "concurrency": {
-        "maxConcurrentEmbeddings": 5,
+        "maxConcurrentEmbeddings": 16,
         "maxConcurrentGenerations": 2
       },
       "timeouts": {
@@ -568,7 +568,7 @@ data: { ...the same body as the JSON response... }
 
 - `stage` is `queued` (waiting before the query embedding starts), `embedding`, `searching`, `generation_queued` (waiting for a chat LLM slot, `query` only) or `generating` (`query` only). Stages arrive in this order and only when they happen: a request that does not wait gets no `queued` event.
 - `waitingFor` is only on `queued` / `generation_queued`: `indexing` (the embedding model is busy with an index job's batch), `other_requests` (other searches or answers hold the slots) or `model_loading` (the built-in model is loading; on its very first use it is also downloaded). It never names other collections or tenants.
-- Searches that wait for the same embedding model are embedded together in one call, so ten concurrent searches cost about one model round. A client that disconnects leaves the queue: its search is never embedded.
+- Searches that wait for the same embedding model are embedded together in one call (up to 16; `limits.maxConcurrentEmbeddings` caps how many can wait per model), so searches that arrive while the model is busy cost one more model round together, not one each. A client that disconnects, or a search that times out, leaves the queue: its search is never embedded.
 - The last event is exactly one `result` (the JSON response body) or one `error` (the same error envelope as in JSON mode; its `status` field is the HTTP status the JSON mode would have used).
 - Errors found before the work starts (invalid body, unknown or forbidden collection, collection not ready, `CHAT_NOT_CONFIGURED`) are normal HTTP errors in both modes.
 - While a request waits, a comment line (`: keep-alive`) is sent every 15 s.

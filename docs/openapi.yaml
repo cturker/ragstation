@@ -227,7 +227,8 @@ paths:
             reached, or the built-in model cannot be downloaded or loaded), MODEL_BACKPRESSURE (timeout, abort,
             overload or embedding queue timeout), COLLECTION_INDEXING (details { collectionId, jobStatus: queued |
             running | null, queuePosition }), or COLLECTION_STORAGE_INCONSISTENT.
-            A request that waited longer than limits.queueTimeoutMs for a free slot gets MODEL_BACKPRESSURE with a
+            A request that waited longer than limits.queueTimeoutMs in total (for a slot and in the embedding model's
+            queue; a first built-in model load does not count) gets MODEL_BACKPRESSURE with a
             Retry-After header and details { stage: "queued", waitedMs, retryAfterSeconds }.
           headers:
             Retry-After:
@@ -337,7 +338,8 @@ paths:
             be downloaded or loaded), MODEL_BACKPRESSURE (timeout, abort, overload or generation/embedding queue
             timeout), COLLECTION_INDEXING (details { collectionId, jobStatus, queuePosition }), or
             COLLECTION_STORAGE_INCONSISTENT.
-            A request that waited longer than limits.queueTimeoutMs for a free slot gets MODEL_BACKPRESSURE with a
+            A request that waited longer than limits.queueTimeoutMs in total (for a slot and in the embedding model's
+            queue; a first built-in model load does not count) gets MODEL_BACKPRESSURE with a
             Retry-After header and details { stage: "queued" | "generation_queued", waitedMs, retryAfterSeconds }.
           headers:
             Retry-After:
@@ -1887,12 +1889,15 @@ components:
           properties:
             queueTimeoutMs:
               type: integer
-              description: How long a retrieve/query may wait for a free slot before 503 MODEL_BACKPRESSURE.
+              description: >-
+                How long a retrieve/query may wait in total, for a free slot and then in the embedding model's queue
+                (a first model load does not count), before 503 MODEL_BACKPRESSURE.
             maxConcurrentEmbeddings:
               type: integer
               description: >-
-                Query embeddings in progress at once per embedding target (a built-in model, or an external service
-                and model). Waiting requests of different tenants take turns.
+                Searches in the embedding stage at once per embedding target (a built-in model, or an external service
+                and model), default 16. Searches waiting together in the model's queue are merged into one call (up to
+                16), so this also caps how many are merged. Waiting requests of different tenants take turns.
             maxConcurrentGenerations:
               type: integer
               description: >-
@@ -2635,6 +2640,18 @@ components:
           description: >-
             Version of the loaders and chunker the active index was built with. Only on indexes built since
             incremental re-index; an index without it (or with another version) is rebuilt fully once.
+        formatFingerprint:
+          type: string
+          description: >-
+            formatVersion plus the installed versions of the packages that read and split files (for example
+            "1;@langchain/textsplitters@1.0.1;pdf-parse@2.4.5;…"). After a dependency upgrade it differs, and the next
+            re-index rebuilds everything instead of copying chunks. Only compared by the incremental re-index check.
+        embeddingEndpoint:
+          type: [string, "null"]
+          description: >-
+            openai-compatible indexes: the base URL the vectors came from (normalized; never a key). null for
+            builtin. If the service's URL changed since (same service id and model), the next re-index rebuilds
+            everything (fullReason embedding_changed). Only compared by the incremental re-index check.
     CollectionIndexState:
       type: object
       required: [status, reindexRequired, activeSnapshot, desiredSnapshot, changedFields, note]
@@ -4060,6 +4077,7 @@ components:
             - chunk_settings_changed
             - distance_metric_changed
             - active_index_unreadable
+            - active_index_incomplete
             - null
           description: Why the job rebuilds everything (mode "full"); null for incremental jobs and before the decision.
         reusedFileCount:

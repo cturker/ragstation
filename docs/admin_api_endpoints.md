@@ -124,7 +124,7 @@ Server facts a client needs to build its UI, so it never keeps its own copy of t
   ],
   "limits": {
     "queueTimeoutMs": 30000,
-    "maxConcurrentEmbeddings": 5,
+    "maxConcurrentEmbeddings": 16,
     "maxConcurrentGenerations": 2,
     "maxConcurrentIndexJobs": 2,
     "maxConcurrentDocumentBatches": 1
@@ -133,7 +133,7 @@ Server facts a client needs to build its UI, so it never keeps its own copy of t
 ```
 
 - `uploads.maxFileSizeBytes` comes from `uploads.maxFileSizeMb`.
-- `limits` are the limits from the config (`limits.*`): how long a retrieve/query may wait for a free slot; how many query embeddings run at once per embedding model/service and answer generations per chat service/model (waiting requests of different tenants take turns); how many index jobs run at once (`maxConcurrentIndexJobs`, more wait in a queue); and how many document embedding calls an external embedding service gets at once (`maxConcurrentDocumentBatches`; a built-in model always runs one call at a time).
+- `limits` are the limits from the config (`limits.*`): how long a retrieve/query may wait in total (for a slot and in the embedding model's queue); how many query embeddings run at once per embedding model/service and answer generations per chat service/model (waiting requests of different tenants take turns); how many index jobs run at once (`maxConcurrentIndexJobs`, more wait in a queue); and how many document embedding calls an external embedding service gets at once (`maxConcurrentDocumentBatches`; a built-in model always runs one call at a time).
 - `servicePresets` are starting points for `POST /v1/admin/embedding-services` and `POST /v1/admin/chat-services` (`kinds` says which fit). Their URLs assume the backend runs in Docker and the service on the same computer; outside Docker use `localhost`.
 
 ### `GET /v1/admin/runtime`
@@ -749,7 +749,7 @@ Optional body (no body, or `{}`, means `"auto"`):
 ```
 
 - `"auto"` (default): **incremental re-index** when possible. Files whose bytes did not change since the active index (same path and SHA-256) are not parsed, chunked or embedded again: their chunks are copied with their stored vectors from the active index into the new index version. Changed and new files are read and embedded as usual; deleted files are left out. Blue/green is unchanged: the new version only becomes active when the job succeeds.
-- Copying is only safe when nothing that turns a file into chunks and vectors changed, so the job rebuilds everything instead, and says why in `fullReason`, when: there is no active index (`no_active_index`), its settings are unknown (`snapshot_missing`), it was built with another loader/chunker version (`format_version_changed`; indexes built before incremental re-index are rebuilt fully once), the embedding provider, model or service changed (`embedding_changed`), `chunkSize` or `chunkOverlap` changed (`chunk_settings_changed`), `distanceMetric` changed (`distance_metric_changed`), or the active index could not be read (`active_index_unreadable`).
+- Copying is only safe when nothing that turns a file into chunks and vectors changed, so the job rebuilds everything instead, and says why in `fullReason`, when: there is no active index (`no_active_index`), its settings are unknown (`snapshot_missing`), it was built with another loader/chunker version or other versions of the packages that read and split files (`format_version_changed`, see `formatFingerprint` in the index snapshot; indexes built before incremental re-index are rebuilt fully once), the embedding provider, model or service changed, or the service now points at another URL (`embedding_changed`), `chunkSize` or `chunkOverlap` changed (`chunk_settings_changed`), `distanceMetric` changed (`distance_metric_changed`), the active index could not be read (`active_index_unreadable`), or it listed fewer chunks than it holds (`active_index_incomplete`). A file is also re-read (not copied) when its stored chunks have a gap in their order or a chunk without text.
 - `"full"`: always read and embed every file (`fullReason: "requested"`).
 - The result is the same as a full re-index: the same chunk ids, texts, metadata (`chunkIndex`, `collectionVersion` and `physicalCollection` are set for the new version) and vectors, and the same file, document and chunk counts.
 - An unknown `mode` or any other field returns `400 INVALID_REQUEST_BODY`.

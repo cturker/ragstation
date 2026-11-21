@@ -6,7 +6,9 @@
  * admin API only, samples `GET /v1/admin/runtime`, free memory and `docker stats`, and writes a report to
  * `.local/load/<timestamp>/`. It never touches the user's own stack (3010 / 8000 / data/).
  *
- * Usage: npm run test:load -- [--scenario 1,3] [--quick] [--strict] [--think-ms 3000]
+ * Usage: npm run test:load -- [--scenario 1,3] [--quick] [--strict] [--think-ms 3000] [--env-dir DIR] [--model-cache DIR]
+ *   --env-dir      working directory of the test backend (default: ../rs-admin-e2e next to the repo; deleted at the end)
+ *   --model-cache  built-in model cache to reuse, so nothing is downloaded (default: <repo>/models)
  *   0 baseline (readers + /health, nothing indexing)      3 three reindexes + delete + create at once
  *   1 builtin embedding, big reindex under read load      4 20 clients on one collection, 2 tenants, reindex + file delete
  *   2 same with an external embedding service             5 a 300+ page PDF being indexed
@@ -16,6 +18,7 @@
 import { spawn, execFile, execFileSync, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
+import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
@@ -26,14 +29,16 @@ import { fileURLToPath } from "node:url";
 // ---------------------------------------------------------------------------------------------------------------
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const ENV_DIR = "C:/Codes/rs-admin-e2e";
+/** Working directory of the test backend (registry, uploads, logs); created at setup and deleted at teardown. */
+let ENV_DIR = path.resolve(REPO_ROOT, "..", "rs-admin-e2e");
 const BACKEND_PORT = 3030;
 const CHROMA_PORT = 8030;
 const FAKE_PORT = 3031;
 const CHROMA_CONTAINER = "rs-admin-e2e-chroma";
 const CHROMA_IMAGE = "chromadb/chroma:1.5.9";
 const BASE = `http://localhost:${BACKEND_PORT}`;
-const MODEL_CACHE_DIR = "C:/Codes/radar-rag/models";
+/** The built-in model cache to reuse (no download when the model is already there). */
+let MODEL_CACHE_DIR = path.join(REPO_ROOT, "models");
 
 /** Provisional acceptance criteria (from the plan); the numbers are fixed together with the user after the first run. */
 export const THRESHOLDS = {
@@ -77,22 +82,36 @@ interface Cli {
   quick: boolean;
   strict: boolean;
   thinkMs: number;
+  envDir: string;
+  modelCache: string;
 }
 
 function parseCli(argv: string[]): Cli {
-  const cli: Cli = { scenarios: [0, 1, 2, 3, 4, 5, 6], quick: false, strict: false, thinkMs: 3000 };
+  const cli: Cli = { scenarios: [0, 1, 2, 3, 4, 5, 6], quick: false, strict: false, thinkMs: 3000, envDir: ENV_DIR, modelCache: MODEL_CACHE_DIR };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === "--quick") cli.quick = true;
     else if (arg === "--strict") cli.strict = true;
     else if (arg === "--scenario") cli.scenarios = (argv[++i] ?? "").split(",").map((v) => Number(v.trim())).filter((v) => Number.isInteger(v) && v >= 0 && v <= 6);
     else if (arg === "--think-ms") cli.thinkMs = Number(argv[++i]);
+    else if (arg === "--env-dir") cli.envDir = path.resolve(argv[++i] ?? "");
+    else if (arg === "--model-cache") cli.modelCache = path.resolve(argv[++i] ?? "");
     else if (arg === "--help" || arg === "-h") {
-      console.log("npm run test:load -- [--scenario 0,1,2,3,4,5,6] [--quick] [--strict] [--think-ms 3000]");
+      console.log("npm run test:load -- [--scenario 0,1,2,3,4,5,6] [--quick] [--strict] [--think-ms 3000] [--env-dir DIR] [--model-cache DIR]");
       process.exit(0);
     } else throw new Error(`Unknown argument: ${arg}`);
   }
   if (cli.scenarios.length === 0) throw new Error("No valid scenario selected (0-6).");
+  // The environment directory is deleted at setup and teardown: never the repository, one of its parents or a root.
+  const envDir = path.resolve(cli.envDir);
+  const repo = path.resolve(REPO_ROOT);
+  const inside = (child: string, parent: string) => {
+    const relative = path.relative(parent, child);
+    return relative === "" || (!relative.startsWith("..") && !path.isAbsolute(relative));
+  };
+  if (inside(repo, envDir) || inside(envDir, repo) || path.parse(envDir).root === envDir) {
+    throw new Error(`--env-dir ${envDir} must be a separate directory outside the repository (it is deleted afterwards).`);
+  }
   return cli;
 }
 
@@ -416,17 +435,54 @@ function run(cmd: string, args: string[], opts: { ignoreError?: boolean } = {}):
 let backend: ChildProcess | null = null;
 const fake = new FakeEmbeddingService();
 
+class BackendExitedError extends Error {}
+
 async function waitFor(check: () => Promise<boolean>, timeoutMs: number, what: string, intervalMs = 500): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
-    try { if (await check()) return; } catch { /* retry */ }
+    try {
+      if (await check()) return;
+    } catch (error) {
+      if (error instanceof BackendExitedError) throw error;
+      // not up yet: retry
+    }
     await sleep(intervalMs);
   }
   throw new Error(`Timed out waiting for ${what}`);
 }
 
+/** True when something already accepts connections on this port (another backend, Chroma or service). */
+function portInUse(port: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    const socket = net.connect({ host: "127.0.0.1", port });
+    const done = (inUse: boolean) => { socket.destroy(); resolve(inUse); };
+    socket.setTimeout(1000, () => done(false));
+    socket.once("connect", () => done(true));
+    socket.once("error", () => done(false));
+  });
+}
+
+/** The test only ever talks to servers it started itself: refuse to run when its ports are taken. */
+async function assertPortsFree(): Promise<void> {
+  const ports = [BACKEND_PORT, FAKE_PORT, CHROMA_PORT];
+  const taken: number[] = [];
+  for (const port of ports) if (await portInUse(port)) taken.push(port);
+  if (taken.length > 0) {
+    throw new Error(`Port(s) ${taken.join(", ")} already in use. The load test starts its own backend (${BACKEND_PORT}), `
+      + `fake embedding service (${FAKE_PORT}) and Chroma (${CHROMA_PORT}); stop whatever uses them first.`);
+  }
+}
+
+/** The environment the test backend starts with: none of this shell's RAG_* settings leak into it. */
+function cleanBackendEnv(): NodeJS.ProcessEnv {
+  return Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("RAG_")));
+}
+
+let backendExit: number | null | undefined;
+
 async function setupEnvironment(): Promise<void> {
   log("setup: preparing the isolated environment");
+  await assertPortsFree();
   fs.rmSync(ENV_DIR, { recursive: true, force: true });
   fs.mkdirSync(ENV_DIR, { recursive: true });
   fs.writeFileSync(path.join(ENV_DIR, "rag.config.yaml"), [
@@ -454,7 +510,7 @@ async function setupEnvironment(): Promise<void> {
   backend = spawn(process.execPath, ["--import", tsxLoader, path.join(REPO_ROOT, "src", "server.ts")], {
     cwd: ENV_DIR,
     env: {
-      ...process.env,
+      ...cleanBackendEnv(),
       RAG_PORT: String(BACKEND_PORT),
       RAG_REGISTRY_PATH: "./registry.sqlite",
       RAG_CHROMA_URL: `http://localhost:${CHROMA_PORT}`,
@@ -465,8 +521,16 @@ async function setupEnvironment(): Promise<void> {
     stdio: ["ignore", logFd, logFd],
     windowsHide: true,
   });
-  backend.on("exit", (code) => { if (!tearingDown) log(`!! backend exited unexpectedly (code ${code})`); });
-  await waitFor(async () => (await fetch(`${BASE}/health`)).ok, 90_000, "the backend /health");
+  backendExit = undefined;
+  backend.on("exit", (code) => {
+    backendExit = code;
+    if (!tearingDown) log(`!! backend exited unexpectedly (code ${code})`);
+  });
+  await waitFor(async () => {
+    // Our own child must be the one answering: if it died (port taken, crash), stop instead of measuring another server.
+    if (backendExit !== undefined) throw new BackendExitedError(`The test backend exited during startup (code ${backendExit}); see ${path.join(ENV_DIR, "server.log")}.`);
+    return (await fetch(`${BASE}/health`)).ok;
+  }, 90_000, "the backend /health");
   log("setup: backend is up");
 }
 
@@ -719,7 +783,7 @@ async function deleteCollection(coll: Coll): Promise<void> {
 /** Creates, indexes and waits (outside any measurement); returns the solo index duration. */
 async function createIndexed(ctx: Ctx | null, opts: CollOpts): Promise<Coll> {
   const coll = await createCollection(ctx, opts);
-  const scratch = ctx ?? newCtx(-1, FULL, { scenarios: [], quick: false, strict: false, thinkMs: 0 });
+  const scratch = ctx ?? newCtx(-1, FULL, { scenarios: [], quick: false, strict: false, thinkMs: 0, envDir: ENV_DIR, modelCache: MODEL_CACHE_DIR });
   const started = await startReindex(scratch, coll);
   const job = await started.done;
   if (job.status !== "succeeded") throw new Error(`setup index of ${opts.name} ended ${job.status}: ${job.error}`);
@@ -1331,6 +1395,8 @@ function renderMarkdown(results: ScenarioResult[], meta: Record<string, unknown>
 
 async function main(): Promise<void> {
   const cli = parseCli(process.argv.slice(2));
+  ENV_DIR = cli.envDir;
+  MODEL_CACHE_DIR = cli.modelCache;
   const sizes = cli.quick ? QUICK : FULL;
   const startedAt = new Date();
   const stamp = startedAt.toISOString().replace(/[:.]/g, "-");
@@ -1343,6 +1409,14 @@ async function main(): Promise<void> {
   const abort = async (signal: string) => { log(`${signal}: tearing down`); await teardown(reportDir); process.exit(130); };
   process.once("SIGINT", () => void abort("SIGINT"));
   process.once("SIGTERM", () => void abort("SIGTERM"));
+  // A crash in a background loop (a reader, the sampler) must not leave the backend or the Chroma container behind.
+  const crash = async (what: string, error: unknown) => {
+    console.error(`${what}:`, error);
+    await teardown(reportDir);
+    process.exit(2);
+  };
+  process.once("uncaughtException", (error) => void crash("uncaughtException", error));
+  process.once("unhandledRejection", (error) => void crash("unhandledRejection", error));
 
   try {
     await setupEnvironment();
