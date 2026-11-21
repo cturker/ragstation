@@ -15,12 +15,12 @@ const INDEX_SNAPSHOT_FIELDS = [
 ] as const satisfies Array<keyof CollectionIndexSnapshot>;
 
 /**
- * One value per embedding connection, so old records (no service id) compare equal to new ones:
- * builtin has no service; an openai-compatible collection without a service id uses "server".
+ * One value per embedding connection: builtin has no service; an openai-compatible collection names its service
+ * ("server" for the one from .env / config). A missing id stays null; it never defaults to "server".
  */
 export function normalizeEmbeddingServiceId(provider: EmbeddingProvider, serviceId: string | null | undefined): string | null {
   if (provider !== "openai-compatible") return null;
-  return serviceId || SERVER_EMBEDDING_SERVICE_ID;
+  return serviceId || null;
 }
 
 export function buildCollectionIndexSnapshot(collection: Pick<

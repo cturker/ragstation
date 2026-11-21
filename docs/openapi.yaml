@@ -319,7 +319,7 @@ paths:
                 $ref: "#/components/schemas/ApiErrorResponse"
         "502":
           description: >-
-            EMPTY_MODEL_RESPONSE, DISALLOWED_FALLBACK_ANSWER, CHAT_PROVIDER_ERROR, or EMBEDDING_PROVIDER_ERROR.
+            EMPTY_MODEL_RESPONSE, CHAT_PROVIDER_ERROR, or EMBEDDING_PROVIDER_ERROR.
             CHAT_PROVIDER_ERROR means the chat LLM API returned an HTTP error (for example 401 bad API key, 404
             unknown model, 429, 5xx); details contains upstreamStatus, providerMessage (API key redacted),
             chatModel and embeddingModel. EMBEDDING_PROVIDER_ERROR is the same for the embedding service used to
@@ -1834,7 +1834,6 @@ components:
             - COLLECTION_INDEX_ALREADY_RUNNING
             - NO_RELEVANT_CONTEXT
             - ANSWER_NOT_IN_RETRIEVED_CONTEXT
-            - DISALLOWED_FALLBACK_ANSWER
             - COLLECTION_INDEXING
             - COLLECTION_STORAGE_INCONSISTENT
             - MODEL_BACKPRESSURE
@@ -2876,32 +2875,6 @@ components:
           type: number
         content:
           type: string
-    RetrievalDebug:
-      type: object
-      required: [latency]
-      properties:
-        latency:
-          type: object
-          required: [retrievalMs, totalMs]
-          properties:
-            retrievalMs:
-              type: integer
-            totalMs:
-              type: integer
-    QueryDebug:
-      type: object
-      required: [latency]
-      properties:
-        latency:
-          type: object
-          required: [retrievalMs, generationMs, totalMs]
-          properties:
-            retrievalMs:
-              type: integer
-            generationMs:
-              type: integer
-            totalMs:
-              type: integer
     RetrieveRequest:
       type: object
       required: [question]
@@ -2959,13 +2932,11 @@ components:
           description: openai-compatible only; the embedding service used for the query embedding.
         timings:
           $ref: "#/components/schemas/RetrievalTimings"
-        debug:
-          $ref: "#/components/schemas/RetrievalDebug"
     RetrievalTimings:
       type: object
       description: >-
-        Where the time of the request went, in milliseconds. Always returned (debug.latency stays for
-        includeDebugTimings). Also written to the operational log (details.timings).
+        Where the time of the request went, in milliseconds. Always returned. Also written to the operational log
+        (details.timings).
       required: [queueMs, embeddingMs, searchMs, totalMs]
       properties:
         queueMs:
@@ -3189,8 +3160,6 @@ components:
           type: [string, "null"]
         timings:
           $ref: "#/components/schemas/QueryTimings"
-        debug:
-          $ref: "#/components/schemas/QueryDebug"
     CreateCollectionRequest:
       type: object
       required: [displayName]
@@ -3350,7 +3319,7 @@ components:
           description: Desired embedding model, used by the next reindex.
         embeddingServiceId:
           type: string
-          description: Desired embedding service (openai-compatible); unset on older collections, meaning "server".
+          description: Embedding service of an openai-compatible collection ("server" or a stored service id); always set for openai-compatible.
         activeEmbeddingServiceId:
           type: string
           description: Embedding service the active index was built with.
@@ -3575,7 +3544,7 @@ components:
               type: string
         providers:
           type: object
-          required: [builtin, openai-compatible]
+          required: [builtin]
           properties:
             builtin:
               type: object
@@ -3589,28 +3558,6 @@ components:
                 cacheDir:
                   type: string
                   description: Where built-in models are downloaded on first use (embedding.cacheDir).
-            openai-compatible:
-              type: object
-              required: [configured, baseUrl, reachable, models]
-              properties:
-                configured:
-                  type: boolean
-                  description: Whether embedding.baseUrl is set.
-                baseUrl:
-                  type: [string, "null"]
-                  description: OpenAI-compatible base URL, e.g. http://localhost:11434/v1; null when not configured.
-                reachable:
-                  type: boolean
-                  description: Whether GET {baseUrl}/models succeeded with the configured API key.
-                models:
-                  type: array
-                  description: >-
-                    Models listed by the service's GET /models (all models it offers, not only embedding models);
-                    empty when not configured or unreachable.
-                  items:
-                    type: string
-                error:
-                  type: string
         embeddingServices:
           type: array
           description: Every embedding service of the tenant with its models ("server" first when configured).

@@ -28,7 +28,7 @@ Build a frontend that uses the existing API contract correctly. The frontend mus
 7. Do not expect `activePhysicalCollection` from public RAG endpoints. The backend intentionally hides that internal storage identifier.
 8. Expect `202 Accepted` from reindex and poll jobs or readiness until indexing settles.
 9. Expect `204 No Content` from delete and cancel endpoints.
-10. Treat `debug` fields as optional. They appear only when the server is configured with debug timings enabled. `timings` (`queueMs`, `embeddingMs`, `searchMs`, `generationQueueMs`, `generationMs`, `totalMs`) is always present on retrieve and query responses; show it instead of measuring in the browser.
+10. `timings` (`queueMs`, `embeddingMs`, `searchMs`, `generationQueueMs`, `generationMs`, `totalMs`) is always present on retrieve and query responses; show it instead of measuring in the browser.
 11. Distinguish `400`, `403`, `404`, `409`, `413`, `422`, `429`, `502`, and `503`; they have different meanings.
 12. Public collection DTOs are sanitized compared to admin collection DTOs. Do not expect admin-only fields from public endpoints.
 13. `POST /v1/rag/collections/:collectionId/query` may return only the subset of sources actually passed into generation. Use `POST /v1/rag/collections/:collectionId/retrieve` when the UI needs the fuller evidence set.
@@ -71,8 +71,8 @@ Build a frontend that uses the existing API contract correctly. The frontend mus
 
 | Operation | Endpoint | Use when | Returns |
 | --- | --- | --- | --- |
-| `retrieve` | `POST /v1/rag/collections/:collectionId/retrieve` | The UI should show relevant source chunks without generating an answer | `sources`, `embeddingProvider`, `embeddingModel`, threshold, collection metadata, optional debug timings |
-| `query` | `POST /v1/rag/collections/:collectionId/query` | The UI should return a grounded answer generated from retrieved context | `answer`, `embeddingProvider`, `embeddingModel`, `chatModel`, `chatServiceId`, generation-context `sources`, threshold, collection metadata, optional debug timings |
+| `retrieve` | `POST /v1/rag/collections/:collectionId/retrieve` | The UI should show relevant source chunks without generating an answer | `sources`, `embeddingProvider`, `embeddingModel`, threshold, collection metadata, `timings` |
+| `query` | `POST /v1/rag/collections/:collectionId/query` | The UI should return a grounded answer generated from retrieved context | `answer`, `embeddingProvider`, `embeddingModel`, `chatModel`, `chatServiceId`, generation-context `sources`, threshold, collection metadata, `timings` |
 
 ## Readiness-Driven UI States
 
@@ -118,7 +118,6 @@ Use the readiness payload to drive the UI:
 | `CHAT_NOT_CONFIGURED` | `503` | `query` only: no chat LLM is configured, answer generation is disabled (no `Retry-After`) | Do not retry; offer `retrieve` instead |
 | `CHAT_PROVIDER_UNREACHABLE` | `503` | `query` only: the chat LLM API could not be reached | Show answer generation unavailable; retrieval may still work |
 | `CHAT_PROVIDER_ERROR` | `502` | `query` only: the chat LLM API returned an HTTP error (`details.upstreamStatus`, `details.providerMessage`) | Show provider failure and log the `requestId` |
-| `DISALLOWED_FALLBACK_ANSWER` | `502` | The model returned a blocked fallback string | Show transient backend failure |
 | `MODEL_BACKPRESSURE` | `503` | Retrieval or generation timed out, was aborted, waited longer than `limits.queueTimeoutMs` for the model (`details.stage`, `details.waitedMs`, `details.retryAfterSeconds`), or backend dependencies are overloaded | Retry after `Retry-After` |
 | `EMBEDDING_PROVIDER_NOT_CONFIGURED` | `503` (`422` on admin create/reindex) | The collection's `openai-compatible` embedding service is not configured on the server | Show retrieval unavailable; this is a configuration issue, not transient |
 | `EMBEDDING_PROVIDER_UNREACHABLE` | `503` | The embedding service could not be reached, or the built-in model could not be downloaded/loaded | Show retrieval unavailable and retry later |
@@ -196,7 +195,6 @@ async function api<T>(path: string, init: RequestInit = {}): Promise<T | void> {
 - Do not assume `query.sources` is the same full source set that `retrieve` would return.
 - Do not assume raw query/retrieve JSON omits the effective model metadata.
 - Do not assume a public collection DTO contains admin-only configuration.
-- Do not assume every successful response contains `debug`.
 - Do not assume delete endpoints return JSON.
 - Do not assume job detail alone contains a usable progress timeline; use job events when the UI needs stages or milestones.
 - Do not assume audit history is collection-singleton; admin filters can target all visible collections or several collections at once.

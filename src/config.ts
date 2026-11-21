@@ -145,7 +145,6 @@ export const configSchema = z.object({
   }).strict().optional(),
   adminAuth: adminAuthSchema.default(defaultAdminAuthConfig),
   observability: z.object({
-    includeDebugTimings: z.boolean().default(false),
     /** Delete operational log entries (which also feed the audit log) older than this many days; unset = keep all. */
     logRetentionDays: z.number().int().positive().nullable().default(null),
   }).strict().optional(),
@@ -181,29 +180,8 @@ export function readConfigFile(configPath = defaultConfigPath): unknown {
   }
 }
 
-/** Keys removed with ozelge JSON support. Older config files may still contain them; drop instead of rejecting. */
-const LEGACY_COLLECTION_DEFAULT_KEYS = ["ozelgeDataPath", "indexSampleSize"] as const;
-function asRecord(value: unknown): Record<string, unknown> | null {
-  return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
-}
-
-function dropLegacyConfigKeys(rawConfig: unknown): unknown {
-  const root = asRecord(rawConfig);
-  if (!root) return rawConfig;
-  const result = { ...root };
-
-  const defaults = asRecord(root.collectionDefaults);
-  if (defaults) {
-    const cleanedDefaults = { ...defaults };
-    for (const key of LEGACY_COLLECTION_DEFAULT_KEYS) delete cleanedDefaults[key];
-    result.collectionDefaults = cleanedDefaults;
-  }
-
-  return result;
-}
-
 export function parseConfig(rawConfig: unknown, configPath = defaultConfigPath): RawConfig {
-  const parsedConfig = configSchema.safeParse(dropLegacyConfigKeys(rawConfig));
+  const parsedConfig = configSchema.safeParse(rawConfig);
 
   if (!parsedConfig.success) {
     throw new Error(
@@ -217,8 +195,6 @@ export function parseConfig(rawConfig: unknown, configPath = defaultConfigPath):
 }
 
 export type ApiKeySource = "env" | "file" | "none";
-/** @deprecated kept as an alias; use ApiKeySource. */
-export type ChatApiKeySource = ApiKeySource;
 
 export interface ResolveConfigOptions {
   env?: NodeJS.ProcessEnv;
@@ -366,7 +342,6 @@ export function resolveConfig(
     rateLimitWindowMs: rawConfig.rateLimit?.windowMs ?? 60000,
     rateLimitMaxRequestsPerWindow: rawConfig.rateLimit?.maxRequestsPerWindow ?? 60,
     adminAuth: rawConfig.adminAuth ?? defaultAdminAuthConfig,
-    includeDebugTimings: rawConfig.observability?.includeDebugTimings ?? false,
     /** null: operational logs (and the audit log) are kept forever. */
     logRetentionDays: rawConfig.observability?.logRetentionDays ?? null,
     sampleCollectionEnabled: rawConfig.sampleCollection.enabled,

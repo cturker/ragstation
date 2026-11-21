@@ -360,7 +360,7 @@ Başarılı çıktı:
 - `embeddingModel: string`
 - `chatModel: string`, `chatServiceId: string` (cevabı üreten chat LLM modeli ve servisi; `server` = `.env` / config)
 
-`observability.includeDebugTimings=false` iken query response bu alanlarla sınırlı kalır. Config `true` yapılırsa response'a `debug.latency.retrievalMs`, `debug.latency.generationMs` ve `debug.latency.totalMs` eklenir.
+Her query response `timings` alanını taşır (`queueMs`, `embeddingMs`, `searchMs`, `generationQueueMs`, `generationMs`, `totalMs`).
 
 Örnek hata durumları:
 
@@ -369,7 +369,7 @@ Başarılı çıktı:
 - `404`: Koleksiyon (veya ilgili aktif versiyon) bulunamazsa (`COLLECTION_NOT_FOUND` / `COLLECTION_NOT_READY`)
 - `503`: Koleksiyon ilk defa endeksleniyorsa (`COLLECTION_INDEXING`)
 - `422`: retrieval eşiği altında chunk kalmazsa (`NO_RELEVANT_CONTEXT`) veya retrieved chunk'lar cevap üretmeye yetmezse (`ANSWER_NOT_IN_RETRIEVED_CONTEXT`)
-- `502`: model boş cevap dönerse (`EMPTY_MODEL_RESPONSE`) veya yasaklı fallback answer dönerse (`DISALLOWED_FALLBACK_ANSWER`)
+- `502`: model boş cevap dönerse (`EMPTY_MODEL_RESPONSE`)
 - `429`: request rate limiter tenant/user/collection/operation anahtarı için limiti aştığında (`RATE_LIMIT_EXCEEDED`)
 - `503`: Eşzamanlı istek limiti aşıldığında, generation kuyruğunda bekleme süresi dolduğunda veya client timeout'a düştüğünde (`MODEL_BACKPRESSURE`)
 - `503`: chat LLM yapılandırılmamışsa (`CHAT_NOT_CONFIGURED`) veya chat API'sine ulaşılamıyorsa (`CHAT_PROVIDER_UNREACHABLE`)
@@ -420,7 +420,7 @@ Başarılı çıktı:
 - `embeddingProvider: "builtin" | "openai-compatible"`
 - `embeddingModel: string` (provider ile birlikte: koleksiyonun aktif index'inin build edildiği çift; yapılandırılmış varsayılan değil)
 
-`observability.includeDebugTimings=false` iken retrieve response bu alanlarla sınırlı kalır. Config `true` yapılırsa response'a `debug.latency.retrievalMs` ve `debug.latency.totalMs` eklenir.
+Her retrieve response `timings` alanını taşır (`queueMs`, `embeddingMs`, `searchMs`, `totalMs`).
 
 Örnek hata durumları:
 - `400`: body geçersizse, `question` boşsa veya `k` geçersizse
@@ -440,7 +440,7 @@ Aşağıdaki API rotaları Çoklu-Koleksiyon (Multi-Collection) konsepti gereği
 - `PATCH /v1/admin/collections/:collectionId`: Varolan bir koleksiyonun yapılandırmasını günceller (embedding provider/modeli, metrikler vb.). `embeddingProvider` ve `embeddingModel` reindex'e bağlı alanlardır: değişiklik index snapshot'ında (`embeddingProvider` artık snapshot'ın parçasıdır) `reindex_required` üretir. Koleksiyonların chat modeli yoktur; body'de `chatModel` gönderilirse `400 INVALID_REQUEST_BODY` döner.
 - Create ve reindex preflight'ı sadece embedding'i kontrol eder ve hiçbir zaman model indirmez veya embedding çalıştırmaz: `builtin` için sadece katalog kontrolü yapılır (henüz indirilmemiş model sorun değildir, indexing başında indirilir); `openai-compatible` için `embedding.baseUrl` yapılandırılmış mı diye bakılır ve ücretsiz bir `GET {baseUrl}/models` isteği atılır. Hata kodları: `422 UNAVAILABLE_MODEL` (model yok, built-in katalog dışı model ya da servisin sunmadığı model; `details.availableModels`), `422 EMBEDDING_PROVIDER_NOT_CONFIGURED`, `503 EMBEDDING_PROVIDER_UNREACHABLE` (`details.embeddingBaseUrl`). Eski `OLLAMA_UNREACHABLE` kodu kaldırılmıştır.
 - `GET /v1/admin/config/defaults`: Create formu için default'ları (`modelDefaults.embeddingProvider`, `modelDefaults.embeddingModel`; sadece yeni koleksiyonlar için) ve salt okunur global chat LLM durumunu (`chat: { enabled, baseUrl, model, apiKeyConfigured }`) döner; API key asla dönmez.
-- `GET /v1/admin/models`: Provider bazlı embedding model önerileri: `{ default: { provider, model }, providers: { builtin: { models, cacheDir }, "openai-compatible": { configured, baseUrl, reachable, models, error? } } }`. Built-in modeller sabit katalogdan, `openai-compatible` modeller servisin `GET /models` listesinden gelir.
+- `GET /v1/admin/models`: Provider bazlı embedding model önerileri: `{ default, providers: { builtin: { models, cacheDir } }, embeddingServices: [{ id, name, reachable, models }], defaultEmbeddingServiceId, chatServices }`. Built-in modeller sabit katalogdan, her embedding servisinin modelleri kendi `GET /models` listesinden gelir.
 - `POST /v1/admin/collections/:collectionId/reindex`: O koleksiyon için arka planda asenkron çalışacak, eski veriyi kesintiye uğratmadan yeni bir fiziksel tabloya (`rag_tenant_..._version`) data yazacak olan `Index Job`'u tetikler. Job, koleksiyonun kaydedilmiş embedding çiftiyle (`targetEmbeddingProvider` / `targetEmbeddingModel`) build eder; başarılı swap bu çifti `activeEmbeddingProvider` / `activeEmbeddingModel` olarak kaydeder.
 - `GET /v1/admin/jobs/:jobId`: İlgili işin durumunu döner.
 
@@ -591,7 +591,6 @@ Bu katman sayesinde sistem şu kararlar için repoda görünür ve doğrulanabil
 - `embedding.builtinThreads` (built-in modelin onnx iş parçacığı sayısı; varsayılan çekirdeklerin yarısı)
 - `observability.logRetentionDays` (varsayılan kapalı; audit-log geçmişini de siler)
 - `rateLimit.enabled`, `rateLimit.windowMs`, `rateLimit.maxRequestsPerWindow`
-- `observability.includeDebugTimings`
 
 Eski `ollama` bölümü tamamen kaldırılmıştır ve geriye dönük uyumluluk yoktur: config'te `ollama` anahtarı bulunursa strict şema onu reddeder ve backend ayağa kalkmaz. Env override'ları: `RAG_EMBEDDING_PROVIDER`, `RAG_EMBEDDING_MODEL`, `RAG_EMBEDDING_BASE_URL`, `RAG_EMBEDDING_CACHE_DIR` (API key için `RAG_EMBEDDING_API_KEY`); `RAG_CHAT_BASE_URL`, `RAG_CHAT_MODEL` (API key için `RAG_CHAT_API_KEY`). `RAG_OLLAMA_BASE_URL`, `RAG_OLLAMA_EMBEDDING_MODEL` ve `RAG_OLLAMA_CHAT_MODEL` kaldırılmıştır.
 
@@ -847,7 +846,7 @@ Vanilla RAG backend'te en azından şu görünürlük faydalıdır:
 - retrieval latency
 - generation latency
 
-Repoda retrieval/generation latency iki yerde görünürdür: structured operational logs her zaman `latencyMs` ve ilgili detayları taşır; `observability.includeDebugTimings=true` olduğunda query/retrieve response'ları kontrollü `debug.latency` alanı döndürür. Debug kapalıyken response shape sabit ve sade kalır.
+Repoda retrieval/generation latency iki yerde görünürdür: structured operational logs her zaman `latencyMs` ve ilgili detayları taşır; query/retrieve response'ları her zaman `timings` alanını döndürür (kuyruk, embedding, arama ve üretim süreleri).
 
 ### 11.4 Readiness katmanı var, ama gerçek RAG akışını bire bir garanti etmiyor
 
@@ -896,7 +895,7 @@ Vanilla RAG için kabul edilebilir. Ancak aktif koleksiyon yerinde silinmez; tü
 - concurrency & backpressure (Embeddings ve generation için asenkron semaphore mekanizması eklendi)
 - payload limit (`1mb` JSON sınır aşımında HTML yerine düzgün `413` hatası dönülüyor)
 - request rate limiter (`tenantId:userId:collectionId:operation` anahtarıyla `429 RATE_LIMIT_EXCEEDED`)
-- debug latency contract (`observability.includeDebugTimings` açıkken response `debug.latency` döndürür)
+- timings contract (her retrieve/query response `timings` döndürür)
 
 Üretim auth hâlâ gerçek kimlik sağlayıcıya bağlı değildir; tenant/user bilgisi bugün header tabanlı request context'ten gelir. Bu nedenle rate limiting tenant/user boyutunu destekler, ancak kimlik doğrulama entegrasyonu ayrı bir üretim gereksinimi olarak kalır.
 

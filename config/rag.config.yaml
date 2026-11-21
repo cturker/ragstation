@@ -97,8 +97,6 @@ adminAuth:
   users: []
 
 observability:
-  # Add per-stage debug timings to retrieve/query responses.
-  includeDebugTimings: false
   # Delete operational/audit log entries older than this many days; null = keep all.
   logRetentionDays: null
 

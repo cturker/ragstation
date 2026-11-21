@@ -16,12 +16,11 @@ Running the backend day to day: health checks, limits, logs, index lifecycle and
 - JSON request bodies are limited to 1 MB. Document uploads (`POST /v1/admin/collections/:id/files`) are multipart: each file up to `uploads.maxFileSizeMb` (default 50 MB), at most 20 files per request; files are streamed to disk, not held in memory.
 - Rate limits and admin sessions are kept in memory, so they assume a single backend instance.
 
-## Logs and debug timings
+## Logs and timings
 
 - Every request gets a request id (`x-request-id`, generated if missing), returned in errors and written to the structured operational log, which is also stored in the registry (`operational_logs`). The admin panel's audit log shows the persisted history.
 - `observability.logRetentionDays` (off by default) deletes `operational_logs` entries older than that many days, once at startup and then daily. The audit log (`GET /v1/admin/audit-log`) reads the same table, so **this also deletes the audit history** older than that; leave it off if you need a complete audit trail.
 - Every query and retrieve response has `timings` (`queueMs`, `embeddingMs`, `searchMs`, plus `generationQueueMs` and `generationMs` for query, and `totalMs`); the operational log stores them in `details.timings`. With `Accept: text/event-stream` the request also reports its stage while it runs ([user API](./user_api_endpoints.md#request-stages-and-timings)).
-- Set `observability.includeDebugTimings: true` to add `debug.latency` (`retrievalMs`, `generationMs`, `totalMs`) to query and retrieve responses; it is `false` by default.
 - `GET /v1/admin/runtime` shows what the server is busy with right now: the built-in models' queues, running index jobs and the slots in use. The admin panel shows it in the Health view.
 
 ## Concurrency model

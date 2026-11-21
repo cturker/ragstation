@@ -41,7 +41,15 @@ export async function resolveEmbeddingTarget(input: {
     return { provider: target.provider, model: target.model };
   }
 
-  const serviceId = normalizeEmbeddingServiceId(target.provider, target.serviceId) ?? SERVER_EMBEDDING_SERVICE_ID;
+  const serviceId = normalizeEmbeddingServiceId(target.provider, target.serviceId);
+  if (!serviceId) {
+    return {
+      provider: target.provider,
+      model: target.model,
+      connection: null,
+      connectionError: "This collection has no embedding service. Choose one for it (embeddingServiceId) and re-index.",
+    };
+  }
   if (serviceId === SERVER_EMBEDDING_SERVICE_ID) {
     return { provider: target.provider, model: target.model, serviceId, connection: serverEmbeddingConnection(input.runtimeConfig) };
   }

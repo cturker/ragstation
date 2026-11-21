@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import type { CollectionRegistry, RequestContext } from "../collections/types.js";
 import type { ResolvedConfig } from "../config.js";
+import { SERVER_EMBEDDING_SERVICE_ID } from "../embeddings/models.js";
 import { buildCreateCollectionInput } from "../http/collectionValidation.js";
 import { assertEmbeddingAvailable } from "../http/modelAvailability.js";
 import type { IndexJobRunner } from "../indexing/jobRunner.js";
@@ -65,12 +66,14 @@ export async function ensureSampleCollection(input: {
     displayName: SAMPLE_COLLECTION_NAME,
     description: "English documents about this backend and how RAG works. Created on the first start; delete it any time.",
     sourcePath,
+    // The default embedding comes from .env / config, so an external default is the "server" service.
+    ...(runtimeConfig.embedding.provider === "openai-compatible" ? { embeddingServiceId: SERVER_EMBEDDING_SERVICE_ID } : {}),
   }, runtimeConfig));
 
   try {
     await assertEmbeddingAvailable({
       runtimeConfig,
-      target: { provider: collection.embeddingProvider, model: collection.embeddingModel },
+      target: { provider: collection.embeddingProvider, model: collection.embeddingModel, serviceId: collection.embeddingServiceId },
       action: "The sample collection cannot be indexed.",
       check: input.checkEmbedding,
     });

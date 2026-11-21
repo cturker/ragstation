@@ -38,7 +38,7 @@ Use this checklist to evaluate whether a frontend built against this backend is 
 - Handles `422 NO_RELEVANT_CONTEXT`.
 - Handles `422 ANSWER_NOT_IN_RETRIEVED_CONTEXT`.
 - Handles `429 RATE_LIMIT_EXCEEDED` and honors `Retry-After`.
-- Handles `502 EMPTY_MODEL_RESPONSE`, `502 DISALLOWED_FALLBACK_ANSWER`, and `502 CHAT_PROVIDER_ERROR`.
+- Handles `502 EMPTY_MODEL_RESPONSE` and `502 CHAT_PROVIDER_ERROR`.
 - Handles `503 COLLECTION_INDEXING`, `503 COLLECTION_STORAGE_INCONSISTENT`, and `503 MODEL_BACKPRESSURE`.
 - Handles `503 CHAT_NOT_CONFIGURED` (no retry; offer retrieve instead) and `503 CHAT_PROVIDER_UNREACHABLE` on query.
 - Surfaces `requestId` when present.
@@ -54,7 +54,7 @@ Use this checklist to evaluate whether a frontend built against this backend is 
 - Enforces role-aware UI state: `viewer` read-only, `operator` can mutate non-destructive flows, `admin` can delete collections and jobs.
 - Can create collections with `POST /v1/admin/collections`.
 - Shows backend defaults for create forms with `GET /v1/admin/config/defaults`.
-- Shows runtime embedding model suggestions for create forms with `GET /v1/admin/models` (per provider: `providers.builtin.models` and `providers["openai-compatible"].models`).
+- Shows runtime embedding model suggestions for create forms with `GET /v1/admin/models` (`providers.builtin.models`, and each embedding service's `models` in `embeddingServices`).
 - For `openai-compatible`, lets the create/edit form choose an embedding service (`embeddingServiceId`, from `GET /v1/admin/models` `embeddingServices`) and lists that service's models.
 - Can list, add (with a connection test), edit and delete embedding services with `/v1/admin/embedding-services`, shows the `warnings` the API returns, never shows or keeps API keys after saving, and explains `409 EMBEDDING_SERVICE_IN_USE` (`details.collections`).
 - Lets the create/edit form choose `embeddingProvider` (`builtin` or `openai-compatible`) next to `embeddingModel`, defaulting to `modelDefaults` from `GET /v1/admin/config/defaults`, and requires a model when `openai-compatible` is not the default provider.

@@ -2,12 +2,24 @@
 
 This documentation set is written for both humans and coding agents that need to build against this backend without reverse-engineering the source code.
 
+## Changed in this version
+
+This version keeps no backward compatibility with earlier ones:
+
+- **Registry:** a registry (`data/registry.sqlite`) created by an earlier version is not upgraded. Delete it and re-create the collections.
+- **Responses:** `debug.latency` and the `observability.includeDebugTimings` setting are gone. Every retrieve and query response has `timings`.
+- **`GET /v1/admin/models`:** `providers["openai-compatible"]` is gone. The `server` service is one of the `embeddingServices`.
+- **Embedding service:** an `openai-compatible` collection always names its service with `embeddingServiceId` (`"server"` or a stored service id). A missing id no longer means `"server"`.
+- **Error codes:** the `502 DISALLOWED_FALLBACK_ANSWER` error code is gone.
+- **Config file:** the config keys `collectionDefaults.ozelgeDataPath` and `collectionDefaults.indexSampleSize` are rejected like any other unknown key.
+- **Onboarding:** `npm run onboard -- --skip-index` is gone.
+
 New here? Start with the step-by-step guide in the [project README](../README.md). Running and configuring the backend:
 
 - [configuration.md](./configuration.md): every setting with its default, environment variables, onboarding flags.
 - [admin_auth.md](./admin_auth.md): admin auth, roles, sessions and action tokens.
 - [concurrency.md](./concurrency.md): many collections, users and jobs on one server. What is guaranteed, what you can observe through the API, measured numbers and limits.
-- [operations.md](./operations.md): readiness, rate limits, debug timings, concurrency model, index lifecycle and cleanup, scripts.
+- [operations.md](./operations.md): readiness, rate limits, timings, concurrency model, index lifecycle and cleanup, scripts.
 
 The rest of this folder is the API contract.
 

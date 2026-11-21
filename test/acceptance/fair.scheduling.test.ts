@@ -168,7 +168,7 @@ describe("external embedding service through the scheduler", () => {
       ...runtimeConfig,
       embedding: { ...runtimeConfig.embedding, baseUrl: fakeUrl, apiKey: "k" },
     };
-    const embeddings = getEmbeddings(config, { provider: "openai-compatible", model: "fake-model" }) as any;
+    const embeddings = getEmbeddings(config, { provider: "openai-compatible", model: "fake-model", serviceId: "server" }) as any;
     // The first search holds the query lane until the test answers it.
     const slow = embeddings.embedQuery("slow");
     await waitFor(() => requests.length === 1, "first request");
@@ -192,7 +192,7 @@ describe("external embedding service through the scheduler", () => {
       ...runtimeConfig,
       embedding: { ...runtimeConfig.embedding, baseUrl: fakeUrl, apiKey: "k" },
     };
-    const embeddings = getEmbeddings(config, { provider: "openai-compatible", model: "fake-model" }) as any;
+    const embeddings = getEmbeddings(config, { provider: "openai-compatible", model: "fake-model", serviceId: "server" }) as any;
     const gaveUp = new AbortController();
     const before = requests.length;
     const search = embeddings.embedQuery("slow", { signal: gaveUp.signal });

@@ -24,7 +24,7 @@ import { RagQueryError } from "../../src/rag.js";
 import { INDEX_FORMAT_VERSION } from "../../src/ingestion/chunking.js";
 
 // These tests exercise the API contract, so they must not depend on operator choices that
-// `npm run onboard` writes to config/rag.config.yaml (models, rate limit, debug timings, admin auth).
+// `npm run onboard` writes to config/rag.config.yaml (models, rate limit, admin auth).
 // Admin auth itself is covered in test/admin.auth.test.ts. Every `config.*` reference below uses
 // this pinned copy. Embeddings use a fake openai-compatible service whose model listing is stubbed
 // (availableEmbeddingModels), so no test ever downloads a model or calls a real service.
@@ -50,7 +50,6 @@ const config = {
     maxContextTokens: undefined,
   },
   rateLimitEnabled: true,
-  includeDebugTimings: false,
   adminAuth: { ...loadedConfig.adminAuth, enabled: false },
 };
 const testRuntimeConfig = config;
@@ -150,12 +149,6 @@ async function stubListEmbeddingModels(runtimeConfig: ResolvedConfig): Promise<E
     default: { provider: runtimeConfig.embedding.provider, model: runtimeConfig.embedding.model },
     providers: {
       builtin: { models: builtinEmbeddingModelIds(), cacheDir: runtimeConfig.embedding.cacheDir },
-      "openai-compatible": {
-        configured: Boolean(runtimeConfig.embedding.baseUrl),
-        baseUrl: runtimeConfig.embedding.baseUrl || null,
-        reachable: embeddingServiceReachable,
-        models: embeddingServiceReachable ? availableEmbeddingModels : [],
-      },
     },
     embeddingServices: runtimeConfig.embedding.baseUrl
       ? [{
@@ -730,7 +723,6 @@ describe("v1 admin and rag api endpoints", () => {
       assert.equal("chatModel" in (answerCalls[0] ?? {}), false);
       assert.equal(answerCalls[0]?.retrievalDistanceThreshold, 0.42);
       assert.equal(answerCalls[0]?.retrievalK, 7);
-      assert.equal(answerCalls[0]?.includeDebugTimings, false);
 
       const retrieveLog = operationalLogs.find((event) => event.operation === "retrieve" && event.requestId === "retrieve-log-test");
       assert.ok(retrieveLog);
@@ -1187,78 +1179,6 @@ describe("v1 admin and rag api endpoints", () => {
     }
   });
 
-  it("includes debug latency only when includeDebugTimings is enabled", async () => {
-    const debugRegistry = createSqliteCollectionRegistry({ dbPath: ":memory:" });
-    const debugContext = { tenantId: "default", userId: "local-dev", requestId: "debug-test" };
-    let debugCollection = await debugRegistry.createCollection(debugContext, {
-      displayName: "Debug Collection",
-      sourcePath: "data/debug",
-      embeddingModel: "embed-debug",
-      distanceMetric: "cosine",
-      chunkSize: 100,
-      chunkOverlap: 0,
-      retrievalK: 4,
-      retrievalDistanceThreshold: 0.4,
-    });
-    debugCollection = await debugRegistry.updateCollection(debugContext, debugCollection.id, {
-      status: "ready",
-      activePhysicalCollection: "debug-active-physical",
-      activeVersion: "debug_version_001",
-    });
-    const started = await startEphemeralApp({
-      registry: debugRegistry,
-      jobRunner,
-      runtimeConfig: {
-        ...testRuntimeConfig,
-        includeDebugTimings: true,
-      },
-      ragHandlers: {
-        resolveReadableCollection: async () => debugCollection,
-        answerQuestion: async (_question, options) => {
-          assert.equal(options.includeDebugTimings, true);
-          return {
-            answer: "debug-answer",
-            embeddingProvider: options.embeddingProvider,
-          embeddingModel: options.embeddingModel ?? config.embedding.model,
-            chatServiceId: "server",
-            chatModel: config.chat.model,
-            distanceScoreThreshold: 0.4,
-            sources: [],
-            debug: {
-              latency: {
-                retrievalMs: 1,
-                generationMs: 2,
-                totalMs: 3,
-              },
-            },
-          };
-        },
-      },
-      logEvent: () => {},
-    });
-
-    try {
-      const response = await fetch(`${started.baseUrl}/v1/rag/collections/${debugCollection.id}/query`, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ question: "debug?" }),
-      });
-      const body = await response.json() as any;
-
-      assert.equal(response.status, 200);
-      assert.deepEqual(body.debug, {
-        latency: {
-          retrievalMs: 1,
-          generationMs: 2,
-          totalMs: 3,
-        },
-      });
-    } finally {
-      await stopServer(started.server);
-      debugRegistry.close?.();
-    }
-  });
-
   it("without a chat LLM, /query returns 503 CHAT_NOT_CONFIGURED while /retrieve and readiness keep working", async () => {
     const retrieveOnlyRegistry = createSqliteCollectionRegistry({ dbPath: ":memory:" });
     const ctx = { tenantId: "default", userId: "local-dev", requestId: "retrieve-only" };
@@ -1624,9 +1544,11 @@ describe("v1 admin and rag api endpoints", () => {
     assert.equal(response.status, 200);
     assert.deepEqual(body.default, { provider: "openai-compatible", model: config.embedding.model });
     assert.deepEqual(body.providers.builtin.models, builtinEmbeddingModelIds());
-    assert.equal(body.providers["openai-compatible"].configured, true);
-    assert.equal(body.providers["openai-compatible"].reachable, true);
-    assert.ok(body.providers["openai-compatible"].models.includes("bge-m3:latest"));
+    // The "server" service (from .env / config) is one of the embedding services; no separate provider entry.
+    assert.equal("openai-compatible" in body.providers, false);
+    const server = body.embeddingServices.find((service: any) => service.id === "server");
+    assert.equal(server.reachable, true);
+    assert.ok(server.models.includes("bge-m3:latest"));
     // The chat LLM is configured globally, not discovered here.
     assert.equal("chatModels" in body, false);
   });
@@ -1674,8 +1596,9 @@ describe("v1 admin and rag api endpoints", () => {
       const body = await response.json() as any;
 
       assert.equal(response.status, 200);
-      assert.equal(body.providers["openai-compatible"].reachable, false);
-      assert.deepEqual(body.providers["openai-compatible"].models, []);
+      const server = body.embeddingServices.find((service: any) => service.id === "server");
+      assert.equal(server.reachable, false);
+      assert.deepEqual(server.models, []);
       // Built-in models are always listed.
       assert.deepEqual(body.providers.builtin.models, builtinEmbeddingModelIds());
     } finally {
@@ -1725,6 +1648,7 @@ describe("v1 admin and rag api endpoints", () => {
         sourcePath: "data",
         embeddingProvider,
         embeddingModel,
+        ...(embeddingProvider === "openai-compatible" ? { embeddingServiceId: "server" } : {}),
         distanceMetric: "l2",
         chunkSize: 500,
         chunkOverlap: 50,
@@ -2939,6 +2863,7 @@ describe("v1 admin and rag api endpoints", () => {
       displayName: 'Snapshot Test',
       sourcePath: 'data/p25',
       embeddingProvider: 'openai-compatible',
+      embeddingServiceId: 'server',
       embeddingModel: 'embed-v1',
       distanceMetric: 'cosine',
       chunkSize: 1000,
@@ -3149,6 +3074,7 @@ describe("v1 admin and rag api endpoints", () => {
       sourcePath: 'data',
       embeddingProvider: config.embedding.provider,
       embeddingModel: config.embedding.model,
+      embeddingServiceId: 'server',
       distanceMetric: 'l2',
       chunkSize: 500,
       chunkOverlap: 50,

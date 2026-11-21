@@ -30,7 +30,6 @@ const baseConfig: ResolvedConfig = {
     maxContextTokens: undefined,
   },
   rateLimitEnabled: false,
-  includeDebugTimings: false,
   adminAuth: { ...loadedConfig.adminAuth, enabled: false },
 };
 

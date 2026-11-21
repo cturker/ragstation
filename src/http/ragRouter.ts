@@ -169,13 +169,12 @@ export function createRagRouter(deps: AppDependencies, runtimeConfig: ResolvedCo
         retrievalDistanceThreshold: collection.retrievalDistanceThreshold,
         context,
         abortSignal,
-        includeDebugTimings: runtimeConfig.includeDebugTimings,
         logEvent: deps.logEvent,
         onStage: stream?.stage,
         // resolveCollection already checked that the active physical collection is readable in Chroma.
         collectionVerified: true,
       });
-      const { debug, ...publicResult } = result;
+      const publicResult = result;
 
       sendResult(res, stream, {
         question: parsed.data.question,
@@ -188,7 +187,6 @@ export function createRagRouter(deps: AppDependencies, runtimeConfig: ResolvedCo
         embeddingProvider: embedding.provider,
         embeddingModel: embedding.model,
         ...(embedding.serviceId ? { embeddingServiceId: embedding.serviceId } : {}),
-        ...(runtimeConfig.includeDebugTimings && debug ? { debug } : {}),
       });
     } catch (error) {
       if (stream) stream.fail(error);
@@ -247,13 +245,12 @@ export function createRagRouter(deps: AppDependencies, runtimeConfig: ResolvedCo
         retrievalDistanceThreshold: collection.retrievalDistanceThreshold,
         context,
         abortSignal,
-        includeDebugTimings: runtimeConfig.includeDebugTimings,
         logEvent: deps.logEvent,
         onStage: stream?.stage,
         // resolveCollection already checked that the active physical collection is readable in Chroma.
         collectionVerified: true,
       });
-      const { debug, chatModel, chatServiceId, embeddingProvider, embeddingModel, ...publicResult } = result;
+      const { chatModel, chatServiceId, embeddingProvider, embeddingModel, ...publicResult } = result;
 
       sendResult(res, stream, {
         ...publicResult,
@@ -265,7 +262,6 @@ export function createRagRouter(deps: AppDependencies, runtimeConfig: ResolvedCo
         embeddingProvider,
         embeddingModel,
         ...(embedding.serviceId ? { embeddingServiceId: embedding.serviceId } : {}),
-        ...(runtimeConfig.includeDebugTimings && debug ? { debug } : {}),
       });
     } catch (error) {
       if (stream) stream.fail(error);

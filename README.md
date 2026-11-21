@@ -368,6 +368,6 @@ All settings, environment variables and onboarding flags are described in [docs/
 
 - [docs/configuration.md](docs/configuration.md) — every setting, environment variables, onboarding flags, running on another machine.
 - [docs/admin_auth.md](docs/admin_auth.md) — admin auth, roles, sessions and action tokens.
-- [docs/operations.md](docs/operations.md) — readiness, rate limits, debug timings, index cleanup, CLI scripts.
+- [docs/operations.md](docs/operations.md) — readiness, rate limits, timings, concurrency, index cleanup, CLI scripts.
 - [docs/README.md](docs/README.md) — API documentation index: public and admin endpoints, HTTP workflows, OpenAPI, guides for building a frontend.
 - Stack: Node.js, TypeScript, Express 5, LangChain, Chroma, SQLite (`better-sqlite3`), transformers.js (built-in embeddings).

@@ -110,7 +110,7 @@ export function serverEmbeddingConnection(runtimeConfig: ResolvedConfig): Embedd
 /** The connection an openai-compatible target uses; never falls back to "server" for a named service. */
 export function connectionForTarget(runtimeConfig: ResolvedConfig, target: EmbeddingTarget): EmbeddingConnection | null {
   if (target.connection !== undefined) return target.connection;
-  if (target.serviceId && target.serviceId !== SERVER_EMBEDDING_SERVICE_ID) return null;
+  if (target.serviceId !== SERVER_EMBEDDING_SERVICE_ID) return null;
   return serverEmbeddingConnection(runtimeConfig);
 }
 
@@ -390,14 +390,6 @@ export type EmbeddingModelCatalog = {
   default: EmbeddingTarget;
   providers: {
     builtin: { models: string[]; cacheDir: string };
-    /** The "server" service from .env / config (kept for older clients; also listed in embeddingServices). */
-    "openai-compatible": {
-      configured: boolean;
-      baseUrl: string | null;
-      reachable: boolean;
-      models: string[];
-      error?: string;
-    };
   };
   /** Every embedding service the tenant can use, with its models ("server" first when configured). */
   embeddingServices: EmbeddingServiceModels[];
@@ -424,15 +416,6 @@ export async function listEmbeddingModels(
     default: defaultEmbeddingTarget(runtimeConfig),
     providers: {
       builtin: { models: builtinEmbeddingModelIds(), cacheDir: embedding.cacheDir },
-      "openai-compatible": serverModels
-        ? {
-          configured: true,
-          baseUrl: embedding.baseUrl,
-          reachable: serverModels.reachable && serverModels.authOk,
-          models: serverModels.models,
-          ...(serverModels.error ? { error: serverModels.error } : {}),
-        }
-        : { configured: false, baseUrl: null, reachable: false, models: [] },
     },
     embeddingServices: [...(serverModels ? [serverModels] : []), ...others],
   };

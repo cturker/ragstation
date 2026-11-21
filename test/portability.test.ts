@@ -3,7 +3,6 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { after, before, describe, it } from "node:test";
-import Database from "better-sqlite3";
 import { applyConfigEnvOverrides, parseConfig } from "../src/config.js";
 import { createSqliteCollectionRegistry } from "../src/collections/sqliteRegistry.js";
 import type { CreateCollectionInput } from "../src/collections/types.js";
@@ -71,37 +70,6 @@ describe("registry source path portability", () => {
       assert.equal(external.sourcePath, outside);
     } finally {
       registry.close?.();
-    }
-  });
-
-  it("rewrites existing absolute rows and their index snapshot once at startup", async () => {
-    const dbPath = path.join(tempDir, "legacy.sqlite");
-    const absoluteSource = path.join(tempDir, "data", "dataset1");
-
-    // A registry written before this change, without projectRoot: absolute path + matching snapshot.
-    const legacy = createSqliteCollectionRegistry({ dbPath });
-    const collection = await legacy.createCollection(context, collectionInput(absoluteSource));
-    legacy.close?.();
-    const raw = new Database(dbPath);
-    raw.prepare("UPDATE collections SET indexed_snapshot_json = ?, active_physical_collection = 'phys_v1' WHERE id = ?")
-      .run(JSON.stringify({
-        sourcePath: absoluteSource,
-        distanceMetric: "l2",
-        chunkSize: 500,
-        chunkOverlap: 50,
-        embeddingProvider: "builtin",
-        embeddingModel: "bge-m3",
-      }), collection.id);
-    raw.close();
-
-    const migrated = createSqliteCollectionRegistry({ dbPath, projectRoot: tempDir });
-    try {
-      const reloaded = await migrated.getVisibleCollection(context, collection.id);
-      assert.equal(reloaded?.sourcePath, "data/dataset1");
-      // Snapshot was rewritten too, so the move does not make the collection look out of date.
-      assert.equal(reloaded?.indexState?.status, "synced");
-    } finally {
-      migrated.close?.();
     }
   });
 });

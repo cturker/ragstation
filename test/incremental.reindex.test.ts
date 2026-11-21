@@ -89,13 +89,18 @@ describe("decideIndexMode", () => {
     }).mode, "incremental");
   });
 
-  it("treats an openai-compatible collection without a service id as the server service", () => {
+  it("never treats a missing service id as the server service", () => {
     const serverSnapshot = { ...snapshot, embeddingProvider: "openai-compatible" as const, embeddingServiceId: "server" };
     assert.equal(decideIndexMode({
       ...same,
       activeSnapshot: serverSnapshot,
-      target: { provider: "openai-compatible", model: "model-a", serviceId: null },
+      target: { provider: "openai-compatible", model: "model-a", serviceId: "server" },
     }).mode, "incremental");
+    assert.equal(decideIndexMode({
+      ...same,
+      activeSnapshot: serverSnapshot,
+      target: { provider: "openai-compatible", model: "model-a", serviceId: null },
+    }).fullReason, "embedding_changed");
   });
 });
 

@@ -119,7 +119,11 @@ export async function buildPhysicalCollection(input: {
   const openActiveIndex = deps.openActiveIndex ?? createChromaIndexReader;
   // Read once: the snapshot of the new index records what was really used, even if the collection is edited meanwhile.
   const embeddingTarget: EmbeddingTarget = input.embeddingTarget
-    ?? { provider: collection.embeddingProvider, model: collection.embeddingModel };
+    ?? {
+      provider: collection.embeddingProvider,
+      model: collection.embeddingModel,
+      ...(collection.embeddingServiceId ? { serviceId: collection.embeddingServiceId } : {}),
+    };
   const indexSettings: IndexBuildSettings = {
     chunkSize: collection.chunkSize,
     chunkOverlap: collection.chunkOverlap,

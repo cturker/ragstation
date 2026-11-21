@@ -18,20 +18,19 @@ const baseRawConfig = {
   readiness: { timeoutMs: 30000, embeddingProbeText: "Merhaba", chatProbeText: "Orda misin?" },
 };
 
-describe("config legacy keys", () => {
-  it("drops the removed ozelge keys from older config files instead of rejecting them", () => {
-    const parsed = parseConfig({
-      ...baseRawConfig,
-      collectionDefaults: {
-        ...baseRawConfig.collectionDefaults,
-        ozelgeDataPath: "data/ozelge_veri.json",
-        indexSampleSize: 0,
-      },
-    });
-
-    assert.equal("ozelgeDataPath" in parsed.collectionDefaults, false);
-    assert.equal("indexSampleSize" in parsed.collectionDefaults, false);
-    assert.equal(parsed.collectionDefaults.sourcePath, "data");
+describe("removed config keys", () => {
+  it("rejects keys that were removed (no backward compatibility)", () => {
+    for (const key of ["ozelgeDataPath", "indexSampleSize"]) {
+      assert.throws(
+        () => parseConfig({ ...baseRawConfig, collectionDefaults: { ...baseRawConfig.collectionDefaults, [key]: 0 } }),
+        /Invalid config file/,
+        key,
+      );
+    }
+    assert.throws(
+      () => parseConfig({ ...baseRawConfig, observability: { includeDebugTimings: true } }),
+      /Invalid config file/,
+    );
   });
 
   it("still rejects other unknown collectionDefaults keys", () => {

@@ -29,7 +29,7 @@ export function jobModeText(job) {
 
 /** A finished-badly job whose collection can be re-indexed from here: the server says the collection exists and this is its newest job. */
 export function canReindexFromJob(job) {
-    return (job?.status === "failed" || job?.status === "interrupted")
+    return job?.status === "failed"
         && job.collectionExists === true
         && job.isLatestForCollection === true
         && canAdminAction("reindexCollection");

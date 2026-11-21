@@ -212,7 +212,7 @@ describe("openai-compatible embeddings", () => {
       }), { status: 200, headers: { "content-type": "application/json" } });
     }) as typeof fetch;
 
-    const embeddings = getEmbeddings(externalConfig(), { provider: "openai-compatible", model: "nomic-embed-text" }, { fetch: fakeFetch });
+    const embeddings = getEmbeddings(externalConfig(), { provider: "openai-compatible", model: "nomic-embed-text", serviceId: "server" }, { fetch: fakeFetch });
     assert.deepEqual(await embeddings.embedQuery("hello"), [0.1, 0.2]);
     assert.equal(requests[0].url, "http://embed.test/v1/embeddings");
     assert.equal(requests[0].auth, "Bearer secret-embed-key");
@@ -221,12 +221,12 @@ describe("openai-compatible embeddings", () => {
   });
 
   it("reports an unconfigured service and a missing model without sending an embedding", async () => {
-    const notConfigured = await checkEmbeddingTarget(externalConfig({ baseUrl: "" }), { provider: "openai-compatible", model: "m" });
+    const notConfigured = await checkEmbeddingTarget(externalConfig({ baseUrl: "" }), { provider: "openai-compatible", model: "m", serviceId: "server" });
     assert.equal(notConfigured.configured, false);
     assert.equal(notConfigured.ok, false);
 
     const listing = (async () => new Response(JSON.stringify({ data: [{ id: "other" }] }), { status: 200 })) as unknown as typeof fetch;
-    const missing = await checkEmbeddingTarget(externalConfig(), { provider: "openai-compatible", model: "nomic-embed-text" }, { fetch: listing });
+    const missing = await checkEmbeddingTarget(externalConfig(), { provider: "openai-compatible", model: "nomic-embed-text", serviceId: "server" }, { fetch: listing });
     assert.equal(missing.modelListed, false);
     assert.deepEqual(missing.availableModels, ["other"]);
 
@@ -264,13 +264,13 @@ describe("retrieval error mapping", () => {
   it("maps embedding service failures and a missing service without leaking the API key", async (t) => {
     mockStoredCollection(t);
     const runtimeConfig = externalConfig();
-    const embeddings = getEmbeddings(runtimeConfig, { provider: "openai-compatible", model: "nomic-embed-text" });
+    const embeddings = getEmbeddings(runtimeConfig, { provider: "openai-compatible", model: "nomic-embed-text", serviceId: "server" });
     const embedQuery = t.mock.method(embeddings, "embedQuery", async () => {
       throw Object.assign(new Error("Incorrect API key provided: secret-embed-key"), { status: 401 });
     });
 
     await assert.rejects(
-      retrieveSources("q", { collectionName: "c", runtimeConfig, embeddingProvider: "openai-compatible", embeddingModel: "nomic-embed-text" }),
+      retrieveSources("q", { collectionName: "c", runtimeConfig, embeddingProvider: "openai-compatible", embeddingModel: "nomic-embed-text", embeddingTarget: { provider: "openai-compatible", model: "nomic-embed-text", serviceId: "server" } }),
       (error) => {
         assert.ok(error instanceof RagQueryError);
         assert.equal(error.code, "EMBEDDING_PROVIDER_ERROR");
@@ -284,7 +284,7 @@ describe("retrieval error mapping", () => {
       throw Object.assign(new Error("Connection error."), { name: "APIConnectionError" });
     });
     await assert.rejects(
-      retrieveSources("q", { collectionName: "c", runtimeConfig, embeddingProvider: "openai-compatible", embeddingModel: "nomic-embed-text" }),
+      retrieveSources("q", { collectionName: "c", runtimeConfig, embeddingProvider: "openai-compatible", embeddingModel: "nomic-embed-text", embeddingTarget: { provider: "openai-compatible", model: "nomic-embed-text", serviceId: "server" } }),
       (error) => error instanceof RagQueryError && error.code === "EMBEDDING_PROVIDER_UNREACHABLE" && error.statusCode === 503,
     );
 
@@ -294,6 +294,7 @@ describe("retrieval error mapping", () => {
         runtimeConfig: externalConfig({ baseUrl: "" }),
         embeddingProvider: "openai-compatible",
         embeddingModel: "nomic-embed-text",
+        embeddingTarget: { provider: "openai-compatible", model: "nomic-embed-text", serviceId: "server" },
       }),
       (error) => error instanceof RagQueryError && error.code === "EMBEDDING_PROVIDER_NOT_CONFIGURED",
     );

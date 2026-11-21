@@ -39,8 +39,6 @@ type CliOptions = {
   configPath: string;
   dryRun: boolean;
   yes: boolean;
-  /** @deprecated Onboarding no longer runs indexing; the flag only prints a notice. */
-  skipIndex: boolean;
   noWrite: boolean;
   /** Ask every setting (ports, Chroma URL, chunking, limits...). Without it only the main choices are asked. */
   advanced: boolean;
@@ -68,7 +66,6 @@ export function parseArgs(argv: string[]): CliOptions {
     configPath: defaultConfigPath,
     dryRun: false,
     yes: false,
-    skipIndex: false,
     noWrite: false,
     advanced: false,
   };
@@ -89,10 +86,6 @@ export function parseArgs(argv: string[]): CliOptions {
         break;
       case "--yes":
         options.yes = true;
-        break;
-      case "--skip-index":
-        // Deprecated: onboarding no longer runs indexing. Accepted so existing scripts keep working.
-        options.skipIndex = true;
         break;
       case "--no-write":
         options.noWrite = true;
@@ -580,11 +573,6 @@ async function promptAdvancedConfig(rawConfig: RawConfig): Promise<PromptedConfi
         },
         adminAuth: adminAuthResult.adminAuth,
         observability: {
-          includeDebugTimings: await promptBoolean(
-            rl,
-            "observability.includeDebugTimings",
-            rawConfig.observability?.includeDebugTimings ?? false,
-          ),
           // Not asked: kept as it is in the file (off unless set by hand).
           logRetentionDays: rawConfig.observability?.logRetentionDays ?? null,
         },
@@ -670,7 +658,6 @@ async function printConfigSummary(runtimeConfig: ResolvedConfig, env: NodeJS.Pro
   console.log(`- adminAuth.sessionSecretEnvVar: ${runtimeConfig.adminAuth.sessionSecretEnvVar}`);
   console.log(`- adminAuth.sessionSecretConfigured: ${sessionSecretConfigured}`);
   console.log(`- adminAuth.users: ${runtimeConfig.adminAuth.users.length}`);
-  console.log(`- observability.includeDebugTimings: ${runtimeConfig.includeDebugTimings}`);
 }
 
 async function printSourceAnalysis(runtimeConfig: ResolvedConfig): Promise<number> {
@@ -838,9 +825,6 @@ async function main(): Promise<void> {
 
   await printConfigSummary(runtimeConfig, process.env);
 
-  if (options.skipIndex) {
-    console.log("\nNote: --skip-index is deprecated and has no effect; onboarding no longer runs indexing.");
-  }
 
   const shouldWrite = !options.dryRun && !options.noWrite;
   const configWritten = shouldWrite && !options.yes;

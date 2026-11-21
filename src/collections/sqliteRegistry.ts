@@ -56,8 +56,8 @@ import type {
 type SqliteRegistryOptions = {
   dbPath: string;
   /**
-   * When set, collection source paths inside this folder are stored relative to it, and existing
-   * absolute rows are rewritten once at startup. Keeps the registry valid after the repo is moved.
+   * When set, collection source paths inside this folder are stored relative to it, so the registry stays
+   * valid after the repo is moved.
    */
   projectRoot?: string;
 };
@@ -210,9 +210,6 @@ type SqliteDatabase = Database.Database;
 export function createSqliteCollectionRegistry(options: SqliteRegistryOptions): CollectionRegistry {
   const db = openDatabase(options.dbPath);
   initializeSchema(db);
-  if (options.projectRoot) {
-    makeStoredSourcePathsPortable(db, options.projectRoot);
-  }
 
   return new SqliteCollectionRegistry(db, options.projectRoot);
 }
@@ -238,8 +235,11 @@ function initializeSchema(db: SqliteDatabase): void {
       active_physical_collection TEXT,
       active_version TEXT,
       source_path TEXT NOT NULL,
+      source_kind TEXT NOT NULL DEFAULT 'folder',
+      documents_changed INTEGER NOT NULL DEFAULT 0,
       embedding_provider TEXT NOT NULL DEFAULT 'builtin',
       embedding_model TEXT NOT NULL,
+      embedding_service_id TEXT,
       distance_metric TEXT NOT NULL,
       chroma_collection_configuration_json TEXT NOT NULL,
       chunk_size INTEGER NOT NULL,
@@ -248,6 +248,7 @@ function initializeSchema(db: SqliteDatabase): void {
       retrieval_distance_threshold REAL NOT NULL,
       active_embedding_provider TEXT,
       active_embedding_model TEXT,
+      active_embedding_service_id TEXT,
       indexed_file_count INTEGER,
       document_count INTEGER,
       chunk_count INTEGER,
@@ -267,13 +268,20 @@ function initializeSchema(db: SqliteDatabase): void {
       target_version TEXT NOT NULL,
       target_embedding_provider TEXT NOT NULL DEFAULT 'builtin',
       target_embedding_model TEXT NOT NULL,
+      target_embedding_service_id TEXT,
       target_chroma_configuration_json TEXT NOT NULL,
       started_at TEXT,
       finished_at TEXT,
+      heartbeat_at TEXT,
       error TEXT,
       indexed_file_count INTEGER,
       document_count INTEGER,
       chunk_count INTEGER,
+      requested_mode TEXT NOT NULL DEFAULT 'auto',
+      index_mode TEXT,
+      full_reason TEXT,
+      reused_file_count INTEGER,
+      reused_chunk_count INTEGER,
       lock_token TEXT NOT NULL,
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL,
@@ -378,7 +386,6 @@ function initializeSchema(db: SqliteDatabase): void {
     CREATE UNIQUE INDEX IF NOT EXISTS idx_index_jobs_one_active_per_collection
       ON index_jobs(collection_id, tenant_id)
       WHERE status IN ('queued', 'running');
-    DROP INDEX IF EXISTS idx_physical_collections_cleanup;
     CREATE INDEX IF NOT EXISTS idx_physical_collections_cleanup ON physical_collections(delete_after, status)
       WHERE status IN ('delete_pending', 'cleanup_failed');
     CREATE INDEX IF NOT EXISTS idx_operational_logs_tenant_id_desc
@@ -392,111 +399,12 @@ function initializeSchema(db: SqliteDatabase): void {
   migrateSchema(db);
 }
 
-function migrateSchema(db: SqliteDatabase): void {
-  ensureColumn(db, "collections", "active_embedding_model", "TEXT");
-  // Embedding provider per collection (builtin | openai-compatible). Not a data migration: existing dev
-  // registries only need the columns to open; their Ollama-built collections are recreated.
-  ensureColumn(db, "collections", "embedding_provider", "TEXT NOT NULL DEFAULT 'builtin'");
-  ensureColumn(db, "collections", "active_embedding_provider", "TEXT");
-  ensureColumn(db, "index_jobs", "target_embedding_provider", "TEXT NOT NULL DEFAULT 'builtin'");
-  ensureColumn(db, "collections", "indexed_snapshot_json", "TEXT");
-  // Document management: existing collections read a folder on the server.
-  ensureColumn(db, "collections", "source_kind", "TEXT NOT NULL DEFAULT 'folder'");
-  ensureColumn(db, "collections", "documents_changed", "INTEGER NOT NULL DEFAULT 0");
-  // Embedding services: an openai-compatible collection without a service id uses "server" (.env / config).
-  ensureColumn(db, "collections", "embedding_service_id", "TEXT");
-  ensureColumn(db, "collections", "active_embedding_service_id", "TEXT");
-  ensureColumn(db, "index_jobs", "target_embedding_service_id", "TEXT");
-  // Interrupted jobs: a running job marks itself alive; failStaleJobs fails jobs whose mark stopped.
-  ensureColumn(db, "index_jobs", "heartbeat_at", "TEXT");
-  // Files with indexable content (documentCount counts loaded parts, e.g. one per PDF page).
-  ensureColumn(db, "collections", "indexed_file_count", "INTEGER");
-  ensureColumn(db, "index_jobs", "indexed_file_count", "INTEGER");
-  ensureColumn(db, "physical_collections", "indexed_file_count", "INTEGER");
-  // Incremental re-index: what the caller asked for, how the job built, and what it copied from the active index.
-  ensureColumn(db, "index_jobs", "requested_mode", "TEXT NOT NULL DEFAULT 'auto'");
-  ensureColumn(db, "index_jobs", "index_mode", "TEXT");
-  ensureColumn(db, "index_jobs", "full_reason", "TEXT");
-  ensureColumn(db, "index_jobs", "reused_file_count", "INTEGER");
-  ensureColumn(db, "index_jobs", "reused_chunk_count", "INTEGER");
-  // Ozelge JSON support was removed; older registries still have this NOT NULL column, which would break inserts.
-  dropColumnIfExists(db, "collections", "ozelge_data_path");
-  // The chat LLM is now global and optional (config `chat` section); older registries have a NOT NULL chat_model column.
-  dropColumnIfExists(db, "collections", "chat_model");
-
-  const backfillNow = new Date().toISOString();
-  const snapshotRows = db.prepare(`
-    SELECT id, source_path, distance_metric, chunk_size, chunk_overlap, embedding_provider, embedding_model
-    FROM collections
-    WHERE active_physical_collection IS NOT NULL
-      AND (indexed_snapshot_json IS NULL OR indexed_snapshot_json = '')
-  `).all() as Array<{
-    id: string;
-    source_path: string;
-    distance_metric: "l2" | "cosine" | "ip";
-    chunk_size: number;
-    chunk_overlap: number;
-    embedding_provider: EmbeddingProvider;
-    embedding_model: string;
-  }>;
-
-  const updateSnapshot = db.prepare(`
-    UPDATE collections
-    SET indexed_snapshot_json = @indexedSnapshotJson, updated_at = @updatedAt
-    WHERE id = @id
-  `);
-
-  for (const row of snapshotRows) {
-    updateSnapshot.run({
-      id: row.id,
-      indexedSnapshotJson: JSON.stringify({
-        sourcePath: row.source_path,
-        distanceMetric: row.distance_metric,
-        chunkSize: row.chunk_size,
-        chunkOverlap: row.chunk_overlap,
-        embeddingProvider: row.embedding_provider,
-        embeddingModel: row.embedding_model,
-      }),
-      updatedAt: backfillNow,
-    });
-  }
-}
-
-/** Rewrites absolute source paths inside projectRoot (and their index snapshots) to the portable relative form. */
-function makeStoredSourcePathsPortable(db: SqliteDatabase, projectRoot: string): void {
-  const rows = db.prepare(`SELECT id, source_path, indexed_snapshot_json FROM collections`).all() as Array<{
-    id: string;
-    source_path: string;
-    indexed_snapshot_json: string | null;
-  }>;
-  const update = db.prepare(`
-    UPDATE collections
-    SET source_path = @sourcePath, indexed_snapshot_json = @indexedSnapshotJson
-    WHERE id = @id
-  `);
-
-  const rewrite = db.transaction(() => {
-    for (const row of rows) {
-      const sourcePath = toPortablePath(row.source_path, projectRoot);
-      let indexedSnapshotJson = row.indexed_snapshot_json;
-      if (indexedSnapshotJson) {
-        try {
-          const snapshot = JSON.parse(indexedSnapshotJson) as { sourcePath?: unknown };
-          if (typeof snapshot.sourcePath === "string") {
-            snapshot.sourcePath = toPortablePath(snapshot.sourcePath, projectRoot);
-            indexedSnapshotJson = JSON.stringify(snapshot);
-          }
-        } catch {
-          // Leave unparseable snapshots alone; index state already treats them as unavailable.
-        }
-      }
-
-      if (sourcePath !== row.source_path || indexedSnapshotJson !== row.indexed_snapshot_json) {
-        update.run({ id: row.id, sourcePath, indexedSnapshotJson });
-      }
-    }
-  });
-  rewrite();
+/**
+ * Columns added after a release go here as ensureColumn calls, so existing registries open. Every current column is
+ * in CREATE TABLE above; registries from before this version are not upgraded (recreate data/registry.sqlite).
+ */
+function migrateSchema(_db: SqliteDatabase): void {
+  // No columns added since this version.
 }
 
 function ensureColumn(db: SqliteDatabase, tableName: string, columnName: string, definition: string): void {
@@ -506,15 +414,6 @@ function ensureColumn(db: SqliteDatabase, tableName: string, columnName: string,
   }
 
   db.exec(`ALTER TABLE ${tableName} ADD COLUMN ${columnName} ${definition}`);
-}
-
-function dropColumnIfExists(db: SqliteDatabase, tableName: string, columnName: string): void {
-  const columns = db.prepare(`PRAGMA table_info(${tableName})`).all() as Array<{ name: string }>;
-  if (!columns.some((column) => column.name === columnName)) {
-    return;
-  }
-
-  db.exec(`ALTER TABLE ${tableName} DROP COLUMN ${columnName}`);
 }
 
 class SqliteCollectionRegistry implements CollectionRegistry {
@@ -702,16 +601,14 @@ class SqliteCollectionRegistry implements CollectionRegistry {
       `).all(context.tenantId) as Array<{ id: string; display_name: string }>;
       return builtinRows.map((row) => ({ id: row.id, displayName: row.display_name }));
     }
-    const isServer = serviceId === SERVER_EMBEDDING_SERVICE_ID;
     const rows = this.db.prepare(`
       SELECT id, display_name FROM collections
       WHERE tenant_id = @tenantId AND status != 'archived' AND (
-        (embedding_provider = 'openai-compatible' AND (embedding_service_id = @serviceId OR (@isServer = 1 AND embedding_service_id IS NULL)))
-        OR (active_embedding_provider = 'openai-compatible'
-            AND (active_embedding_service_id = @serviceId OR (@isServer = 1 AND active_embedding_service_id IS NULL)))
+        (embedding_provider = 'openai-compatible' AND embedding_service_id = @serviceId)
+        OR (active_embedding_provider = 'openai-compatible' AND active_embedding_service_id = @serviceId)
       )
       ORDER BY display_name COLLATE NOCASE
-    `).all({ tenantId: context.tenantId, serviceId, isServer: isServer ? 1 : 0 }) as Array<{ id: string; display_name: string }>;
+    `).all({ tenantId: context.tenantId, serviceId }) as Array<{ id: string; display_name: string }>;
     return rows.map((row) => ({ id: row.id, displayName: row.display_name }));
   }
 
@@ -1143,6 +1040,7 @@ class SqliteCollectionRegistry implements CollectionRegistry {
   }
 
   async createCollection(context: RequestContext, input: CreateCollectionInput): Promise<RagCollection> {
+    assertEmbeddingServiceChosen(input.embeddingProvider ?? "builtin", input.embeddingServiceId);
     const now = new Date().toISOString();
     const id = this.createUniqueCollectionId(input.displayName);
     const sourceKind = input.sourceKind ?? "folder";
@@ -1232,6 +1130,12 @@ class SqliteCollectionRegistry implements CollectionRegistry {
     const existing = await this.getVisibleCollection(context, collectionId);
     if (!existing) {
       throw new Error(`Collection not found: ${collectionId}`);
+    }
+    if (patch.embeddingProvider !== undefined || patch.embeddingServiceId !== undefined) {
+      assertEmbeddingServiceChosen(
+        patch.embeddingProvider ?? existing.embeddingProvider,
+        patch.embeddingServiceId === undefined ? existing.embeddingServiceId : patch.embeddingServiceId,
+      );
     }
 
     const updates: string[] = [];
@@ -2324,6 +2228,13 @@ class SqliteCollectionRegistry implements CollectionRegistry {
     return row ?? null;
   }
 
+}
+
+/** An openai-compatible collection always names its embedding service ("server" for the one from .env / config). */
+function assertEmbeddingServiceChosen(provider: EmbeddingProvider, serviceId: string | null | undefined): void {
+  if (provider === "openai-compatible" && !serviceId) {
+    throw new Error("An openai-compatible collection needs an embeddingServiceId (\"server\" or an embedding service id).");
+  }
 }
 
 function addPatch(

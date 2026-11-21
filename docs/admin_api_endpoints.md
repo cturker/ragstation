@@ -199,12 +199,6 @@ Example response:
     "builtin": {
       "models": ["onnx-community/embeddinggemma-2-ONNX"],
       "cacheDir": "models"
-    },
-    "openai-compatible": {
-      "configured": true,
-      "baseUrl": "http://localhost:11434/v1",
-      "reachable": true,
-      "models": ["embeddinggemma-2:270m", "bge-m3"]
     }
   },
   "embeddingServices": [
@@ -221,9 +215,9 @@ Example response:
 
 `chatServices` lists every chat service of the tenant with its models (`server` first, when configured).
 
-`embeddingServices` lists every embedding service the tenant can use with its models (`server` first, when configured); a collection picks one with `embeddingServiceId`. `defaultEmbeddingServiceId` is the service a new `openai-compatible` collection gets when the request sends no `embeddingServiceId`: `server` when configured, else the tenant's only service; `null` when there is none, or when there are several and the client must choose (create then returns `400`). Clients that offer a "default" choice should show this value instead of re-implementing the rule. `providers["openai-compatible"]` describes only the `server` service and is kept for older clients.
+`embeddingServices` lists every embedding service the tenant can use with its models (`server` first, when configured); a collection picks one with `embeddingServiceId`. `defaultEmbeddingServiceId` is the service a new `openai-compatible` collection gets when the request sends no `embeddingServiceId`: `server` when configured, else the tenant's only service; `null` when there is none, or when there are several and the client must choose (create then returns `400`). Clients that offer a "default" choice should show this value instead of re-implementing the rule.
 
-If no `embedding.baseUrl` is configured, the `openai-compatible` entry is `{ "configured": false, "baseUrl": null, "reachable": false, "models": [] }`. If the service is configured but unreachable or rejects the API key, the endpoint still returns `200` with `reachable: false`, `models: []`, and an `error` string.
+The `server` entry is listed only when `embedding.baseUrl` is configured. If a service is unreachable or rejects the API key, the endpoint still returns `200` with `reachable: false`, `models: []`, and an `error` string for that service.
 
 Notes:
 

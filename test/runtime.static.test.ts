@@ -42,7 +42,7 @@ describe("runtime static contract", () => {
     }
   });
 
-  it("documents request rate limiting and debug latency contracts", async () => {
+  it("documents request rate limiting and the timings contract", async () => {
     const readme = await fs.readFile(path.resolve(process.cwd(), "README.md"), "utf8");
     const operations = await fs.readFile(path.resolve(process.cwd(), "docs/operations.md"), "utf8");
     const architecture = await fs.readFile(
@@ -52,9 +52,10 @@ describe("runtime static contract", () => {
 
     assert.match(readme, /RATE_LIMIT_EXCEEDED/);
     assert.match(operations, /RATE_LIMIT_EXCEEDED/);
-    assert.match(operations, /includeDebugTimings/);
+    assert.match(operations, /timings/);
+    assert.doesNotMatch(operations, /includeDebugTimings|debug\.latency/);
     assert.match(architecture, /RATE_LIMIT_EXCEEDED/);
-    assert.match(architecture, /includeDebugTimings/);
+    assert.doesNotMatch(architecture, /includeDebugTimings|debug\.latency/);
   });
 
   it("keeps the onboarding config flow aligned with rate-limit and observability settings", async () => {
@@ -64,7 +65,7 @@ describe("runtime static contract", () => {
     assert.match(onboard, /rateLimit\.enabled/);
     assert.match(onboard, /rateLimit\.windowMs/);
     assert.match(onboard, /rateLimit\.maxRequestsPerWindow/);
-    assert.match(onboard, /observability\.includeDebugTimings/);
+    assert.doesNotMatch(onboard, /includeDebugTimings/);
     assert.match(onboard, /adminAuth\.enabled/);
     assert.match(onboard, /adminAuth\.sessionSecretValue/);
     assert.match(onboard, /adminAuth\.users\[0\]\.password/);

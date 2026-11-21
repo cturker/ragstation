@@ -115,7 +115,7 @@ export type RagCollection = {
   embeddingModel: string;
   /**
    * Embedding service of an openai-compatible collection (desired): a service from the embedding services
-   * API, or "server" (the service configured in .env / config). Unset on older collections, meaning "server".
+   * API, or "server" (the service configured in .env / config). Required for openai-compatible collections.
    */
   embeddingServiceId?: string;
   distanceMetric: DistanceMetric;

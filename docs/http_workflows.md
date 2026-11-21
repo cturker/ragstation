@@ -226,7 +226,7 @@ curl.exe -s `
   "$BASE_URL/v1/admin/models"
 ```
 
-Use this response to populate the embedding provider select and the embedding model autocomplete or datalist suggestions while still allowing free text input. The shape is `{ default: { provider, model }, providers: { builtin: { models, cacheDir }, "openai-compatible": { configured, baseUrl, reachable, models, error? } } }`: built-in models come from a fixed catalog, `openai-compatible` models from the configured service's `GET /models`. Collections have no chat model field.
+Use this response to populate the embedding provider select and the embedding model autocomplete or datalist suggestions while still allowing free text input. The shape is `{ default: { provider, model, serviceId? }, providers: { builtin: { models, cacheDir } }, embeddingServices: [{ id, name, reachable, authOk, models, error? }], defaultEmbeddingServiceId, chatServices }`: built-in models come from a fixed catalog, each embedding service's models from its own `GET /models`. Collections have no chat model field.
 
 ### Create a collection
 

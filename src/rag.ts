@@ -19,7 +19,6 @@ import {
   embedQueryWithStages,
   EmbeddingProviderNotConfiguredError,
   getEmbeddings,
-  SERVER_EMBEDDING_SERVICE_ID,
   type EmbeddingProvider,
   type EmbeddingTarget,
 } from "./embeddings/index.js";
@@ -57,7 +56,7 @@ export type StageWaitReason = "indexing" | "other_requests" | "model_loading";
 export type StageEvent = { stage: RequestStage; waitingFor?: StageWaitReason };
 export type StageListener = (event: StageEvent) => void;
 
-/** Where the time of one retrieve went (ms). Always returned, independent of includeDebugTimings. */
+/** Where the time of one retrieve went (ms). Always returned. */
 export type RetrievalTimings = {
   /** Waiting before the query embedding started: a free slot, the model loading, the model's queue. */
   queueMs: number;
@@ -97,12 +96,6 @@ export type RetrievalResult = {
   sources: RagSource[];
   /** Always set by retrieveSources (optional only so test doubles can leave it out). */
   timings?: RetrievalTimings;
-  debug?: {
-    latency: {
-      retrievalMs: number;
-      totalMs: number;
-    };
-  };
 };
 
 export type DependencyHealth = {
@@ -128,7 +121,6 @@ export type RagQueryErrorCode =
   | "NO_RELEVANT_CONTEXT"
   | "ANSWER_NOT_IN_RETRIEVED_CONTEXT"
   | "EMPTY_MODEL_RESPONSE"
-  | "DISALLOWED_FALLBACK_ANSWER"
   | "COLLECTION_NOT_FOUND"
   | "COLLECTION_NOT_READY"
   | "COLLECTION_INDEXING"
@@ -145,11 +137,6 @@ export type RagQueryErrorCode =
 type RagQueryErrorDetails = Record<string, unknown>;
 
 const NO_ANSWER_SIGNAL = "__NO_ANSWER_FROM_CONTEXT__";
-const LEGACY_FALLBACK_ANSWERS = new Set([
-  "Bu sorunun cevabi verilen ozelge baglaminda bulunamadi.",
-  "Bu sorunun cevabı verilen özelge bağlamında bulunamadi.",
-  "Bu sorunun cevabı verilen özelge bağlamında bulunamadı.",
-]);
 
 export class RagQueryError extends Error {
   readonly code: RagQueryErrorCode;
@@ -251,7 +238,7 @@ function embeddingLimitTarget(target: EmbeddingTarget): EmbeddingLimitTarget {
   return {
     provider: target.provider,
     model: target.model,
-    serviceId: target.provider === "builtin" ? null : target.serviceId ?? SERVER_EMBEDDING_SERVICE_ID,
+    serviceId: target.provider === "builtin" ? null : target.serviceId ?? null,
   };
 }
 
@@ -596,13 +583,6 @@ export function stripNoAnswerSignal(value: string): string {
   return value.replace(NO_ANSWER_SIGNAL_PATTERN, "").trim();
 }
 
-function isLegacyFallbackAnswer(value: string): boolean {
-  const normalizedValue = normalizeAnswerText(value);
-  return Array.from(LEGACY_FALLBACK_ANSWERS).some(
-    (fallbackAnswer) => normalizeAnswerText(fallbackAnswer) === normalizedValue,
-  );
-}
-
 /** Chroma: "Collection expecting embedding with dimension of 768, got 1024". */
 function parseDimensionMismatch(error: unknown): { expected: number; got: number } | null {
   const match = /expecting embedding with dimension of (\d+), got (\d+)/i.exec(errorMessage(error));
@@ -669,7 +649,6 @@ export async function retrieveSources(
     retrievalDistanceThreshold?: number;
     context?: RequestContext;
     abortSignal?: AbortSignal;
-    includeDebugTimings?: boolean;
     logEvent?: OperationalLogSink;
     /** Called as the request moves through its stages (text/event-stream clients). */
     onStage?: StageListener;
@@ -845,16 +824,6 @@ export async function retrieveSources(
       distanceScoreThreshold: settings.retrievalDistanceThreshold,
       sources,
       timings,
-      ...(options.includeDebugTimings
-        ? {
-            debug: {
-              latency: {
-                retrievalMs,
-                totalMs,
-              },
-            },
-          }
-        : {}),
     };
   } catch (error) {
     emitOperationalLog(options.logEvent, {
@@ -886,7 +855,6 @@ export async function answerQuestion(question: string, options: {
   retrievalDistanceThreshold?: number;
   context?: RequestContext;
   abortSignal?: AbortSignal;
-  includeDebugTimings?: boolean;
   logEvent?: OperationalLogSink;
   /** Called as the request moves through its stages (text/event-stream clients). */
   onStage?: StageListener;
@@ -902,13 +870,6 @@ export async function answerQuestion(question: string, options: {
   sources: RagSource[];
   /** Always set by answerQuestion (optional only so test doubles can leave it out). */
   timings?: QueryTimings;
-  debug?: {
-    latency: {
-      retrievalMs: number;
-      generationMs: number;
-      totalMs: number;
-    };
-  };
 }> {
   const runtimeConfig = options.runtimeConfig;
   const startedAt = Date.now();
@@ -957,7 +918,6 @@ export async function answerQuestion(question: string, options: {
       retrievalDistanceThreshold: settings.retrievalDistanceThreshold,
       context: options.context,
       abortSignal: options.abortSignal,
-      includeDebugTimings: options.includeDebugTimings,
       logEvent: options.logEvent,
       onStage: reportStage,
       collectionVerified: options.collectionVerified,
@@ -1117,21 +1077,6 @@ export async function answerQuestion(question: string, options: {
       );
     }
 
-    if (isLegacyFallbackAnswer(answer)) {
-      throw new RagQueryError(
-        "DISALLOWED_FALLBACK_ANSWER",
-        "Chat model returned a disallowed fallback answer instead of a grounded response.",
-        502,
-        {
-          question,
-          model: settings.chatModel,
-          answer,
-          embeddingModel: settings.embeddingModel,
-          chatModel: settings.chatModel,
-        },
-      );
-    }
-
     emitOperationalLog(options.logEvent, {
       requestId: options.context?.requestId,
       tenantId: options.context?.tenantId,
@@ -1159,17 +1104,6 @@ export async function answerQuestion(question: string, options: {
       distanceScoreThreshold: retrieval.distanceScoreThreshold,
       sources,
       timings,
-      ...(options.includeDebugTimings
-        ? {
-            debug: {
-              latency: {
-                retrievalMs: retrievalElapsedMs,
-                generationMs: generationElapsedMs,
-                totalMs,
-              },
-            },
-          }
-        : {}),
     };
   } catch (error) {
     emitQueryFailure(error);

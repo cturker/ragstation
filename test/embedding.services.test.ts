@@ -32,6 +32,7 @@ const openaiInput = (extra: Partial<CreateCollectionInput> = {}): CreateCollecti
   sourcePath: "data",
   embeddingProvider: "openai-compatible",
   embeddingModel: "bge-m3",
+  embeddingServiceId: "server",
   distanceMetric: "l2",
   chunkSize: 500,
   chunkOverlap: 100,
@@ -88,22 +89,27 @@ describe("embedding services in the registry", () => {
     assert.deepEqual(await registry.listEmbeddingServices(tenantA), []);
   });
 
-  it("finds the collections that use a service, counting older openai-compatible collections as 'server'", async () => {
+  it("finds the collections that use a service, 'server' included", async () => {
     const registry = createSqliteCollectionRegistry({ dbPath: ":memory:" });
     const service = await registry.createEmbeddingService(tenantA, { displayName: "OpenAI", baseUrl: "https://api.openai.com/v1" });
     const withService = await registry.createCollection(tenantA, openaiInput({ displayName: "Uses service", embeddingServiceId: service.id }));
-    const legacy = await registry.createCollection(tenantA, openaiInput({ displayName: "Legacy" }));
+    const viaServer = await registry.createCollection(tenantA, openaiInput({ displayName: "Server" }));
+    // An openai-compatible collection always names its service; none means none, never "server".
+    await assert.rejects(
+      registry.createCollection(tenantA, openaiInput({ displayName: "No service", embeddingServiceId: undefined })),
+      /needs an embeddingServiceId/,
+    );
     await registry.createCollection(tenantA, openaiInput({ displayName: "Builtin", embeddingProvider: "builtin", embeddingModel: "m" }));
 
     assert.equal(withService.embeddingServiceId, service.id);
-    assert.equal(legacy.embeddingServiceId, undefined);
+    assert.equal(viaServer.embeddingServiceId, "server");
     assert.deepEqual((await registry.listCollectionsUsingEmbeddingService(tenantA, service.id)).map((c) => c.id), [withService.id]);
-    assert.deepEqual((await registry.listCollectionsUsingEmbeddingService(tenantA, "server")).map((c) => c.id), [legacy.id]);
+    assert.deepEqual((await registry.listCollectionsUsingEmbeddingService(tenantA, "server")).map((c) => c.id), [viaServer.id]);
     assert.deepEqual(await registry.listCollectionsUsingEmbeddingService(tenantB, service.id), []);
 
     // The active embedding also counts: switching a collection away keeps the old service in use until re-index.
     await completeJob(registry, tenantA, withService.id);
-    await registry.updateCollection(tenantA, withService.id, { embeddingServiceId: null });
+    await registry.updateCollection(tenantA, withService.id, { embeddingProvider: "builtin", embeddingModel: "m", embeddingServiceId: null });
     assert.deepEqual((await registry.listCollectionsUsingEmbeddingService(tenantA, service.id)).map((c) => c.id), [withService.id]);
   });
 
@@ -125,37 +131,10 @@ describe("embedding services in the registry", () => {
     assert.deepEqual(switched?.indexState?.changedFields, ["embeddingServiceId"]);
   });
 
-  it("keeps collections indexed before embedding services in sync (no false re-index)", async () => {
-    const dir = await mkdtemp(path.join(os.tmpdir(), "ragstation-es-legacy-"));
-    const dbPath = path.join(dir, "registry.sqlite");
-    try {
-      const registry = createSqliteCollectionRegistry({ dbPath });
-      const legacy = await registry.createCollection(tenantA, openaiInput({ displayName: "Indexed before" }));
-      await completeJob(registry, tenantA, legacy.id);
-      (registry as unknown as { close(): void }).close();
-
-      // Rewrite the stored snapshot and job target as an older version wrote them: no service id at all.
-      const db = new Database(dbPath);
-      const row = db.prepare("SELECT indexed_snapshot_json FROM collections WHERE id = ?").get(legacy.id) as { indexed_snapshot_json: string };
-      const oldSnapshot = JSON.parse(row.indexed_snapshot_json);
-      delete oldSnapshot.embeddingServiceId;
-      db.prepare("UPDATE collections SET indexed_snapshot_json = ?, active_embedding_service_id = NULL WHERE id = ?")
-        .run(JSON.stringify(oldSnapshot), legacy.id);
-      db.close();
-
-      const reopened = createSqliteCollectionRegistry({ dbPath });
-      const collection = await reopened.getVisibleCollection(tenantA, legacy.id);
-      assert.equal(collection?.indexState?.status, "synced");
-      assert.equal(collection?.indexState?.activeSnapshot?.embeddingServiceId, "server");
-      (reopened as unknown as { close(): void }).close();
-    } finally {
-      await rm(dir, { recursive: true, force: true });
-    }
-  });
-
-  it("normalizes service ids so older records compare equal to new ones", () => {
+  it("normalizes service ids: builtin has none, a missing id stays missing (never 'server')", () => {
     assert.equal(normalizeEmbeddingServiceId("builtin", "anything"), null);
-    assert.equal(normalizeEmbeddingServiceId("openai-compatible", undefined), "server");
+    assert.equal(normalizeEmbeddingServiceId("openai-compatible", undefined), null);
+    assert.equal(normalizeEmbeddingServiceId("openai-compatible", "server"), "server");
     assert.equal(normalizeEmbeddingServiceId("openai-compatible", "ollama-1"), "ollama-1");
     const parsed = parseCollectionIndexSnapshot({
       sourcePath: "data",
@@ -205,9 +184,14 @@ describe("embedding service connections", () => {
     const registry = createSqliteCollectionRegistry({ dbPath: ":memory:" });
     const service = await registry.createEmbeddingService(tenantA, { displayName: "OpenAI", baseUrl: "https://api.openai.test/v1", apiKey: "sk-service" });
 
-    const server = await resolveEmbeddingTarget({ registry, runtimeConfig, context: tenantA, target: { provider: "openai-compatible", model: "m" } });
+    const server = await resolveEmbeddingTarget({ registry, runtimeConfig, context: tenantA, target: { provider: "openai-compatible", model: "m", serviceId: "server" } });
     assert.equal(server.serviceId, "server");
     assert.equal(server.connection?.baseUrl, "http://server.test/v1");
+
+    // No service id: no connection (and no silent "server").
+    const none = await resolveEmbeddingTarget({ registry, runtimeConfig, context: tenantA, target: { provider: "openai-compatible", model: "m" } });
+    assert.equal(none.connection, null);
+    assert.equal(connectionForTarget(runtimeConfig, { provider: "openai-compatible", model: "m" }), null);
 
     const stored = await resolveEmbeddingTarget({ registry, runtimeConfig, context: tenantA, target: { provider: "openai-compatible", model: "m", serviceId: service.id } });
     assert.equal(stored.connection?.baseUrl, "https://api.openai.test/v1");

@@ -45,10 +45,7 @@ export class Semaphore {
    * Waits for a slot. `timeoutMs` bounds only the wait: it rejects with a QueueTimeoutError. The work done
    * with the slot has its own timeout.
    */
-  async acquire(timeoutMs: number, abortSignalOrOptions?: AbortSignal | SemaphoreAcquireOptions): Promise<void> {
-    const options: SemaphoreAcquireOptions = abortSignalOrOptions instanceof AbortSignal
-      ? { abortSignal: abortSignalOrOptions }
-      : abortSignalOrOptions ?? {};
+  async acquire(timeoutMs: number, options: SemaphoreAcquireOptions = {}): Promise<void> {
     const abortSignal = options.abortSignal;
 
     if (abortSignal?.aborted) {
@@ -135,10 +132,10 @@ export class Semaphore {
   async run<T>(
     task: () => Promise<T>,
     queueTimeoutMs: number,
-    abortSignalOrOptions?: AbortSignal | SemaphoreAcquireOptions,
+    options: SemaphoreAcquireOptions = {},
   ): Promise<T> {
-    await this.acquire(queueTimeoutMs, abortSignalOrOptions);
-    const abortSignal = abortSignalOrOptions instanceof AbortSignal ? abortSignalOrOptions : abortSignalOrOptions?.abortSignal;
+    await this.acquire(queueTimeoutMs, options);
+    const abortSignal = options.abortSignal;
     try {
       if (abortSignal?.aborted) {
         throw abortError("Request aborted before running task");

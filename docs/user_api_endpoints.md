@@ -482,7 +482,6 @@ Notes:
 - `sourceCount` equals `sources.length`.
 - `retrieve.sources` is the threshold-filtered retrieval result set returned by the backend for evidence browsing.
 - `retrieve.embeddingProvider` / `retrieve.embeddingModel` are the effective embedding used for the retrieval request: always the pair the collection's active index was built with, never the configured default.
-- `debug.latency` appears only when server-side debug timings are enabled.
 
 ### `POST /v1/rag/collections/:collectionId/query`
 
@@ -533,7 +532,6 @@ Notes:
 - `query.chatModel` / `query.chatServiceId` are the chat LLM that generated the answer (`server` = the one from `.env` / config).
 - The answer is written in the language of the question and grounded only in the retrieved context.
 - The backend may return `422` even when the request is syntactically valid, because the model could not produce a grounded answer.
-- `debug.latency` appears only when server-side debug timings are enabled.
 
 ### Request stages and timings
 
@@ -548,7 +546,7 @@ Every `retrieve` and `query` response has `timings` (milliseconds), so a client 
 | `generationMs` | `query` only: generating the answer |
 | `totalMs` | The whole request, including the checks before these stages |
 
-The same `timings` are written to the operational log (`details.timings`). `debug.latency` stays as it was (only with `observability.includeDebugTimings`).
+The same `timings` are written to the operational log (`details.timings`).
 
 **Stage stream.** Send `Accept: text/event-stream` to follow a request while it runs. The response is then Server-Sent Events (status `200`):
 
@@ -588,7 +586,6 @@ data: { ...the same body as the JSON response... }
 | `NO_RELEVANT_CONTEXT` | `422` | Retrieval did not find acceptable chunks |
 | `ANSWER_NOT_IN_RETRIEVED_CONTEXT` | `422` | Chunks were retrieved but cannot support a grounded answer |
 | `EMPTY_MODEL_RESPONSE` | `502` | Model returned an empty answer |
-| `DISALLOWED_FALLBACK_ANSWER` | `502` | Model returned a blocked fallback string |
 | `MODEL_BACKPRESSURE` | `503` | Timeout, overload, aborted work, or a network/connection error reaching Chroma. After a queue timeout (`limits.queueTimeoutMs`) it has a `Retry-After` header and `details: { stage, waitedMs, retryAfterSeconds }` |
 | `EMBEDDING_PROVIDER_NOT_CONFIGURED` | `503` | The collection was indexed with the `openai-compatible` embedding provider, but no `embedding.baseUrl` is configured on this server |
 | `EMBEDDING_PROVIDER_UNREACHABLE` | `503` | The embedding service could not be reached, or the built-in embedding model could not be downloaded or loaded |

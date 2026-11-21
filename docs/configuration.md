@@ -56,7 +56,6 @@ rateLimit:
 adminAuth:
   enabled: false                    # see docs/admin_auth.md
 observability:
-  includeDebugTimings: false        # adds debug.latency to query/retrieve responses
   logRetentionDays: null            # delete operational log entries older than N days (also the audit log!); null = keep all
 sampleCollection:
   enabled: true                     # create and index "Sample documents" on the very first start
@@ -109,7 +108,7 @@ By default it asks only the main choices:
 
 Every other setting is kept. Flags:
 
-- `--advanced` asks every setting (port, registry path, Chroma URL, collection defaults, readiness, cleanup, limits, rate limiting, debug timings)
+- `--advanced` asks every setting (port, registry path, Chroma URL, collection defaults, readiness, cleanup, limits, rate limiting)
 - `--yes` skips the questions and only runs the checks against the existing config
 - `--dry-run` or `--no-write` asks the questions and runs the checks without writing the config
 - `--config <path>` uses a different config file
