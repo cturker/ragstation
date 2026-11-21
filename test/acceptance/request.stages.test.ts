@@ -12,6 +12,7 @@ import { config as loadedConfig, type ResolvedConfig } from "../../src/config.js
 import { BuiltinEmbeddings, type QueryEmbeddingHooks } from "../../src/embeddings/builtin.js";
 import { HttpError } from "../../src/http/errors.js";
 import type { OperationalLogEvent } from "../../src/observability/logger.js";
+import { retrieveSources } from "../../src/rag.js";
 
 // The real retrieveSources / answerQuestion run here; only the edges are stubbed: Chroma, the built-in query
 // embedding and the chat LLM. Nothing touches the network or downloads a model.
@@ -344,17 +345,54 @@ describe("waiting for the chat LLM", () => {
 });
 
 describe("GET /v1/admin/runtime", () => {
-  it("never names another tenant's services", async () => {
-    await registry.createEmbeddingService(
+  it("never names another tenant's services", async (t) => {
+    const serviceA = await registry.createEmbeddingService(
+      { tenantId: "tenant-a", userId: "admin", requestId: "r" },
+      { displayName: "Tenant A service", baseUrl: "http://a.test/v1" },
+    );
+    const serviceB = await registry.createEmbeddingService(
       { tenantId: "tenant-b", userId: "admin", requestId: "r" },
       { displayName: "Tenant B private service", baseUrl: "http://b.test/v1" },
     );
-    const response = await fetch(`${main.baseUrl}/v1/admin/runtime`, { headers: { "x-tenant-id": "tenant-a" } });
-    assert.equal(response.status, 200);
-    const text = await response.text();
+    // Use both services once, so each has a queue (scheduler) and a limit (semaphore) in this process.
+    const realFetch = globalThis.fetch;
+    t.mock.method(globalThis, "fetch", async (url: string | URL | Request, init?: RequestInit) => {
+      if (!String(url).includes(".test/v1/embeddings")) return realFetch(url, init);
+      const body = JSON.parse(String(init?.body)) as { input: string[] };
+      return new Response(JSON.stringify({ data: body.input.map((_text, index) => ({ index, embedding: [1, 0, 0] })) }), { status: 200 });
+    });
+    for (const service of [serviceA, serviceB]) {
+      await retrieveSources("warm up", {
+        collectionName: "tenant-scope",
+        embeddingProvider: "openai-compatible",
+        embeddingModel: "scope-model",
+        embeddingTarget: {
+          provider: "openai-compatible",
+          model: "scope-model",
+          serviceId: service.id,
+          connection: { serviceId: service.id, baseUrl: service.baseUrl, version: "v1" },
+        },
+        runtimeConfig: baseConfig,
+        collectionVerified: true,
+      }).catch(() => undefined); // only the embedding matters here
+    }
+    const runtimeFor = async (tenantId: string) => {
+      const response = await fetch(`${main.baseUrl}/v1/admin/runtime`, { headers: { "x-tenant-id": tenantId } });
+      assert.equal(response.status, 200);
+      return response.text();
+    };
+    const forB = JSON.parse(await runtimeFor("tenant-b"));
+    assert.ok(forB.embeddingQueues.some((queue: any) => queue.target.serviceId === serviceB.id), "tenant B sees its queue");
+    assert.ok(forB.limits.some((limit: any) => limit.target.serviceId === serviceB.id), "tenant B sees its limit");
+    assert.ok(!JSON.stringify(forB).includes(serviceA.id));
+
+    const text = await runtimeFor("tenant-a");
+    assert.ok(!text.includes(serviceB.id), "tenant A never sees tenant B's service");
     assert.ok(!text.includes("Tenant B private service"));
     assert.ok(!text.includes("b.test"));
     const body = JSON.parse(text);
+    assert.ok(body.embeddingQueues.some((queue: any) => queue.target.serviceId === serviceA.id), "tenant A sees its own queue");
+    assert.ok(body.limits.some((limit: any) => limit.target.serviceId === serviceA.id), "tenant A sees its own limit");
     // Without a job runner nothing is running; limits are listed per target once a target has been used.
     assert.equal(body.indexJobs.running, 0);
     assert.equal(body.indexJobs.queued, 0);

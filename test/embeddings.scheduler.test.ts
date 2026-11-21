@@ -1,6 +1,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { EmbeddingScheduler, type EmbedKind } from "../src/embeddings/scheduler.js";
+import { QueueTimeoutError } from "../src/http/semaphore.js";
 
 type Call = { kind: EmbedKind; texts: string[]; signal: AbortSignal; finish: (error?: Error) => void };
 
@@ -206,5 +207,56 @@ describe("EmbeddingScheduler", () => {
     await tick();
     calls[2].finish();
     assert.deepEqual(await after, [5]);
+  });
+});
+
+describe("EmbeddingScheduler queue timeout and backend swap", () => {
+  it("takes a query that waited past its budget out of the queue with a QueueTimeoutError", async () => {
+    const { calls, backend } = manualBackend();
+    const scheduler = new EmbeddingScheduler(backend, { exclusive: true });
+    const blocker = scheduler.embedDocuments(["d1"], { jobId: "a" });
+    const startedAt = Date.now() - 40; // 40 ms already spent waiting for a semaphore slot
+    const late = scheduler.embedQuery("q1", { queueTimeout: { startedAt, timeoutMs: 60 } });
+    await assert.rejects(late, (error: unknown) => {
+      assert.ok(error instanceof QueueTimeoutError);
+      assert.equal(error.timeoutMs, 60);
+      assert.ok(error.waitedMs >= 55, `waitedMs ${error.waitedMs}`);
+      return true;
+    });
+    assert.deepEqual(scheduler.status().queued, { query: 0, document: 0 });
+    calls[0].finish();
+    await blocker;
+    await tick();
+    assert.equal(calls.length, 1, "the timed-out query is never sent");
+  });
+
+  it("does not time out a query that was sent within its budget", async () => {
+    const { calls, backend } = manualBackend();
+    const scheduler = new EmbeddingScheduler(backend, { exclusive: true });
+    const blocker = scheduler.embedDocuments(["d1"]);
+    const query = scheduler.embedQuery("q1", { queueTimeout: { startedAt: Date.now(), timeoutMs: 50 } });
+    calls[0].finish();
+    await blocker;
+    await tick();
+    assert.equal(calls[1].kind, "query");
+    await new Promise((resolve) => setTimeout(resolve, 80)); // past the budget, but the call is running
+    calls[1].finish();
+    assert.deepEqual(await query, [2]);
+  });
+
+  it("sends later calls with a replaced backend and keeps its queue", async () => {
+    const first = manualBackend();
+    const second = manualBackend();
+    const scheduler = new EmbeddingScheduler(first.backend, { exclusive: false });
+    const running = scheduler.embedDocuments(["d1"]);
+    const queued = scheduler.embedDocuments(["d2"]);
+    scheduler.setBackend(second.backend);
+    first.calls[0].finish();
+    assert.deepEqual(await running, [[2]]);
+    await tick();
+    assert.equal(first.calls.length, 1);
+    assert.deepEqual(second.calls[0].texts, ["d2"]);
+    second.calls[0].finish();
+    assert.deepEqual(await queued, [[2]]);
   });
 });

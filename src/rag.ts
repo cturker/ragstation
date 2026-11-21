@@ -183,7 +183,7 @@ function queueTimeoutRagError(
   const what = stage === "queued" ? "query embedding" : "answer generation";
   return new RagQueryError(
     "MODEL_BACKPRESSURE",
-    `The server is busy: this request waited ${Math.round(error.waitedMs / 1000)} s for a free ${what} slot. Try again in a moment.`,
+    `The server is busy: this request waited ${Math.round(error.waitedMs / 1000)} s in the ${what} queue. Try again in a moment.`,
     503,
     { ...details, stage, waitedMs: error.waitedMs, retryAfterSeconds: QUEUE_TIMEOUT_RETRY_AFTER_SECONDS },
     { retryAfterSeconds: QUEUE_TIMEOUT_RETRY_AFTER_SECONDS },
@@ -719,19 +719,35 @@ export async function retrieveSources(
     let queryVector: number[];
     try {
       const embeddings = getEmbeddings(runtimeConfig, queryTarget);
-      // limits.queueTimeoutMs bounds the wait for a slot; ragTimeoutMs bounds the embedding itself.
+      // limits.queueTimeoutMs bounds the whole wait (a semaphore slot, then the model's queue; not a first model
+      // load); ragTimeoutMs bounds the embedding.
+      const queueTimeout = { startedAt: Date.now(), timeoutMs: runtimeConfig.queueTimeoutMs };
       queryVector = await semaphore.run(
-        () => withTimeout(
-          embedQueryWithStages(embeddings, question, {
-            onWaiting: (reason) => reportStage({ stage: "queued", waitingFor: reason }),
-            onStart: markEmbeddingStarted,
-            // A client that gave up leaves the model's queue; its query is never embedded.
-            signal: options.abortSignal,
-          }),
-          runtimeConfig.ragTimeoutMs,
-          "Query embedding",
-          options.abortSignal,
-        ),
+        async () => {
+          // Aborted on client disconnect AND on timeout, so a query that gave up leaves the model's queue and is
+          // never embedded.
+          const controller = new AbortController();
+          const forwardAbort = () => controller.abort();
+          options.abortSignal?.addEventListener("abort", forwardAbort, { once: true });
+          try {
+            return await withTimeout(
+              embedQueryWithStages(embeddings, question, {
+                onWaiting: (reason) => reportStage({ stage: "queued", waitingFor: reason }),
+                onStart: markEmbeddingStarted,
+                signal: controller.signal,
+                queueTimeout,
+              }),
+              runtimeConfig.ragTimeoutMs,
+              "Query embedding",
+              options.abortSignal,
+            );
+          } catch (error) {
+            controller.abort();
+            throw error;
+          } finally {
+            options.abortSignal?.removeEventListener("abort", forwardAbort);
+          }
+        },
         runtimeConfig.queueTimeoutMs,
         {
           abortSignal: options.abortSignal,

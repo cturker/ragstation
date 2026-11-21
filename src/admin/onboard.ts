@@ -531,7 +531,7 @@ async function promptAdvancedConfig(rawConfig: RawConfig): Promise<PromptedConfi
           maxConcurrentEmbeddings: await promptNumber(
             rl,
             "limits.maxConcurrentEmbeddings",
-            rawConfig.limits?.maxConcurrentEmbeddings ?? 5,
+            rawConfig.limits?.maxConcurrentEmbeddings ?? 16,
             positiveInteger,
           ),
           maxConcurrentGenerations: await promptNumber(

@@ -3,7 +3,8 @@
  * document embedding for that target goes through it, so the order is decided in one place:
  *
  * - Queries go first. Queries that wait together are sent as ONE call (up to MAX_MERGED_QUERIES texts): ten
- *   concurrent searches cost one model round, not ten.
+ *   searches that arrive while the model is busy cost one more model round, not ten. How many searches can wait
+ *   here at once is capped by limits.maxConcurrentEmbeddings (the semaphore in front of the scheduler).
  * - Document batches (indexing) are taken from the jobs in turn (round-robin by job), not in arrival order, so a
  *   small job is never stuck behind every batch of a big one.
  * - Starvation guard: when document batches wait, queries may keep the target busy for at most
@@ -12,12 +13,18 @@
  * - A request whose caller gave up (abort signal) leaves the queue at once and is never sent. In a merged query
  *   call the others still get their vectors; the call itself is aborted only when every caller in it gave up.
  *
- * A call already sent cannot be taken back, so a query waits at most for one document batch.
+ * - Queue timeout: a query may carry a wait budget (limits.queueTimeoutMs, shared with the semaphore wait before
+ *   it); if it is still queued when the budget runs out, it leaves the queue with a QueueTimeoutError.
+ *
+ * A call already sent cannot be taken back, so a query waits for the call that is running (one document batch on
+ * the built-in model, or a merged query call) plus the merged query calls ahead of it.
  *
  * `exclusive` targets (the built-in model: one worker thread) run one call at a time of any kind. Other targets
  * (external services) have a query lane (one merged call in flight) and a document lane
  * (limits.maxConcurrentDocumentBatches calls in flight).
  */
+
+import { QueueTimeoutError } from "../http/semaphore.js";
 
 export type EmbedKind = "query" | "document";
 
@@ -47,6 +54,11 @@ export type QueryRequestOptions = {
   onWaiting?: (reason: SchedulerWaitReason) => void;
   /** Called when the call carrying this query is sent. */
   onStart?: () => void;
+  /**
+   * Wait budget: if the query is still queued at `startedAt + timeoutMs`, it leaves the queue and is rejected with a
+   * QueueTimeoutError (waitedMs counted from `startedAt`, so an earlier wait, e.g. for a semaphore slot, counts too).
+   */
+  queueTimeout?: { startedAt: number; timeoutMs: number };
 };
 
 export type DocumentRequestOptions = {
@@ -70,6 +82,8 @@ type Settleable = {
   signal?: AbortSignal;
   onAbort?: () => void;
   settled: boolean;
+  /** Queue timeout of a waiting query. */
+  queueTimer?: ReturnType<typeof setTimeout>;
 };
 
 type Pending<T> = Settleable & {
@@ -106,12 +120,20 @@ export class EmbeddingScheduler {
   private readonly starvationMs: number;
   private readonly now: () => number;
 
-  constructor(private readonly backend: EmbeddingBackend, options: EmbeddingSchedulerOptions) {
+  constructor(private backend: EmbeddingBackend, options: EmbeddingSchedulerOptions) {
     this.exclusive = options.exclusive;
     this.maxDocuments = options.exclusive ? 1 : Math.max(1, options.maxConcurrentDocumentBatches ?? 1);
     this.maxMerged = Math.max(1, options.maxMergedQueries ?? MAX_MERGED_QUERIES);
     this.starvationMs = options.documentStarvationMs ?? DOCUMENT_STARVATION_MS;
     this.now = options.now ?? Date.now;
+  }
+
+  /**
+   * Replaces how calls are sent (an external service's URL or key changed): the queue, its order and its limits stay;
+   * calls already sent finish on the old connection.
+   */
+  setBackend(backend: EmbeddingBackend): void {
+    this.backend = backend;
   }
 
   embedQuery(text: string, options: QueryRequestOptions = {}): Promise<number[]> {
@@ -124,7 +146,17 @@ export class EmbeddingScheduler {
       });
       this.queries.push(item);
       this.pump();
-      if (!item.settled && this.queries.includes(item) && options.onWaiting) {
+      if (item.settled || !this.queries.includes(item)) return;
+      if (options.queueTimeout) {
+        const { startedAt, timeoutMs } = options.queueTimeout;
+        item.queueTimer = setTimeout(() => {
+          const index = this.queries.indexOf(item);
+          if (index === -1) return; // already sent
+          this.queries.splice(index, 1);
+          this.settle(item, () => item.reject(new QueueTimeoutError(Math.max(0, this.now() - startedAt), timeoutMs)));
+        }, Math.max(0, startedAt + timeoutMs - this.now()));
+      }
+      if (options.onWaiting) {
         try {
           options.onWaiting(this.waitReason());
         } catch {
@@ -209,6 +241,7 @@ export class EmbeddingScheduler {
     for (const item of batch) {
       // From now on an abort only answers this caller; the call is aborted once every caller gave up.
       this.unwatchAbort(item);
+      this.clearQueueTimer(item);
       if (item.signal) {
         item.onAbort = () => {
           this.settle(item, () => item.reject(abortError()));
@@ -303,9 +336,15 @@ export class EmbeddingScheduler {
     item.onAbort = undefined;
   }
 
+  private clearQueueTimer(item: Settleable): void {
+    if (item.queueTimer) clearTimeout(item.queueTimer);
+    item.queueTimer = undefined;
+  }
+
   private settle(item: Settleable, finish: () => void): void {
     if (item.settled) return;
     item.settled = true;
+    this.clearQueueTimer(item);
     this.unwatchAbort(item);
     finish();
   }

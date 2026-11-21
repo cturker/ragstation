@@ -48,6 +48,8 @@ function createReindexFromJobButton(job, className) {
         } finally {
             setButtonLoading(button, false);
         }
+        // A finished job's detail is not polled: load it again, so the server's isLatestForCollection hides the button.
+        if (state.jobDetailId === job.id) await openJobDetail(job.id, { quiet: true });
     }, { title: REINDEX_FROM_JOB_TITLE });
     return button;
 }

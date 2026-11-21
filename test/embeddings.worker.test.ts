@@ -81,39 +81,14 @@ describe("built-in embeddings in a worker thread", () => {
     await model.close?.();
   });
 
-  it("reports its queue: what it is busy with and how many queries and batches wait", async () => {
-    const model = await fakeLoader({ busyMs: 150 })(spec, freshCacheDir());
-    assert.deepEqual(model.status?.(), { busyWith: null, queued: { query: 0, document: 0 } });
-    const all = [
-      model.embed(["d1"], { priority: "document" }),
-      model.embed(["d2"], { priority: "document" }),
-      model.embed(["q1"], { priority: "query" }),
-    ];
-    assert.deepEqual(model.status?.(), { busyWith: "document", queued: { query: 1, document: 1 } });
-    await Promise.all(all);
-    assert.deepEqual(model.status?.(), { busyWith: null, queued: { query: 0, document: 0 } });
-    await model.close?.();
-  });
-
-  it("tells a waiting query what it waits for and when the model starts on it", async () => {
+  it("says when the model starts on a request", async () => {
     const model = await fakeLoader({ busyMs: 150 })(spec, freshCacheDir());
     const events: string[] = [];
-    const hooks = (name: string) => ({
-      onWaiting: (reason: string) => { events.push(`${name}:waiting:${reason}`); },
-      onStart: () => { events.push(`${name}:start`); },
-    });
+    const hooks = (name: string) => ({ onStart: () => { events.push(`${name}:start`); } });
     const document = model.embed(["d1"], { priority: "document", ...hooks("d1") });
     const query = model.embed(["q1"], { priority: "query", ...hooks("q1") });
-    const second = model.embed(["q2"], { priority: "query", ...hooks("q2") });
-    await Promise.all([document, query, second]);
-    // d1 starts at once; both queries wait for the indexing batch that is running (q2 also behind q1).
-    assert.deepEqual(events, ["d1:start", "q1:waiting:indexing", "q2:waiting:indexing", "q1:start", "q2:start"]);
-    // Behind a running query, a query waits for other requests.
-    events.length = 0;
-    const first = model.embed(["q3"], { priority: "query", ...hooks("q3") });
-    const next = model.embed(["q4"], { priority: "query", ...hooks("q4") });
-    await Promise.all([first, next]);
-    assert.deepEqual(events, ["q3:start", "q4:waiting:other_requests", "q4:start"]);
+    await Promise.all([document, query]);
+    assert.deepEqual(events, ["d1:start", "q1:start"]);
     await model.close?.();
   });
 

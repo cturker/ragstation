@@ -129,7 +129,7 @@ export const configSchema = z.object({
     retentionMs: z.number().int().nonnegative().default(3600000),
   }).strict().optional(),
   limits: z.object({
-    maxConcurrentEmbeddings: z.number().int().positive().default(5),
+    maxConcurrentEmbeddings: z.number().int().positive().default(16),
     maxConcurrentGenerations: z.number().int().positive().default(2),
     /** How long a request may wait for a free embedding or generation slot before 503 MODEL_BACKPRESSURE. */
     queueTimeoutMs: z.number().int().positive().default(30000),
@@ -356,9 +356,9 @@ export function resolveConfig(
     readyChatProbeText: rawConfig.readiness.chatProbeText,
     ragTimeoutMs: collectionDefaults.timeoutMs,
     cleanupRetentionMs: rawConfig.cleanup?.retentionMs ?? 3600000,
-    maxConcurrentEmbeddings: rawConfig.limits?.maxConcurrentEmbeddings ?? 5,
+    maxConcurrentEmbeddings: rawConfig.limits?.maxConcurrentEmbeddings ?? 16,
     maxConcurrentGenerations: rawConfig.limits?.maxConcurrentGenerations ?? 2,
-    /** Wait for a free slot only; ragTimeoutMs bounds the work itself. */
+    /** Whole wait of a retrieve/query: a slot, then the embedding model's queue (not a first model load); ragTimeoutMs bounds the work itself. */
     queueTimeoutMs: rawConfig.limits?.queueTimeoutMs ?? 30000,
     maxConcurrentIndexJobs: rawConfig.limits?.maxConcurrentIndexJobs ?? 2,
     maxConcurrentDocumentBatches: rawConfig.limits?.maxConcurrentDocumentBatches ?? 1,

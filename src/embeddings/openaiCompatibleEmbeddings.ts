@@ -14,10 +14,22 @@ import type { DocumentRequestOptions, EmbeddingScheduler, EmbedKind } from "./sc
 
 /** Error for a non-2xx answer; `status` makes classifyProviderError report it as the provider's own error. */
 export class EmbeddingHttpError extends Error {
-  constructor(message: string, readonly status: number) {
+  constructor(message: string, readonly status: number, readonly retryAfterMs: number | null = null) {
     super(message);
     this.name = "EmbeddingHttpError";
   }
+}
+
+/** Longest Retry-After the client waits for before a retry; a longer one fails at once instead of holding the queue. */
+export const MAX_RETRY_AFTER_MS = 10_000;
+
+/** Retry-After as milliseconds (delta-seconds or an HTTP date); null when absent or unreadable. */
+export function parseRetryAfterMs(value: string | null | undefined, now: number = Date.now()): number | null {
+  if (!value) return null;
+  const trimmed = value.trim();
+  if (/^\d+(\.\d+)?$/.test(trimmed)) return Math.round(Number(trimmed) * 1000);
+  const date = Date.parse(trimmed);
+  return Number.isNaN(date) ? null : Math.max(0, date - now);
 }
 
 export type OpenAICompatibleEmbeddingsFields = {
@@ -64,7 +76,7 @@ export async function postEmbeddings(input: {
     } catch {
       // Not JSON: keep the status.
     }
-    throw new EmbeddingHttpError(message, response.status);
+    throw new EmbeddingHttpError(message, response.status, parseRetryAfterMs(response.headers?.get?.("retry-after")));
   }
   const body = await response.json() as { data?: Array<{ index?: number; embedding?: unknown }> };
   if (!Array.isArray(body?.data)) throw new Error("The embedding service returned no data array.");
@@ -73,7 +85,10 @@ export async function postEmbeddings(input: {
     const index = typeof item.index === "number" ? item.index : position;
     if (Array.isArray(item.embedding)) vectors[index] = item.embedding as number[];
   });
-  if (vectors.length !== input.texts.length || vectors.some((vector) => !vector)) {
+  // A plain loop: some() skips the holes of a sparse array, so a missing vector would go unnoticed.
+  let missing = vectors.length !== input.texts.length;
+  for (let index = 0; index < input.texts.length && !missing; index += 1) missing = !vectors[index];
+  if (missing) {
     throw new Error(`The embedding service returned ${body.data.length} vectors for ${input.texts.length} texts.`);
   }
   return vectors;
@@ -81,20 +96,62 @@ export async function postEmbeddings(input: {
 
 function isRetryable(error: unknown, signal?: AbortSignal): boolean {
   if (signal?.aborted) return false;
-  if (error instanceof EmbeddingHttpError) return error.status === 429 || error.status >= 500;
+  if (error instanceof EmbeddingHttpError) {
+    if (error.retryAfterMs !== null && error.retryAfterMs > MAX_RETRY_AFTER_MS) return false;
+    return error.status === 408 || error.status === 429 || error.status >= 500;
+  }
   if (error instanceof Error && (error.name === "AbortError" || error.name === "TimeoutError")) return false;
   return true; // network errors
 }
 
-/** The scheduler's backend for one service + model: one retry for overload, server and network errors. */
-export function createOpenAICompatibleBackend(fields: Omit<OpenAICompatibleEmbeddingsFields, "scheduler" | "batchSize">) {
-  return async (texts: string[], _kind: EmbedKind, signal: AbortSignal): Promise<number[][]> => {
-    const send = () => postEmbeddings({ ...fields, texts, signal });
-    try {
-      return await send();
-    } catch (error) {
-      if (!isRetryable(error, signal)) throw error;
-      return send();
+/** Retries after a failed call: a search gets one (a person is waiting for it), a document batch of a job two. */
+export const EMBEDDING_RETRIES: Record<EmbedKind, number> = { query: 1, document: 2 };
+
+/** Wait before retry number `attempt` (1-based): the service's Retry-After, else 0.5 s, 1 s, … plus up to 250 ms jitter. */
+export function retryDelayMs(error: unknown, attempt: number, random: () => number = Math.random): number {
+  if (error instanceof EmbeddingHttpError && error.retryAfterMs !== null) return Math.min(error.retryAfterMs, MAX_RETRY_AFTER_MS);
+  return 500 * 2 ** (attempt - 1) + Math.floor(random() * 250);
+}
+
+function sleep(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const aborted = () => (signal.reason instanceof Error ? signal.reason : new Error("The request was aborted."));
+    if (signal.aborted) {
+      reject(aborted());
+      return;
+    }
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(aborted());
+    };
+    const timer = setTimeout(() => {
+      signal.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+/**
+ * The scheduler's backend for one service + model. Overload (408, 429), server (5xx) and network errors are retried
+ * (EMBEDDING_RETRIES times) after retryDelayMs; a Retry-After over 10 s fails at once. Nothing is retried after an
+ * abort or a timeout.
+ */
+export function createOpenAICompatibleBackend(
+  fields: Omit<OpenAICompatibleEmbeddingsFields, "scheduler" | "batchSize"> & {
+    /** Tests: replaces the wait between attempts. */
+    sleep?: (ms: number, signal: AbortSignal) => Promise<void>;
+  },
+) {
+  const wait = fields.sleep ?? sleep;
+  return async (texts: string[], kind: EmbedKind, signal: AbortSignal): Promise<number[][]> => {
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        return await postEmbeddings({ ...fields, texts, signal });
+      } catch (error) {
+        if (attempt >= EMBEDDING_RETRIES[kind] || !isRetryable(error, signal)) throw error;
+        await wait(retryDelayMs(error, attempt + 1), signal);
+      }
     }
   };
 }
@@ -126,6 +183,11 @@ export class OpenAICompatibleEmbeddings extends Embeddings {
 
   /** `hooks` report the query's stage (retrieve/query); `hooks.signal` takes it out of the queue. */
   embedQuery(text: string, hooks: QueryEmbeddingHooks = {}): Promise<number[]> {
-    return this.scheduler.embedQuery(text, { signal: hooks.signal, onWaiting: hooks.onWaiting, onStart: hooks.onStart });
+    return this.scheduler.embedQuery(text, {
+      signal: hooks.signal,
+      onWaiting: hooks.onWaiting,
+      onStart: hooks.onStart,
+      queueTimeout: hooks.queueTimeout,
+    });
   }
 }

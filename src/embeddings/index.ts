@@ -141,14 +141,19 @@ function createOpenAICompatibleEmbeddings(
     maxConcurrentDocumentBatches: runtimeConfig.maxConcurrentDocumentBatches,
   });
   // One scheduler per service and model, shared by every collection that uses them (tests with their own fetch get
-  // a private one).
-  const scheduler = schedulerKey
-    ? getEmbeddingScheduler(
+  // a private one). Its key has no URL or key version: an edited service keeps its queue and limits, and the
+  // scheduler sends the next calls with the new connection.
+  let scheduler: EmbeddingScheduler;
+  if (schedulerKey) {
+    scheduler = getEmbeddingScheduler(
       schedulerKey,
       { provider: "openai-compatible", model: target.model, serviceId: connection.serviceId },
       createScheduler,
-    )
-    : createScheduler();
+    );
+    scheduler.setBackend(backend);
+  } else {
+    scheduler = createScheduler();
+  }
   return new OpenAICompatibleEmbeddings({
     model: target.model,
     baseUrl: connection.baseUrl,
@@ -233,20 +238,28 @@ export function getEmbeddings(
   }
 
   let key: string;
+  let schedulerKey: string | undefined;
   if (target.provider === "builtin") {
     key = `builtin|${target.model}|${embedding.cacheDir}`;
   } else {
     const connection = connectionForTarget(runtimeConfig, target);
     if (!connection) throw notConfiguredError(target);
+    schedulerKey = `openai-compatible|${target.model}|${connection.serviceId}`;
     // The version makes a changed URL or key take effect at once (no restart).
-    key = `openai-compatible|${target.model}|${connection.serviceId}|${connection.baseUrl}|${connection.version}`;
+    key = `${schedulerKey}|${connection.baseUrl}|${connection.version}`;
   }
 
   let instance = instances.get(key);
   if (!instance) {
+    if (schedulerKey) {
+      // Forget the instances of this service's earlier URL/key versions (their scheduler is shared and stays).
+      for (const existing of instances.keys()) {
+        if (existing.startsWith(`${schedulerKey}|`)) instances.delete(existing);
+      }
+    }
     instance = target.provider === "builtin"
       ? new BuiltinEmbeddings({ model: target.model, cacheDir: embedding.cacheDir, threads: embedding.builtinThreads })
-      : createOpenAICompatibleEmbeddings(runtimeConfig, target, undefined, key);
+      : createOpenAICompatibleEmbeddings(runtimeConfig, target, undefined, schedulerKey);
     instances.set(key, instance);
   }
   return instance;

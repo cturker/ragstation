@@ -4,6 +4,7 @@ import { Embeddings } from "@langchain/core/embeddings";
 import { BUILTIN_EMBEDDING_BATCH_SIZE, getBuiltinEmbeddingModelSpec, type BuiltinEmbeddingModelSpec } from "./models.js";
 import { closeBuiltinWorkers, loadBuiltinModelInWorker } from "./builtinWorkerHost.js";
 import {
+  abortError as schedulerAbortError,
   clearEmbeddingSchedulers,
   EmbeddingScheduler,
   getEmbeddingScheduler,
@@ -27,23 +28,13 @@ export type EmbeddingWaitReason = "indexing" | "other_requests" | "model_loading
 
 export type EmbedOptions = {
   priority?: EmbedPriority;
-  /** Called once if the request has to wait in the model's queue, with what it waits for. */
-  onWaiting?: (reason: Exclude<EmbeddingWaitReason, "model_loading">) => void;
   /** Called when the model starts on this request. */
   onStart?: () => void;
-};
-
-/** A model's queue (worker models only). */
-export type BuiltinModelQueueStatus = {
-  busyWith: EmbedPriority | null;
-  queued: { query: number; document: number };
 };
 
 export type LoadedBuiltinModel = {
   /** Returns one vector per input text. */
   embed(texts: string[], options?: EmbedOptions): Promise<number[][]>;
-  /** The model's queue; in-process models (no queue) leave it out. */
-  status?(): BuiltinModelQueueStatus;
   /** Called when the model can no longer be used (its worker stopped), so the next request loads it again. */
   onStopped?(listener: () => void): void;
   close?(): Promise<void>;
@@ -55,7 +46,23 @@ export type QueryEmbeddingHooks = {
   onStart?: () => void;
   /** The caller gave up: the query leaves the queue and is never embedded. */
   signal?: AbortSignal;
+  /** Wait budget in the model's queue (limits.queueTimeoutMs); see QueryRequestOptions.queueTimeout. */
+  queueTimeout?: { startedAt: number; timeoutMs: number };
 };
+
+/** Waits for `promise`, but rejects with an AbortError as soon as `signal` aborts (the promise itself goes on). */
+function abortable<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return promise;
+  if (signal.aborted) return Promise.reject(schedulerAbortError());
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(schedulerAbortError());
+    signal.addEventListener("abort", onAbort, { once: true });
+    promise.then(
+      (value) => { signal.removeEventListener("abort", onAbort); resolve(value); },
+      (error: unknown) => { signal.removeEventListener("abort", onAbort); reject(error); },
+    );
+  });
+}
 
 /** Settings for one model load. */
 export type BuiltinModelLoadOptions = {
@@ -314,8 +321,19 @@ export class BuiltinEmbeddings extends Embeddings {
    * takes the query out of the queue.
    */
   async embedQuery(text: string, hooks: QueryEmbeddingHooks = {}): Promise<number[]> {
-    if (hooks.onWaiting && !isModelReady(this.spec, this.cacheDir)) hooks.onWaiting("model_loading");
-    await loadOnce(this.spec, this.cacheDir, this.loader, this.loadOptions);
-    return this.scheduler().embedQuery(text, { signal: hooks.signal, onWaiting: hooks.onWaiting, onStart: hooks.onStart });
+    let queueTimeout = hooks.queueTimeout;
+    if (!isModelReady(this.spec, this.cacheDir)) {
+      hooks.onWaiting?.("model_loading");
+      // The first load (or download) does not count against the queue budget: the budget restarts once it is done.
+      const loadStartedAt = Date.now();
+      await abortable(loadOnce(this.spec, this.cacheDir, this.loader, this.loadOptions), hooks.signal);
+      if (queueTimeout) queueTimeout = { ...queueTimeout, startedAt: queueTimeout.startedAt + (Date.now() - loadStartedAt) };
+    }
+    return this.scheduler().embedQuery(text, {
+      signal: hooks.signal,
+      onWaiting: hooks.onWaiting,
+      onStart: hooks.onStart,
+      queueTimeout,
+    });
   }
 }

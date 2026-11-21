@@ -1,6 +1,6 @@
 import { Worker } from "node:worker_threads";
 import { spawnWorker, workerScriptUrl } from "../workers/spawnWorker.js";
-import type { BuiltinModelLoader, BuiltinModelQueueStatus, EmbedOptions, LoadedBuiltinModel } from "./builtin.js";
+import type { BuiltinModelLoader, EmbedOptions, LoadedBuiltinModel } from "./builtin.js";
 
 /**
  * Runs a built-in embedding model in a worker thread. onnxruntime-node runs inference synchronously on the
@@ -8,8 +8,8 @@ import type { BuiltinModelLoader, BuiltinModelQueueStatus, EmbedOptions, LoadedB
  * (other collections' searches, the admin panel, /health). The worker owns the model (one copy, as before);
  * the main thread only queues texts and gets vectors back.
  *
- * One batch is sent to the worker at a time, so the queue decides the order: query embeddings go before
- * queued document batches, and a search waits at most for the batch that is running.
+ * One batch is sent to the worker at a time. The order is decided before that, by the model's EmbeddingScheduler
+ * (scheduler.ts), which sends one call at a time; the small queue here only keeps queries ahead if it ever holds more.
  *
  * Protocol (see builtinWorker.ts):
  *   worker -> main  { type: "loaded" } | { type: "load-error", message }
@@ -79,23 +79,7 @@ class WorkerModel implements LoadedBuiltinModel {
       };
       this.queue.push(item);
       this.pump();
-      // Still queued: say what it waits for. A query only ever waits for the batch that is running (queries go
-      // first) and for queries ahead of it.
-      if (this.running !== item && options.onWaiting) {
-        options.onWaiting(this.running?.priority === "document" ? "indexing" : "other_requests");
-      }
     });
-  }
-
-  /** What the worker is doing now and what is waiting (GET /v1/admin/runtime). */
-  status(): BuiltinModelQueueStatus {
-    return {
-      busyWith: this.running?.priority ?? null,
-      queued: {
-        query: this.queue.filter((item) => item.priority === "query").length,
-        document: this.queue.filter((item) => item.priority === "document").length,
-      },
-    };
   }
 
   onStopped(listener: () => void): void {
