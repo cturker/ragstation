@@ -145,6 +145,7 @@ What the server is busy with right now, read from its live queues, limits and jo
   "embeddingQueues": [
     {
       "target": { "provider": "builtin", "model": "onnx-community/embeddinggemma-2-ONNX", "serviceId": null },
+      "threads": 6,
       "state": "ready",
       "busyWith": "document",
       "queued": { "query": 1, "document": 3 },
@@ -171,10 +172,10 @@ What the server is busy with right now, read from its live queues, limits and jo
 }
 ```
 
-- `embeddingQueues`: one scheduler per embedding target this process has used: every built-in model (`state` `loading`, `ready` or `stopped`) and every external service + model (`state` always `ready`). `busyWith` is what it embeds now (`query` = searches, `document` = an index job's batch, `null` = idle), `queued` what waits and `waitingJobs` how many index jobs have batches waiting. Searches go first and searches that wait together are embedded in one call; document batches take turns by job. A built-in model runs one call at a time, so a search waits for at most the batch that is running.
+- `embeddingQueues`: one scheduler per embedding target this process has used: every built-in model (`state` `loading`, `ready` or `stopped`) and every external service + model (`state` always `ready`). `busyWith` is what it embeds now (`query` = searches, `document` = an index job's batch, `null` = idle), `queued` what waits and `waitingJobs` how many index jobs have batches waiting. Searches go first and searches that wait together are embedded in one call; document batches take turns by job. A built-in model runs one call at a time, so a search waits for at most the batch that is running (4 texts). Built-in entries also have `threads`: the onnxruntime threads the model runs with (`embedding.builtinThreads`, resolved; see [configuration](./configuration.md)); external services have no `threads`.
 - `indexJobs`: index jobs this server process runs and the ones waiting for a slot (`limits.maxConcurrentIndexJobs`). The CLI indexer runs in its own process and is not counted.
 - `limits`: the query embedding and answer generation slots, one entry per target used since the server started: embedding `target` = `{ provider, model, serviceId }` (`serviceId` `null` for built-in models, `"server"` for the service from config), generation `target` = `{ serviceId, model }`.
-- `process`: measured inside the server process. `cpuPercent` is the share of one core used (user + system, all threads, so the built-in model's worker counts and the value can exceed 100); `eventLoopLagMs` is how late the main thread's timers fired (a high `p99` or `max` means the HTTP thread was blocked, for example while a large document is parsed). CPU and lag cover the last ~10 seconds, sampled once a second; the first read after the server started has no window yet and shows 0. `rssMb` and `heapUsedMb` are current.
+- `process`: measured inside the server process. `cpuPercent` is the share of one core used (user + system, all threads, so the built-in model's and the parsing worker's threads count and the value can exceed 100); `eventLoopLagMs` is how late the main thread's timers fired (a high `p99` or `max` means the HTTP thread was blocked; document parsing and the built-in model run in worker threads, so they do not show up here). CPU and lag cover the last ~10 seconds, sampled once a second; the first read after the server started has no window yet and shows 0. `rssMb` and `heapUsedMb` are current.
 - Built-in models and the `"server"` services are shared by every tenant, so they appear as counts; another tenant's services are not listed at all, and the response never names another tenant's collections or jobs.
 
 ### `GET /v1/admin/models`

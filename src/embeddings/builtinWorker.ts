@@ -10,7 +10,7 @@ import { getBuiltinEmbeddingModelSpec } from "./models.js";
 const port = parentPort;
 if (!port) throw new Error("builtinWorker must run as a worker thread.");
 
-const { modelId, cacheDir } = workerData as { modelId: string; cacheDir: string };
+const { modelId, cacheDir, threads } = workerData as { modelId: string; cacheDir: string; threads?: number };
 
 async function main(): Promise<void> {
   const spec = getBuiltinEmbeddingModelSpec(modelId);
@@ -20,7 +20,7 @@ async function main(): Promise<void> {
   }
   let model;
   try {
-    model = await loadBuiltinModelWithTransformers(spec, cacheDir);
+    model = await loadBuiltinModelWithTransformers(spec, cacheDir, { threads });
   } catch (error) {
     port!.postMessage({ type: "load-error", message: error instanceof Error ? error.message : String(error) });
     return;

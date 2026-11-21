@@ -144,6 +144,7 @@ describe("config environment overrides", () => {
       baseUrl: "http://host.docker.internal:11434/v1",
       model: "nomic-embed-text",
       cacheDir: "/models",
+      builtinThreads: 0,
     });
     // The chat section does not exist in the file; the override creates it.
     assert.deepEqual(overridden.chat, { baseUrl: "http://ollama:11434/v1", model: "gemma3:4b" });

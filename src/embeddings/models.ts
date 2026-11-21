@@ -11,7 +11,7 @@ export const EMBEDDING_PROVIDERS = ["builtin", "openai-compatible"] as const;
 export type EmbeddingProvider = (typeof EMBEDDING_PROVIDERS)[number];
 
 /** Texts per embedding call, per provider: the single source of truth (index builds report progress between calls). */
-export const BUILTIN_EMBEDDING_BATCH_SIZE = 8;
+export const BUILTIN_EMBEDDING_BATCH_SIZE = 4;
 export const OPENAI_COMPATIBLE_EMBEDDING_BATCH_SIZE = 64;
 
 /** The openai-compatible embedding service configured in .env / config (embedding.baseUrl). */
@@ -52,6 +52,20 @@ export const BUILTIN_EMBEDDING_MODELS: Record<string, BuiltinEmbeddingModelSpec>
 
 export function getBuiltinEmbeddingModelSpec(model: string): BuiltinEmbeddingModelSpec | undefined {
   return BUILTIN_EMBEDDING_MODELS[model];
+}
+
+/** Upper bound of the automatic thread count: more intra-op threads give no speed-up on a batch of a few texts. */
+const MAX_AUTO_BUILTIN_THREADS = 8;
+
+/**
+ * onnxruntime intra-op threads for the built-in model. `setting` is embedding.builtinThreads: 0 = automatic,
+ * half of the logical cores (at least 1, at most 8). Measured on a 12-thread CPU: 6 threads were the fastest for
+ * a search and for a document batch, while 10 and 12 were slower and noisier (the model thread then competes with
+ * the HTTP thread, the parsing worker and Chroma, and with hyper-threads that add no real cores).
+ */
+export function resolveBuiltinThreads(setting: number, cores: number): number {
+  if (setting > 0) return setting;
+  return Math.max(1, Math.min(MAX_AUTO_BUILTIN_THREADS, Math.floor(cores / 2)));
 }
 
 export function builtinEmbeddingModelIds(): string[] {

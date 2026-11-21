@@ -228,7 +228,7 @@ export function getEmbeddings(
 
   if (options.fetch) {
     return target.provider === "builtin"
-      ? new BuiltinEmbeddings({ model: target.model, cacheDir: embedding.cacheDir })
+      ? new BuiltinEmbeddings({ model: target.model, cacheDir: embedding.cacheDir, threads: embedding.builtinThreads })
       : createOpenAICompatibleEmbeddings(runtimeConfig, target, options.fetch);
   }
 
@@ -245,7 +245,7 @@ export function getEmbeddings(
   let instance = instances.get(key);
   if (!instance) {
     instance = target.provider === "builtin"
-      ? new BuiltinEmbeddings({ model: target.model, cacheDir: embedding.cacheDir })
+      ? new BuiltinEmbeddings({ model: target.model, cacheDir: embedding.cacheDir, threads: embedding.builtinThreads })
       : createOpenAICompatibleEmbeddings(runtimeConfig, target, undefined, key);
     instances.set(key, instance);
   }

@@ -9,6 +9,7 @@ import { STALE_JOB_THRESHOLD_MS } from "./indexing/jobs.js";
 import { config, type ResolvedConfig } from "./config.js";
 import { ensureSampleCollection } from "./samples/sampleCollection.js";
 import { closeBuiltinModels } from "./embeddings/index.js";
+import { closeParsingWorker } from "./ingestion/parsingWorkerHost.js";
 import {
   createConsoleLogSink,
   createPersistentOperationalLogSink,
@@ -232,6 +233,8 @@ async function main(): Promise<void> {
 
       // The built-in embedding model runs in a worker thread: stop it once no job uses it.
       await closeBuiltinModels();
+      // The document parsing worker too (index jobs are done).
+      await closeParsingWorker();
 
       // 3. Close registry
       if (registry) {

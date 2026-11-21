@@ -1,4 +1,5 @@
 import { Worker } from "node:worker_threads";
+import { spawnWorker, workerScriptUrl } from "../workers/spawnWorker.js";
 import type { BuiltinModelLoader, BuiltinModelQueueStatus, EmbedOptions, LoadedBuiltinModel } from "./builtin.js";
 
 /**
@@ -38,19 +39,7 @@ const liveWorkers = new Set<Worker>();
 const closedWorkers = new WeakSet<Worker>();
 
 export function defaultBuiltinWorkerUrl(): URL {
-  // Under tsx (npm run dev, npm test) this module is the .ts source and the worker must be too. Compiled (dist/),
-  // both are .js.
-  return new URL(import.meta.url.endsWith(".ts") ? "./builtinWorker.ts" : "./builtinWorker.js", import.meta.url);
-}
-
-/** Starts a worker for a script; a TypeScript script (development only) is loaded through tsx. */
-function spawnWorker(url: URL, workerData: Record<string, unknown>): Worker {
-  if (!url.pathname.endsWith(".ts")) return new Worker(url, { workerData });
-  // tsx's --import hook transforms TypeScript in a worker but does not map the NodeNext ".js" specifiers to their
-  // ".ts" files there (tsx 4.21); registering tsx's API inside the worker does. Never used from dist/.
-  const tsxApi = import.meta.resolve("tsx/esm/api");
-  const code = `import { register } from ${JSON.stringify(tsxApi)}; register(); await import(${JSON.stringify(url.href)});`;
-  return new Worker(code, { eval: true, workerData, execArgv: [] });
+  return workerScriptUrl(import.meta.url, "builtinWorker");
 }
 
 /** Stops every built-in embedding worker (server shutdown, tests). Requests still waiting are rejected. */
@@ -171,8 +160,8 @@ type WorkerMessage =
 
 /** A BuiltinModelLoader that loads the model in a worker thread (the default for BuiltinEmbeddings). */
 export function createWorkerModelLoader(options: WorkerModelLoaderOptions = {}): BuiltinModelLoader {
-  return (spec, cacheDir) => new Promise<LoadedBuiltinModel>((resolve, reject) => {
-    const worker = spawnWorker(options.workerUrl ?? defaultBuiltinWorkerUrl(), { ...options.workerData, modelId: spec.id, cacheDir });
+  return (spec, cacheDir, loadOptions) => new Promise<LoadedBuiltinModel>((resolve, reject) => {
+    const worker = spawnWorker(options.workerUrl ?? defaultBuiltinWorkerUrl(), { ...options.workerData, modelId: spec.id, cacheDir, threads: loadOptions?.threads });
     liveWorkers.add(worker);
     let settled = false;
     const fail = (error: Error) => {

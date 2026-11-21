@@ -33,16 +33,18 @@ What one backend process guarantees when several collections, users and jobs sha
   - Searches go first. Searches that wait together are embedded in **one** call (up to 16 texts): ten concurrent searches cost one model round, not ten.
   - Document batches of index jobs take turns **by job** (round-robin), so a small job is never stuck behind every batch of a big one.
   - Starvation guard: while document batches wait, searches may keep a built-in model busy for at most 1 s in a row (counted from the end of the last document batch); then the next document batch goes first. Indexing therefore always progresses, at roughly half speed under constant search load.
-  - A built-in model runs one call at a time (one worker thread), so a search waits at most for the batch that is running (8 texts). An external service gets one merged search call beside `limits.maxConcurrentDocumentBatches` document calls (default 1; raise it for cloud services that serve requests in parallel).
+  - A built-in model runs one call at a time (one worker thread), so a search waits at most for the batch that is running (4 texts). The model uses `embedding.builtinThreads` CPU threads (default: half of the logical cores, at most 8), so it leaves room for the HTTP thread, the parsing worker and Chroma. An external service gets one merged search call beside `limits.maxConcurrentDocumentBatches` document calls (default 1; raise it for cloud services that serve requests in parallel).
   - A request whose client disconnects leaves the queue and is never embedded. In a merged call the other searches still get their result; the HTTP request to an external service is cancelled only when every search in it gave up.
 - **Index job queue**: at most `limits.maxConcurrentIndexJobs` jobs (default 2) run at once; more stay `queued` with a `queuePosition` and a "Waiting for N other index jobs" message, and start in order. Cancelling a queued job takes it out of the queue. Queued jobs survive a restart and are resumed in their order; running jobs are marked interrupted (as before). The sample collection's first job uses the same queue. The CLI indexer (`npm run index`) runs in its own process, outside this queue.
 - **Limits per target, tenants take turns**: `limits.maxConcurrentEmbeddings` and `limits.maxConcurrentGenerations` apply per embedding model/service and per chat service/model, so a slow service never takes slots from another one. Waiting requests of different tenants take turns.
 - One Chroma readability check per retrieve/query (not two).
+- **Document parsing in a worker thread**: reading files (PDF, DOC, DOCX, TXT, MD), their SHA-256 and the chunking of an index job run in one shared worker thread, not in the thread that answers HTTP requests. Files are handled one at a time and jobs interleave between files; a file that cannot be read fails alone, with the same message as before, and a cancelled job stops before the next file. If the worker dies (for example out of memory on a huge file), the file being read fails and the next one starts a new worker. The folder scan and the Chroma calls stay on the main thread (they are asynchronous I/O).
+- **Built-in model threads** (`embedding.builtinThreads`, default automatic = half of the logical cores, 1 to 8): onnxruntime otherwise uses every core and fights the HTTP thread, the parsing worker and Chroma, which made searches 5-10x slower under CPU load. On a 12-thread development machine, 6 threads were the fastest for a search (about 240 ms against 270-440 ms with 10-12) and for a document batch.
 
 **Guaranteed**
 
 - Collections are isolated as data: each has its own Chroma collections, and a re-index builds a new version next to the active one (blue/green), so reads keep using the active version until the swap. Deleting or re-indexing one collection never changes another one's data.
-- The HTTP server stays responsive while documents are embedded: built-in models run in a worker thread, so indexing never blocks `/health`, the admin panel or other requests on the main thread.
+- The HTTP server stays responsive while documents are embedded: built-in models run in a worker thread, and document parsing runs in another worker thread, so indexing never blocks `/health`, the admin panel or other requests on the main thread.
 - A search waits at most for one document batch, plus the merged searches ahead of it.
 - A request never waits for a slot without bound: after `limits.queueTimeoutMs` it gets `503 MODEL_BACKPRESSURE` with `Retry-After` and `details: { stage, waitedMs }`.
 - Reads of the same collection do not lock each other. While a collection re-indexes, its reads continue from the active version; uploads and deletes of its documents are refused with `409` until the job ends (by design).
@@ -52,7 +54,7 @@ What one backend process guarantees when several collections, users and jobs sha
 
 - Zero delay. The CPU, a built-in model and Chroma are physically shared: searches on a model that is indexing wait for the running batch, and the machine's cores are shared by the model, the server and Chroma.
 - Load from outside RAGStation: if another application uses the same Ollama (or other) service, the scheduler cannot see or order its requests.
-- Reading documents (PDF, DOCX, ...) still runs on the main thread, so a very large file can delay other requests while it is parsed.
+- A single file that is parsed is not interrupted: cancelling a job takes effect before the next file. Parsing a very large file uses one CPU core in the parsing worker and competes with the model and Chroma for cores.
 
 **First measurement** (`npm run test:load`, 12 cores, built-in model, 10 reader clients; the numbers are from one development machine and only show the shape)
 
@@ -70,7 +72,7 @@ What one backend process guarantees when several collections, users and jobs sha
 
 ## Built-in model
 
-- The built-in model runs in a worker thread of the backend, not in the thread that answers HTTP requests, so the API (searches in other collections, the admin panel, `/health`) keeps answering while a collection is being indexed. It is loaded once (one copy in memory) on first use. Searches go before queued indexing batches (8 texts each), so a search waits at most for the batch that is running. If the worker stops unexpectedly (for example out of memory), the requests waiting for it fail with a clear error and the next request starts it again.
+- The built-in model runs in a worker thread of the backend, not in the thread that answers HTTP requests, so the API (searches in other collections, the admin panel, `/health`) keeps answering while a collection is being indexed. It is loaded once (one copy in memory) on first use. Searches go before queued indexing batches (4 texts each), so a search waits at most for the batch that is running. If the worker stops unexpectedly (for example out of memory), the requests waiting for it fail with a clear error and the next request starts it again.
 
 ### Download
 

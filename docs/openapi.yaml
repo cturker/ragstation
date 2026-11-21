@@ -2994,6 +2994,11 @@ components:
             type: object
             required: [target, state, busyWith, queued, waitingJobs]
             properties:
+              threads:
+                type: integer
+                description: >-
+                  Built-in models only: the onnxruntime threads the model runs with (embedding.builtinThreads,
+                  resolved; 0 = automatic is already replaced by the effective number).
               target:
                 type: object
                 required: [provider, model, serviceId]

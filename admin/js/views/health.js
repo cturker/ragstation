@@ -349,7 +349,8 @@ export function renderRuntimeCard(grid, runtime) {
         const waiting = `${formatCount(queue.queued?.query)} searches and ${formatCount(queue.queued?.document)} indexing batches waiting`;
         const service = queue.target?.serviceId ? ` (${queue.target.serviceId})` : "";
         const jobs = queue.waitingJobs ? `, from ${formatCount(queue.waitingJobs)} index job${queue.waitingJobs === 1 ? "" : "s"}` : "";
-        addRow(`Embedding ${queue.target?.model ?? "-"}${service}`, `${queue.state}, ${busy}; ${waiting}${jobs}`);
+        const threads = queue.threads ? `, ${formatCount(queue.threads)} CPU threads` : "";
+        addRow(`Embedding ${queue.target?.model ?? "-"}${service}`, `${queue.state}${threads}, ${busy}; ${waiting}${jobs}`);
     });
 
     const jobs = runtime.indexJobs;

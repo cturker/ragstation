@@ -1,5 +1,5 @@
-import { RecursiveCharacterTextSplitter } from "@langchain/textsplitters";
 import { analyzeIndexingSource, sourceScanExcludes } from "../ingestion/pipeline.js";
+import { getSharedParser, type SourceParser } from "../ingestion/parsingWorkerHost.js";
 import { createPhysicalChromaCollection, assertChromaCollectionReadable, deletePhysicalChromaCollection } from "../collections/chromaCollections.js";
 import { createVectorStore } from "../rag.js";
 import type { CreateIndexJobEventInput, RagCollection } from "../collections/types.js";
@@ -55,6 +55,8 @@ export async function buildPhysicalCollection(input: {
     getEmbeddings?: typeof getEmbeddings;
     /** Clock for the progress throttle (ms); defaults to Date.now. */
     now?: () => number;
+    /** Reads files and chunks documents; defaults to the shared parsing worker (tests may pass inProcessParser). */
+    parser?: SourceParser;
     splitDocuments?: (documents: Document[], options: { chunkSize: number; chunkOverlap: number }) => Promise<Document[]>;
   };
 }): Promise<{
@@ -75,10 +77,11 @@ export async function buildPhysicalCollection(input: {
   const vectorStoreFactory = deps.createVectorStore ?? createVectorStore;
   const embeddingsFactory = deps.getEmbeddings ?? getEmbeddings;
   const now = deps.now ?? Date.now;
-  const splitDocuments = deps.splitDocuments ?? ((documents: Document[], options: { chunkSize: number; chunkOverlap: number }) => {
-    const splitter = new RecursiveCharacterTextSplitter(options);
-    return splitter.splitDocuments(documents);
-  });
+  // File reading, hashing and chunking run in a worker thread (a large PDF would otherwise stop the HTTP server).
+  const parser = deps.parser ?? getSharedParser();
+  const splitDocuments = deps.splitDocuments ?? ((documents: Document[], options: { chunkSize: number; chunkOverlap: number }) => (
+    parser.splitDocuments(documents, options)
+  ));
   const onEvent = input.onEvent;
 
   emitOperationalLog(input.logEvent, {
@@ -142,6 +145,8 @@ export async function buildPhysicalCollection(input: {
       sourcePath: collection.sourcePath,
       logEvent: input.logEvent,
       ...sourceScanExcludes(runtimeConfig),
+      loadFile: (file) => parser.loadFile(file),
+      signal,
     });
     await onEvent?.({
       status: "running",

@@ -1,0 +1,31 @@
+import { parentPort } from "node:worker_threads";
+import { Document } from "@langchain/core/documents";
+import { splitDocumentsInProcess } from "./chunking.js";
+import { loadFileDocuments } from "./pipeline.js";
+import type { ParsingRequest, ParsingResponse, PlainDocument } from "./parsingWorkerHost.js";
+
+/**
+ * Worker thread that reads files and splits documents into chunks (see parsingWorkerHost.ts for the protocol).
+ * PDF/DOCX parsing, hashing and chunking are CPU-bound and synchronous in places, so in the main thread they
+ * stopped the HTTP server for hundreds of milliseconds when an index job started.
+ */
+
+const port = parentPort;
+if (!port) throw new Error("parsingWorker must run as a worker thread.");
+
+const toPlain = (document: Document): PlainDocument => ({ pageContent: document.pageContent, metadata: document.metadata, id: document.id });
+
+port.on("message", async (request: ParsingRequest) => {
+  try {
+    let documents: PlainDocument[];
+    if (request.type === "load-file") {
+      documents = (await loadFileDocuments(request.file)).map(toPlain);
+    } else {
+      const chunks = await splitDocumentsInProcess(request.documents.map((document) => new Document(document)), request.options);
+      documents = chunks.map(toPlain);
+    }
+    port.postMessage({ type: "documents", id: request.id, documents } satisfies ParsingResponse);
+  } catch (error) {
+    port.postMessage({ type: "error", id: request.id, message: error instanceof Error ? error.message : String(error) } satisfies ParsingResponse);
+  }
+});

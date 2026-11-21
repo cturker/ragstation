@@ -37,6 +37,19 @@ export type AnalyzeIndexingSourceOptions = {
   excludePaths?: string[];
   /** Folders to skip entirely, e.g. the uploads root (other collections' documents) when scanning `data/`. */
   excludeDirs?: string[];
+  /**
+   * Reads, hashes and normalizes one file (default: in this thread). The index build passes the parsing worker's
+   * loader, so a large PDF never stops the HTTP thread.
+   */
+  loadFile?: (file: SourceFileToLoad) => Promise<Document[]>;
+  /** Checked before each file: an aborted analysis stops with "Build aborted". */
+  signal?: AbortSignal;
+};
+
+export type SourceFileToLoad = {
+  filePath: string;
+  extension: string;
+  sourceType: string;
 };
 
 /** File extensions the ingestion pipeline can index. */
@@ -75,8 +88,10 @@ export async function analyzeIndexingSource(
   const sourceFiles: SourceFileSummary[] = [];
   const unsupportedFiles: UnsupportedSourceFile[] = [];
   const loadedDocuments: Document[] = [];
+  const loadFile = options.loadFile ?? loadFileDocuments;
 
   for (const filePath of sourceFilePaths) {
+    if (options.signal?.aborted) throw new Error("Build aborted");
     const extension = path.extname(filePath).toLowerCase();
 
     const sourceType = sourceTypeForExtension(extension);
@@ -90,7 +105,7 @@ export async function analyzeIndexingSource(
     }
 
     try {
-      const documents = await loadFileDocuments(filePath, extension, sourceType);
+      const documents = await loadFile({ filePath, extension, sourceType });
       loadedDocuments.push(...documents);
       sourceFiles.push({
         path: filePath,
@@ -201,11 +216,8 @@ export function sourceTypeForExtension(extension: string): string | null {
   }
 }
 
-async function loadFileDocuments(
-  filePath: string,
-  extension: string,
-  sourceType: string,
-): Promise<Document[]> {
+/** Reads one file: its text parts as documents (metadata, document ids and the SHA-256 of the file included). */
+export async function loadFileDocuments({ filePath, extension, sourceType }: SourceFileToLoad): Promise<Document[]> {
   const content = await fs.readFile(filePath);
   const hash = createHash("sha256").update(content).digest("hex");
   const loader = createLoader(filePath, extension);

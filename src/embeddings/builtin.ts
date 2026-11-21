@@ -57,7 +57,17 @@ export type QueryEmbeddingHooks = {
   signal?: AbortSignal;
 };
 
-export type BuiltinModelLoader = (spec: BuiltinEmbeddingModelSpec, cacheDir: string) => Promise<LoadedBuiltinModel>;
+/** Settings for one model load. */
+export type BuiltinModelLoadOptions = {
+  /** onnxruntime intra-op threads (embedding.builtinThreads); unset = onnxruntime decides (all cores). */
+  threads?: number;
+};
+
+export type BuiltinModelLoader = (
+  spec: BuiltinEmbeddingModelSpec,
+  cacheDir: string,
+  options?: BuiltinModelLoadOptions,
+) => Promise<LoadedBuiltinModel>;
 
 /** Thrown when a built-in model cannot be downloaded or loaded (offline, disk full, corrupted cache...). */
 export class BuiltinModelLoadError extends Error {
@@ -102,7 +112,7 @@ export async function assertDiskSpaceForBuiltinModel(
   }
 }
 
-export const loadBuiltinModelWithTransformers: BuiltinModelLoader = async (spec, cacheDir) => {
+export const loadBuiltinModelWithTransformers: BuiltinModelLoader = async (spec, cacheDir, loadOptions) => {
   await assertDiskSpaceForBuiltinModel(spec, cacheDir);
   // Imported lazily: the runtime (onnxruntime-node) is only loaded when a built-in model is used.
   const { AutoConfig, AutoModel, AutoTokenizer, env } = await import("@huggingface/transformers");
@@ -120,6 +130,9 @@ export const loadBuiltinModelWithTransformers: BuiltinModelLoader = async (spec,
     dtype: spec.dtype,
     device: "cpu",
     cache_dir: cacheDir,
+    // onnxruntime uses every core unless told otherwise, which oversubscribes the CPU next to the HTTP thread, the
+    // parsing worker and Chroma; a smaller pool keeps a search's latency steadier under load.
+    ...(loadOptions?.threads ? { session_options: { intraOpNumThreads: loadOptions.threads } } : {}),
   });
 
   return {
@@ -143,7 +156,7 @@ export function normalizeVector(vector: number[]): number[] {
 /** One load per model and cache folder; concurrent requests wait for the same download. */
 const loadedModels = new Map<string, Promise<LoadedBuiltinModel>>();
 
-type ModelState = { model: string; cacheDir: string; state: "loading" | "ready" | "stopped"; loaded?: LoadedBuiltinModel };
+type ModelState = { model: string; cacheDir: string; threads?: number; state: "loading" | "ready" | "stopped"; loaded?: LoadedBuiltinModel };
 /** What each model is doing, for GET /v1/admin/runtime (the same objects loadOnce uses, no copy). */
 const modelStates = new Map<string, ModelState>();
 
@@ -167,6 +180,8 @@ export async function closeBuiltinModels(): Promise<void> {
 
 export type BuiltinModelRuntimeState = {
   model: string;
+  /** onnxruntime intra-op threads the model was started with; null when onnxruntime picked (all cores). */
+  threads: number | null;
   state: "loading" | "ready" | "stopped";
   busyWith: EmbedPriority | null;
   queued: { query: number; document: number };
@@ -187,6 +202,7 @@ export function builtinModelRuntimeStates(): BuiltinModelRuntimeState[] {
     const status: EmbeddingSchedulerStatus | undefined = builtinSchedulers.get(key)?.status();
     return {
       model: entry.model,
+      threads: entry.threads ?? null,
       state: entry.state,
       busyWith: status?.busyWith ?? null,
       queued: status?.queued ?? { query: 0, document: 0 },
@@ -199,13 +215,13 @@ function isModelReady(spec: BuiltinEmbeddingModelSpec, cacheDir: string): boolea
   return modelStates.get(`${cacheDir}|${spec.id}`)?.state === "ready";
 }
 
-function loadOnce(spec: BuiltinEmbeddingModelSpec, cacheDir: string, loader: BuiltinModelLoader): Promise<LoadedBuiltinModel> {
+function loadOnce(spec: BuiltinEmbeddingModelSpec, cacheDir: string, loader: BuiltinModelLoader, loadOptions?: BuiltinModelLoadOptions): Promise<LoadedBuiltinModel> {
   const key = `${cacheDir}|${spec.id}`;
   let pending = loadedModels.get(key);
   if (!pending) {
-    const entry: ModelState = { model: spec.id, cacheDir, state: "loading" };
+    const entry: ModelState = { model: spec.id, cacheDir, threads: loadOptions?.threads, state: "loading" };
     modelStates.set(key, entry);
-    pending = loader(spec, cacheDir).then((model) => {
+    pending = loader(spec, cacheDir, loadOptions).then((model) => {
       entry.state = "ready";
       entry.loaded = model;
       return model;
@@ -240,8 +256,9 @@ export class BuiltinEmbeddings extends Embeddings {
   private readonly cacheDir: string;
   private readonly loader: BuiltinModelLoader;
   private readonly batchSize: number;
+  private readonly loadOptions: BuiltinModelLoadOptions;
 
-  constructor(fields: { model: string; cacheDir: string; loader?: BuiltinModelLoader; batchSize?: number }) {
+  constructor(fields: { model: string; cacheDir: string; loader?: BuiltinModelLoader; batchSize?: number; threads?: number }) {
     super({});
     const spec = getBuiltinEmbeddingModelSpec(fields.model);
     if (!spec) {
@@ -250,6 +267,7 @@ export class BuiltinEmbeddings extends Embeddings {
     this.spec = spec;
     this.cacheDir = fields.cacheDir;
     this.loader = fields.loader ?? loadBuiltinModelInWorker;
+    this.loadOptions = { threads: fields.threads };
     // Small sequential batches keep memory bounded (padding grows with the longest text in a batch) and keep a
     // search waiting at most for one short batch while a collection is being indexed.
     this.batchSize = fields.batchSize ?? BUILTIN_EMBEDDING_BATCH_SIZE;
@@ -260,13 +278,13 @@ export class BuiltinEmbeddings extends Embeddings {
    * the model runs in one worker thread. Queries go first and are merged; document batches take turns by job.
    */
   private scheduler(): EmbeddingScheduler {
-    const { spec, cacheDir, loader } = this;
+    const { spec, cacheDir, loader, loadOptions } = this;
     const stateKey = `${cacheDir}|${spec.id}`;
     const scheduler = getEmbeddingScheduler(
       builtinSchedulerKey(spec, cacheDir),
       { provider: "builtin", model: spec.id, serviceId: null },
       () => new EmbeddingScheduler(async (texts, kind) => {
-        const model = await loadOnce(spec, cacheDir, loader);
+        const model = await loadOnce(spec, cacheDir, loader, loadOptions);
         const prefix = kind === "query" ? spec.queryPrefix : spec.documentPrefix;
         const vectors = await model.embed(texts.map((text) => `${prefix}${text}`), { priority: kind });
         return vectors.map(normalizeVector);
@@ -286,7 +304,7 @@ export class BuiltinEmbeddings extends Embeddings {
 
   /** One document batch, queued by job (round-robin between jobs); `signal` takes it out of the queue. */
   async embedDocumentBatch(texts: string[], options: DocumentRequestOptions = {}): Promise<number[][]> {
-    await loadOnce(this.spec, this.cacheDir, this.loader);
+    await loadOnce(this.spec, this.cacheDir, this.loader, this.loadOptions);
     return this.scheduler().embedDocuments(texts, options);
   }
 
@@ -297,7 +315,7 @@ export class BuiltinEmbeddings extends Embeddings {
    */
   async embedQuery(text: string, hooks: QueryEmbeddingHooks = {}): Promise<number[]> {
     if (hooks.onWaiting && !isModelReady(this.spec, this.cacheDir)) hooks.onWaiting("model_loading");
-    await loadOnce(this.spec, this.cacheDir, this.loader);
+    await loadOnce(this.spec, this.cacheDir, this.loader, this.loadOptions);
     return this.scheduler().embedQuery(text, { signal: hooks.signal, onWaiting: hooks.onWaiting, onStart: hooks.onStart });
   }
 }

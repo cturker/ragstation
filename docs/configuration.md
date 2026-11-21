@@ -22,6 +22,7 @@ embedding:                          # default for NEW collections; each collecti
   model: onnx-community/embeddinggemma-2-ONNX
   baseUrl: ""                       # openai-compatible API, e.g. http://localhost:11434/v1
   cacheDir: models                  # where the built-in model is downloaded
+  builtinThreads: 0                 # onnxruntime threads of the built-in model; 0 = automatic (half of the logical cores, 1 to 8)
 chat:                               # optional server chat LLM; empty = none (see Chat services below)
   baseUrl: ""
   model: ""
@@ -63,6 +64,8 @@ uploads:
   maxFileSizeMb: 50                 # per file uploaded through the files API (stored in data/collections/<id>)
 ```
 
+`embedding.builtinThreads` sets how many CPU threads the built-in model uses for one inference call (onnxruntime intra-op threads). `0` (default) means automatic: half of the logical cores, at least 1 and at most 8 (6 on a 12-thread machine). Without a limit onnxruntime uses every core, which competes with the HTTP thread, the document parsing worker and Chroma, and made searches 5-10x slower under external CPU load. A number above 0 is used as given; it is read when the model starts, so a change needs a restart. The effective value is shown as `threads` in `GET /v1/admin/runtime`. It has no effect on the `openai-compatible` provider.
+
 The `embedding.baseUrl` service (`RAG_EMBEDDING_BASE_URL`, key `RAG_EMBEDDING_API_KEY`) is the **server** embedding service. More embedding services can be added at runtime in the admin panel (**Embedding services**) or with `/v1/admin/embedding-services`, without editing files or restarting; they are stored in the registry, per tenant, and the server one is listed there read-only. See the README, Level 5.
 
 The `chat` section (`RAG_CHAT_BASE_URL` + `RAG_CHAT_MODEL`, key `RAG_CHAT_API_KEY`) is the **server** chat LLM. Chat services can be added at runtime in the admin panel (**Chat services**) or with `/v1/admin/chat-services`, and each tenant chooses the service and model that answer `/query` with `PUT /v1/admin/chat-settings`. Which one answers: the tenant's choice, else the server chat LLM, else none (retrieve-only). `temperature`, `maxTokens` and `maxContextTokens` stay here and apply to every chat service. See the README, Level 4.
@@ -81,6 +84,7 @@ API keys are never stored in the YAML: the chat key comes from `RAG_CHAT_API_KEY
 | `RAG_EMBEDDING_MODEL` | `embedding.model` |
 | `RAG_EMBEDDING_BASE_URL` | `embedding.baseUrl` |
 | `RAG_EMBEDDING_CACHE_DIR` | `embedding.cacheDir` |
+| `RAG_EMBEDDING_BUILTIN_THREADS` | `embedding.builtinThreads` (integer, `0` = automatic) |
 | `RAG_EMBEDDING_API_KEY` | Embedding API key (instead of `.local/rag_embedding_api_key.secret`) |
 | `RAG_CHAT_BASE_URL` | `chat.baseUrl` (empty = retrieve-only) |
 | `RAG_CHAT_MODEL` | `chat.model` |

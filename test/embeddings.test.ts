@@ -9,6 +9,7 @@ import { config, type ResolvedConfig } from "../src/config.js";
 import {
   assertDiskSpaceForBuiltinModel,
   BuiltinEmbeddings,
+  builtinModelRuntimeStates,
   clearLoadedBuiltinModels,
   isBuiltinModelCached,
   normalizeVector,
@@ -79,6 +80,19 @@ describe("BuiltinEmbeddings", () => {
     assert.deepEqual(vectors[1], normalizeVector([1, 1]));
     assert.ok(Math.abs(Math.hypot(...vectors[2]) - 1) < 1e-9);
     assert.equal(loads.count, 1);
+  });
+
+  it("passes the configured onnxruntime thread count to the model loader", async () => {
+    const seen: Array<number | undefined> = [];
+    const loader: BuiltinModelLoader = async (_spec, _cacheDir, options) => {
+      seen.push(options?.threads);
+      return { embed: async (texts) => texts.map(() => [1, 0]) };
+    };
+    await new BuiltinEmbeddings({ model: BUILTIN, cacheDir: "threads-a", loader, threads: 4 }).embedQuery("q");
+    await new BuiltinEmbeddings({ model: BUILTIN, cacheDir: "threads-b", loader }).embedQuery("q");
+    assert.deepEqual(seen, [4, undefined]);
+    const states = builtinModelRuntimeStates();
+    assert.deepEqual(states.map((state) => state.threads).sort(), [4, null]);
   });
 
   it("loads a model once even when requests arrive together", async () => {

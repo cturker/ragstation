@@ -491,20 +491,22 @@ describe("buildPhysicalCollection", () => {
       const result = await buildPhysicalCollection(sliceInput({ chunkCount: 20, events, embedGroups }) as any);
 
       assert.equal(result.chunkCount, 20);
-      assert.deepEqual(embedGroups.map((group) => group.length), [8, 8, 4]);
+      assert.deepEqual(embedGroups.map((group) => group.length), [4, 4, 4, 4, 4]);
       // The same texts addDocuments would embed: the chunk contents, in order.
       assert.deepEqual(embedGroups.flat(), Array.from({ length: 20 }, (_, n) => `chunk ${n}`));
 
       // 5% of 20 is 1, so every group reports; none for the final chunk.
       const embedded = events.filter((event) => event.code === "CHUNKS_EMBEDDED");
-      assert.deepEqual(embedded.map((event) => event.progress?.itemsCompleted), [8, 16]);
-      assert.deepEqual(embedded.map((event) => event.message), ["Embedding chunks (8 of 20).", "Embedding chunks (16 of 20)."]);
-      assert.deepEqual(embedded[0]?.details, { chunkCount: 20, chunksEmbedded: 8 });
-      assert.deepEqual(embedded[0]?.progress, { phase: 5, phaseCount: 6, itemsCompleted: 8, itemsTotal: 20, unit: "chunks" });
+      assert.deepEqual(embedded.map((event) => event.progress?.itemsCompleted), [4, 8, 12, 16]);
+      assert.deepEqual(embedded.map((event) => event.message), [4, 8, 12, 16].map((count) => `Embedding chunks (${count} of 20).`));
+      assert.deepEqual(embedded[0]?.details, { chunkCount: 20, chunksEmbedded: 4 });
+      assert.deepEqual(embedded[0]?.progress, { phase: 5, phaseCount: 6, itemsCompleted: 4, itemsTotal: 20, unit: "chunks" });
       assert.deepEqual(events.map((event) => event.code).filter((code) => code.startsWith("CHUNK") || code.startsWith("VECTOR")), [
         "CHUNKING_STARTED",
         "CHUNKING_COMPLETED",
         "VECTOR_INDEXING_STARTED",
+        "CHUNKS_EMBEDDED",
+        "CHUNKS_EMBEDDED",
         "CHUNKS_EMBEDDED",
         "CHUNKS_EMBEDDED",
         "VECTOR_INDEXING_COMPLETED",
@@ -512,7 +514,7 @@ describe("buildPhysicalCollection", () => {
     });
 
     it("uses the batch size of the provider (single source: documentEmbeddingBatchSize)", async () => {
-      assert.equal(documentEmbeddingBatchSize("builtin"), 8);
+      assert.equal(documentEmbeddingBatchSize("builtin"), 4);
       assert.equal(documentEmbeddingBatchSize("openai-compatible"), 64);
 
       const embedGroups: string[][] = [];
@@ -560,11 +562,11 @@ describe("buildPhysicalCollection", () => {
     describe("throttle (fake clock)", () => {
       it("writes no event while less than 2 s have passed and progress grew less than 5%", async () => {
         const events: RecordedEvent[] = [];
-        // 400 chunks: 5% is 20; groups of 8 grow 2% each.
+        // 400 chunks: 5% is 20; groups of 4 grow 1% each.
         await buildPhysicalCollection(sliceInput({ chunkCount: 400, events, msPerEmbed: 0 }) as any);
         const embedded = countsOf(events, "CHUNKS_EMBEDDED");
-        assert.ok(!embedded.includes(8) && !embedded.includes(16), "no event at 2% or 4%");
-        assert.deepEqual(embedded.slice(0, 3), [24, 48, 72]);
+        assert.ok(!embedded.includes(4) && !embedded.includes(16), "no event at 1% or 4%");
+        assert.deepEqual(embedded.slice(0, 3), [20, 40, 60]);
         // Every event grew by at least 5% (20 chunks) since the previous one.
         const all = events
           .filter((event) => event.code === "CHUNKS_EMBEDDED" || event.code === "CHUNKS_WRITTEN")
@@ -577,8 +579,8 @@ describe("buildPhysicalCollection", () => {
         // 1000 chunks: 5% is 50. Each embedding group takes 1 s: an event on every second group (2 s since the last).
         await buildPhysicalCollection(sliceInput({ chunkCount: 1000, events, msPerEmbed: 1000 }) as any);
         const embedded = countsOf(events, "CHUNKS_EMBEDDED");
-        assert.deepEqual(embedded.slice(0, 4), [16, 32, 48, 64]);
-        assert.ok(!embedded.includes(8) && !embedded.includes(24));
+        assert.deepEqual(embedded.slice(0, 4), [8, 16, 24, 32]);
+        assert.ok(!embedded.includes(4) && !embedded.includes(12));
       });
 
       it("writes an event once progress grew by 5%, however fast it went", async () => {
@@ -633,12 +635,12 @@ describe("buildPhysicalCollection", () => {
             embedGroups,
             writes,
             signal: controller.signal,
-            // A slice of 64 is 8 groups of 8.
-            onEmbed: (groupNumber) => { if (groupNumber === 8) controller.abort(); },
+            // A slice of 64 is 16 groups of 4.
+            onEmbed: (groupNumber) => { if (groupNumber === 16) controller.abort(); },
           }) as any),
           /Build aborted/,
         );
-        assert.equal(embedGroups.length, 8);
+        assert.equal(embedGroups.length, 16);
         assert.equal(writes.length, 0);
       });
 
@@ -658,7 +660,7 @@ describe("buildPhysicalCollection", () => {
           /Build aborted/,
         );
         assert.equal(writes.length, 1);
-        assert.equal(embedGroups.length, 8);
+        assert.equal(embedGroups.length, 16);
       });
     });
 

@@ -733,6 +733,8 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
         embeddingQueues: [
           ...builtinModelRuntimeStates().map((model) => ({
             target: { provider: "builtin", model: model.model, serviceId: null },
+            // onnxruntime threads the model runs with (embedding.builtinThreads, resolved).
+            threads: model.threads ?? runtimeConfig.embedding.builtinThreads,
             state: model.state,
             busyWith: model.busyWith,
             queued: model.queued,

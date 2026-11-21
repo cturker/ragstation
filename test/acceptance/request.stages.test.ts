@@ -257,7 +257,17 @@ describe("a request that waits too long for a slot gets 503 with Retry-After", (
       const first = post(busy.baseUrl, "/v1/rag/collections/docs/retrieve", { question: "holds the only slot" });
       await firstStarted;
 
+      // A built-in model that was started shows the onnxruntime threads it runs with.
+      await new BuiltinEmbeddings({
+        model: MODEL,
+        cacheDir: "runtime-threads-test",
+        threads: 3,
+        loader: async () => ({ embed: async (texts) => texts.map(() => [1, 0]) }),
+      }).embedDocumentBatch(["warm up"]);
+
       const runtime = await (await fetch(`${busy.baseUrl}/v1/admin/runtime`)).json() as any;
+      const builtinQueue = runtime.embeddingQueues.find((queue: any) => queue.target.provider === "builtin");
+      assert.equal(builtinQueue?.threads, 3, JSON.stringify(runtime.embeddingQueues));
       assert.deepEqual(Object.keys(runtime).sort(), ["embeddingQueues", "indexJobs", "limits", "process", "uptimeSec"]);
       assert.ok(Array.isArray(runtime.embeddingQueues));
       assert.deepEqual(runtime.indexJobs, { running: 1, queued: 0, maxConcurrent: 2 });

@@ -1,3 +1,4 @@
+import os from "node:os";
 import path from "node:path";
 import { existsSync, readFileSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
@@ -7,6 +8,7 @@ import {
   BUILTIN_EMBEDDING_MODELS,
   DEFAULT_BUILTIN_EMBEDDING_MODEL,
   EMBEDDING_PROVIDERS,
+  resolveBuiltinThreads,
   type EmbeddingProvider,
 } from "./embeddings/models.js";
 import { defaultChatApiKeyFilePath, defaultEmbeddingApiKeyFilePath, readSecretFile } from "./secrets.js";
@@ -74,6 +76,8 @@ const embeddingSchema = z.object({
     message: "must be empty or a valid URL (an OpenAI-compatible API such as http://localhost:11434/v1)",
   }),
   cacheDir: z.string().trim().min(1).default("models"),
+  /** onnxruntime threads of the built-in model; 0 = automatic (half of the logical cores, 1 to 8). */
+  builtinThreads: z.number().int().min(0).max(256).default(0),
 }).strict().superRefine((value, ctx) => {
   if (value.provider === "openai-compatible" && value.baseUrl === "") {
     ctx.addIssue({
@@ -308,6 +312,8 @@ function resolveEmbeddingConfig(rawEmbedding: RawConfig["embedding"], cwd: strin
     apiKeySource,
     /** Where built-in models are downloaded and cached. */
     cacheDir: path.resolve(cwd, rawEmbedding.cacheDir),
+    /** onnxruntime intra-op threads of the built-in model, resolved (embedding.builtinThreads 0 = automatic). */
+    builtinThreads: resolveBuiltinThreads(rawEmbedding.builtinThreads, os.availableParallelism()),
   };
 }
 
@@ -387,6 +393,7 @@ export const CONFIG_ENV_OVERRIDES = [
   { env: "RAG_EMBEDDING_MODEL", path: ["embedding", "model"], type: "string" },
   { env: "RAG_EMBEDDING_BASE_URL", path: ["embedding", "baseUrl"], type: "string" },
   { env: "RAG_EMBEDDING_CACHE_DIR", path: ["embedding", "cacheDir"], type: "string" },
+  { env: "RAG_EMBEDDING_BUILTIN_THREADS", path: ["embedding", "builtinThreads"], type: "integer" },
   { env: "RAG_CHAT_BASE_URL", path: ["chat", "baseUrl"], type: "string" },
   { env: "RAG_CHAT_MODEL", path: ["chat", "model"], type: "string" },
   { env: "RAG_SOURCE_PATH", path: ["collectionDefaults", "sourcePath"], type: "string" },
