@@ -6,9 +6,9 @@ import path from "node:path";
 import { after, before, describe, it } from "node:test";
 import type { Document } from "@langchain/core/documents";
 import { buildPhysicalCollection } from "../src/indexing/buildPhysicalCollection.js";
-import { decideIndexMode, groupReusableFiles } from "../src/indexing/incremental.js";
+import { decideIndexMode, groupReusableFiles, normalizeEmbeddingEndpoint } from "../src/indexing/incremental.js";
 import { inProcessParser } from "../src/ingestion/parsingWorkerHost.js";
-import { INDEX_FORMAT_VERSION } from "../src/ingestion/chunking.js";
+import { INDEX_FORMAT_VERSION, indexFormatFingerprint } from "../src/ingestion/chunking.js";
 import { config } from "../src/config.js";
 import type { ActiveIndexReader, IndexedChunk } from "../src/collections/chromaCollections.js";
 import type { CollectionIndexSnapshot, CreateIndexJobEventInput, IndexJobPlan, RagCollection } from "../src/collections/types.js";
@@ -22,6 +22,7 @@ const snapshot: CollectionIndexSnapshot = {
   embeddingModel: "model-a",
   embeddingServiceId: null,
   formatVersion: INDEX_FORMAT_VERSION,
+  formatFingerprint: indexFormatFingerprint(),
 };
 
 const same = {
@@ -32,6 +33,7 @@ const same = {
   chunkSize: 200,
   chunkOverlap: 20,
   distanceMetric: "l2" as const,
+  formatFingerprint: indexFormatFingerprint(),
 };
 
 describe("decideIndexMode", () => {
@@ -56,10 +58,35 @@ describe("decideIndexMode", () => {
       [{ ...same, chunkSize: 300 }, "chunk_settings_changed"],
       [{ ...same, chunkOverlap: 0 }, "chunk_settings_changed"],
       [{ ...same, distanceMetric: "cosine" }, "distance_metric_changed"],
+      // A loader or splitter package upgrade, or a snapshot from before the fingerprint.
+      [{ ...same, formatFingerprint: `${indexFormatFingerprint()};pdf-parse@99.0.0` }, "format_version_changed"],
+      [{ ...same, activeSnapshot: { ...snapshot, formatFingerprint: undefined } }, "format_version_changed"],
+      // Same service id and model, another server behind it (or a snapshot that does not say which).
+      [{
+        ...same,
+        activeSnapshot: { ...snapshot, embeddingProvider: "openai-compatible", embeddingServiceId: "svc-1", embeddingEndpoint: "http://old.test/v1" },
+        target: { provider: "openai-compatible", model: "model-a", serviceId: "svc-1" },
+        embeddingEndpoint: "http://new.test/v1",
+      }, "embedding_changed"],
+      [{
+        ...same,
+        activeSnapshot: { ...snapshot, embeddingProvider: "openai-compatible", embeddingServiceId: "svc-1" },
+        target: { provider: "openai-compatible", model: "model-a", serviceId: "svc-1" },
+        embeddingEndpoint: "http://new.test/v1",
+      }, "embedding_changed"],
     ];
     for (const [input, reason] of cases) {
       assert.deepEqual(decideIndexMode(input), { mode: "full", fullReason: reason }, reason);
     }
+  });
+
+  it("copies from an openai-compatible index built on the same endpoint", () => {
+    assert.equal(decideIndexMode({
+      ...same,
+      activeSnapshot: { ...snapshot, embeddingProvider: "openai-compatible", embeddingServiceId: "svc-1", embeddingEndpoint: "http://embed.test/v1" },
+      target: { provider: "openai-compatible", model: "model-a", serviceId: "svc-1" },
+      embeddingEndpoint: normalizeEmbeddingEndpoint("http://EMBED.test/v1/"),
+    }).mode, "incremental");
   });
 
   it("treats an openai-compatible collection without a service id as the server service", () => {
@@ -98,6 +125,17 @@ describe("groupReusableFiles", () => {
     ]);
     assert.equal(files.size, 0);
   });
+
+  it("skips a file with a gap in its chunk indexes or a chunk without text", () => {
+    const files = groupReusableFiles([
+      chunk("a", { sourcePath: "/gap.txt", sourceHash: "h", documentId: "d", chunkIndex: 0 }),
+      chunk("c", { sourcePath: "/gap.txt", sourceHash: "h", documentId: "d", chunkIndex: 2 }),
+      { id: "e", document: null, metadata: { sourcePath: "/empty.txt", sourceHash: "h", documentId: "d", chunkIndex: 3 } },
+      chunk("f", { sourcePath: "/ok.txt", sourceHash: "h", documentId: "d", chunkIndex: 4 }),
+      chunk("g", { sourcePath: "/ok.txt", sourceHash: "h", documentId: "d", chunkIndex: 5 }),
+    ]);
+    assert.deepEqual([...files.keys()], ["/ok.txt"]);
+  });
 });
 
 /** Deterministic vectors from the text, so a copied and a recomputed vector of the same chunk are equal. */
@@ -125,6 +163,9 @@ function memoryStore(records: StoredRecord[] = []) {
     async listChunks() {
       reads.lists += 1;
       return records.map(({ id, document, metadata }) => ({ id, document, metadata: { ...metadata } as IndexedChunk["metadata"] }));
+    },
+    async count() {
+      return records.length;
     },
     async getEmbeddings(ids) {
       reads.vectorIds += ids.length;
@@ -163,10 +204,13 @@ async function runBuild(input: {
   mode?: "auto" | "full";
   signal?: AbortSignal;
   onEvent?: (event: CreateIndexJobEventInput) => void;
+  /** Collects the physical collections the build deletes (a failed build deletes its target). */
+  deleted?: string[];
 }) {
   const target = memoryStore();
   const embedded: string[] = [];
   const plans: IndexJobPlan[] = [];
+  const deleted = input.deleted ?? [];
   const result = await buildPhysicalCollection({
     collection: input.collection,
     targetPhysicalCollection: `rag_${input.version}`,
@@ -182,7 +226,7 @@ async function runBuild(input: {
     deps: {
       parser: inProcessParser,
       createPhysicalChromaCollection: async () => {},
-      deletePhysicalChromaCollection: async () => {},
+      deletePhysicalChromaCollection: async ({ name }: { name: string }) => { deleted.push(name); },
       assertChromaCollectionReadable: async () => ({ count: target.records.length }),
       createVectorStore: () => ({
         addVectors: async (vectors: number[][], documents: Document[], options: { ids: string[] }) => {
@@ -209,7 +253,7 @@ async function runBuild(input: {
       },
     },
   });
-  return { result, target, embedded, plans };
+  return { result, target, embedded, plans, deleted };
 }
 
 /** The collection as the job sees it after a build: its active index and that index's snapshot. */
@@ -294,7 +338,14 @@ describe("incremental re-index", () => {
     const codes = events.map((event) => event.code);
     assert.ok(codes.indexOf("INDEX_MODE_SELECTED") < codes.indexOf("SOURCE_ANALYSIS_STARTED"));
     assert.ok(codes.includes("CHUNKS_REUSED"));
-    assert.deepEqual(incremental.result.indexSettings, { chunkSize: 200, chunkOverlap: 20, distanceMetric: "l2", formatVersion: INDEX_FORMAT_VERSION });
+    assert.deepEqual(incremental.result.indexSettings, {
+      chunkSize: 200,
+      chunkOverlap: 20,
+      distanceMetric: "l2",
+      formatVersion: INDEX_FORMAT_VERSION,
+      formatFingerprint: indexFormatFingerprint(),
+      embeddingEndpoint: null,
+    });
   });
 
   it("embeds nothing when no file changed", async () => {
@@ -344,10 +395,29 @@ describe("incremental re-index", () => {
       controller.abort();
       return vectors;
     };
+    const deleted: string[] = [];
     await assert.rejects(
-      runBuild({ collection: indexedCollection(collection, "v1"), version: "v2", active, signal: controller.signal }),
+      runBuild({ collection: indexedCollection(collection, "v1"), version: "v2", active, signal: controller.signal, deleted }),
       /Build aborted/,
     );
+    assert.deepEqual(deleted, ["rag_v2"], "the half-built version is deleted");
+  });
+
+  it("rebuilds everything when the active index lists fewer chunks than it holds", async () => {
+    const source = path.join(dir, "incomplete");
+    await fs.mkdir(source);
+    await fs.writeFile(path.join(source, "a.txt"), paragraph("alpha", 6));
+    const collection = baseCollection(source);
+    const first = await runBuild({ collection, version: "v1" });
+    const active = memoryStore(first.target.records);
+    const list = active.reader.listChunks.bind(active.reader);
+    active.reader.listChunks = async (signal) => (await list(signal)).slice(1); // a page cut short
+    const second = await runBuild({ collection: indexedCollection(collection, "v1"), version: "v2", active });
+    assert.equal(second.result.mode, "full");
+    assert.equal(second.result.fullReason, "active_index_incomplete");
+    assert.equal(second.result.reusedChunkCount, 0);
+    assert.equal(second.embedded.length, first.result.chunkCount, "everything embedded again");
+    assert.equal(second.target.records.length, first.target.records.length);
   });
 
   it("falls back to embedding a copied chunk whose vector is missing", async () => {

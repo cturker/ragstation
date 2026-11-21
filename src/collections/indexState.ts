@@ -67,6 +67,10 @@ export function parseCollectionIndexSnapshot(input: unknown): CollectionIndexSna
     ),
     // Only indexes built since incremental re-index carry it (older ones are rebuilt fully once).
     ...(typeof value.formatVersion === "number" ? { formatVersion: value.formatVersion } : {}),
+    ...(typeof value.formatFingerprint === "string" ? { formatFingerprint: value.formatFingerprint } : {}),
+    ...(typeof value.embeddingEndpoint === "string" || value.embeddingEndpoint === null
+      ? { embeddingEndpoint: value.embeddingEndpoint as string | null }
+      : {}),
   };
 }
 

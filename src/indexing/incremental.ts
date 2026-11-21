@@ -23,6 +23,10 @@ export function decideIndexMode(input: {
   chunkOverlap: number;
   distanceMetric: DistanceMetric;
   formatVersion?: number;
+  /** indexFormatFingerprint() of this build; when given, the snapshot must carry the same one. */
+  formatFingerprint?: string;
+  /** openai-compatible: the normalized base URL this build embeds with; when given, the snapshot must match. */
+  embeddingEndpoint?: string | null;
 }): IndexModeDecision {
   const full = (fullReason: FullReindexReason): IndexModeDecision => ({ mode: "full", fullReason });
   if (input.requestedMode === "full") return full("requested");
@@ -30,10 +34,23 @@ export function decideIndexMode(input: {
   const snapshot = input.activeSnapshot;
   if (!snapshot) return full("snapshot_missing");
   if (snapshot.formatVersion !== (input.formatVersion ?? INDEX_FORMAT_VERSION)) return full("format_version_changed");
+  // A loader or splitter upgrade can turn the same file into other chunks (snapshots without a fingerprint: rebuild).
+  if (input.formatFingerprint !== undefined && snapshot.formatFingerprint !== input.formatFingerprint) {
+    return full("format_version_changed");
+  }
   if (
     snapshot.embeddingProvider !== input.target.provider
     || snapshot.embeddingModel !== input.target.model
     || snapshot.embeddingServiceId !== normalizeEmbeddingServiceId(input.target.provider, input.target.serviceId)
+  ) {
+    return full("embedding_changed");
+  }
+  // Same service id and model, but another server behind it (an edited service, a changed RAG_EMBEDDING_BASE_URL):
+  // the stored vectors may come from a different model build, so they are not copied.
+  if (
+    input.target.provider === "openai-compatible"
+    && input.embeddingEndpoint !== undefined
+    && (snapshot.embeddingEndpoint ?? undefined) !== (input.embeddingEndpoint ?? undefined)
   ) {
     return full("embedding_changed");
   }
@@ -50,9 +67,22 @@ export type ReusableFile = {
   chunkCount: number;
 };
 
+/** The normalized form of an embedding service's base URL kept in the snapshot (no trailing slash, lower-case host). */
+export function normalizeEmbeddingEndpoint(baseUrl: string | null | undefined): string | null {
+  if (!baseUrl) return null;
+  const trimmed = baseUrl.trim();
+  try {
+    const url = new URL(trimmed);
+    return `${url.protocol}//${url.host}${url.pathname.replace(/\/+$/, "")}`;
+  } catch {
+    return trimmed.replace(/\/+$/, "");
+  }
+}
+
 /**
  * Groups an index's chunks by source file. A file is reusable only when every one of its chunks carries the same
- * sourceHash, a documentId and a numeric chunkIndex (the order to copy them in); anything else is re-read.
+ * sourceHash, a documentId, a stored text and a numeric chunkIndex (the order to copy them in), and its chunk
+ * indexes have no gap (a gap means chunks are missing from the listing); anything else is re-read.
  */
 export function groupReusableFiles(chunks: readonly IndexedChunk[]): Map<string, ReusableFile> {
   const byPath = new Map<string, IndexedChunk[]>();
@@ -71,10 +101,15 @@ export function groupReusableFiles(chunks: readonly IndexedChunk[]): Map<string,
       chunk.metadata.sourceHash === sourceHash
       && typeof chunk.metadata.documentId === "string"
       && typeof chunk.metadata.chunkIndex === "number"
+      && typeof chunk.document === "string"
     ));
     if (!consistent) continue;
 
     const ordered = [...fileChunks].sort((left, right) => (left.metadata.chunkIndex as number) - (right.metadata.chunkIndex as number));
+    // chunkIndex runs over the whole index in source order, so one file's chunks are one unbroken range.
+    const first = ordered[0]!.metadata.chunkIndex as number;
+    const contiguous = ordered.every((chunk, position) => chunk.metadata.chunkIndex === first + position);
+    if (!contiguous) continue;
     const documents: ReusableFile["documents"] = [];
     const byDocument = new Map<string, IndexedChunk[]>();
     for (const chunk of ordered) {

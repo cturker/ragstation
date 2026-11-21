@@ -69,6 +69,17 @@ export type CollectionIndexSnapshot = {
    * as a "changed field" (see indexState.ts), only by the incremental re-index check.
    */
   formatVersion?: number;
+  /**
+   * indexFormatFingerprint(): the format version plus the versions of the packages that read and split files. Like
+   * formatVersion, only compared by the incremental re-index check.
+   */
+  formatFingerprint?: string;
+  /**
+   * openai-compatible: the base URL the vectors came from (normalized, never a key); null for builtin. An edited
+   * service (or a changed server URL) with the same id and model makes the next re-index rebuild everything.
+   * Only compared by the incremental re-index check.
+   */
+  embeddingEndpoint?: string | null;
 };
 
 export type CollectionIndexState = {
@@ -143,7 +154,8 @@ export type FullReindexReason =
   | "embedding_changed"
   | "chunk_settings_changed"
   | "distance_metric_changed"
-  | "active_index_unreadable";
+  | "active_index_unreadable"
+  | "active_index_incomplete";
 
 /** The build's plan, recorded on the job as soon as it is known and completed at the end. */
 export type IndexJobPlan = {
@@ -343,7 +355,17 @@ export type CompleteIndexJobResult = {
    * The settings the build really used (read when it started). The new index snapshot records these, not the
    * collection's settings at completion, which may have been edited while the job ran.
    */
-  indexSettings?: { chunkSize: number; chunkOverlap: number; distanceMetric: DistanceMetric; formatVersion: number };
+  indexSettings?: IndexBuildSettings;
+};
+
+/** What a build used to turn files into chunks and vectors; recorded in the new index snapshot. */
+export type IndexBuildSettings = {
+  chunkSize: number;
+  chunkOverlap: number;
+  distanceMetric: DistanceMetric;
+  formatVersion: number;
+  formatFingerprint?: string;
+  embeddingEndpoint?: string | null;
 };
 
 export type PhysicalCollectionRecord = {

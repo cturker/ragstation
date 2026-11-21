@@ -1784,6 +1784,10 @@ class SqliteCollectionRegistry implements CollectionRegistry {
             embeddingServiceId: existing.target_embedding_service_id,
           }),
           ...(result.indexSettings ? { formatVersion: result.indexSettings.formatVersion } : {}),
+          ...(result.indexSettings?.formatFingerprint ? { formatFingerprint: result.indexSettings.formatFingerprint } : {}),
+          ...(result.indexSettings && result.indexSettings.embeddingEndpoint !== undefined
+            ? { embeddingEndpoint: result.indexSettings.embeddingEndpoint }
+            : {}),
         }),
         updatedAt: now,
       });

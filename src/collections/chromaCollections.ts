@@ -155,7 +155,8 @@ export async function deleteSourceChunks(input: {
 /** One stored chunk of an index (without its vector): what an incremental re-index copies. */
 export type IndexedChunk = {
   id: string;
-  document: string;
+  /** null when Chroma returned no text for it (such a file is not reused). */
+  document: string | null;
   metadata: Record<string, string | number | boolean | null>;
 };
 
@@ -163,6 +164,8 @@ export type IndexedChunk = {
 export type ActiveIndexReader = {
   /** Every chunk's id, text and metadata (no vectors), read in pages. */
   listChunks(signal?: AbortSignal): Promise<IndexedChunk[]>;
+  /** How many chunks the index holds (Chroma count), to check that the listing is complete. */
+  count?(signal?: AbortSignal): Promise<number>;
   /** The stored vectors of these chunk ids; ids that are not stored are missing from the map. */
   getEmbeddings(ids: string[], signal?: AbortSignal): Promise<Map<string, number[]>>;
 };
@@ -198,12 +201,21 @@ export function createChromaIndexReader(input: { name: string; runtimeConfig: Re
         page.ids.forEach((id, index) => {
           chunks.push({
             id,
-            document: page.documents?.[index] ?? "",
+            document: page.documents?.[index] ?? null,
             metadata: (page.metadatas?.[index] ?? {}) as IndexedChunk["metadata"],
           });
         });
         if (page.ids.length < INDEX_READ_PAGE_SIZE) return chunks;
       }
+    },
+    async count(signal) {
+      const collection = await getCollection(signal);
+      return withTimeoutAndAbort({
+        promise: collection.count(),
+        timeoutMs,
+        label: `Chroma count of ${input.name}`,
+        abortSignal: signal,
+      });
     },
     async getEmbeddings(ids, signal) {
       const vectors = new Map<string, number[]>();

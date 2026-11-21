@@ -11,6 +11,7 @@ import { createVectorStore } from "../rag.js";
 import type {
   CreateIndexJobEventInput,
   FullReindexReason,
+  IndexBuildSettings,
   IndexJobMode,
   IndexJobPlan,
   IndexJobRequestedMode,
@@ -18,10 +19,10 @@ import type {
 } from "../collections/types.js";
 import type { DistanceMetric } from "../config.js";
 import { hashSourceFile } from "../ingestion/pipeline.js";
-import { INDEX_FORMAT_VERSION } from "../ingestion/chunking.js";
-import { decideIndexMode, groupReusableFiles, type ReusableFile } from "./incremental.js";
+import { INDEX_FORMAT_VERSION, indexFormatFingerprint } from "../ingestion/chunking.js";
+import { decideIndexMode, groupReusableFiles, normalizeEmbeddingEndpoint, type ReusableFile } from "./incremental.js";
 import type { ResolvedConfig } from "../config.js";
-import { documentEmbeddingBatchSize, embedDocumentBatch, getEmbeddings, type EmbeddingTarget } from "../embeddings/index.js";
+import { connectionForTarget, documentEmbeddingBatchSize, embedDocumentBatch, getEmbeddings, type EmbeddingTarget } from "../embeddings/index.js";
 import { emitOperationalLog, type OperationalLogSink } from "../observability/logger.js";
 import { Document } from "@langchain/core/documents";
 
@@ -96,7 +97,7 @@ export async function buildPhysicalCollection(input: {
   reusedFileCount: number;
   reusedChunkCount: number;
   /** The settings this index was built with (for its snapshot). */
-  indexSettings: { chunkSize: number; chunkOverlap: number; distanceMetric: DistanceMetric; formatVersion: number };
+  indexSettings: IndexBuildSettings;
 }> {
   const { collection, targetPhysicalCollection, targetVersion, runtimeConfig, signal } = input;
   const log = input.log ?? console.log;
@@ -117,14 +118,19 @@ export async function buildPhysicalCollection(input: {
   const onEvent = input.onEvent;
   const openActiveIndex = deps.openActiveIndex ?? createChromaIndexReader;
   // Read once: the snapshot of the new index records what was really used, even if the collection is edited meanwhile.
-  const indexSettings = {
+  const embeddingTarget: EmbeddingTarget = input.embeddingTarget
+    ?? { provider: collection.embeddingProvider, model: collection.embeddingModel };
+  const indexSettings: IndexBuildSettings = {
     chunkSize: collection.chunkSize,
     chunkOverlap: collection.chunkOverlap,
     distanceMetric: collection.distanceMetric,
     formatVersion: INDEX_FORMAT_VERSION,
+    formatFingerprint: indexFormatFingerprint(),
+    // Where the vectors come from: an edited service with the same id is a different embedding (never the key).
+    embeddingEndpoint: embeddingTarget.provider === "openai-compatible"
+      ? normalizeEmbeddingEndpoint(connectionForTarget(runtimeConfig, embeddingTarget)?.baseUrl)
+      : null,
   };
-  const embeddingTarget: EmbeddingTarget = input.embeddingTarget
-    ?? { provider: collection.embeddingProvider, model: collection.embeddingModel };
 
   emitOperationalLog(input.logEvent, {
     tenantId: collection.tenantId,
@@ -183,7 +189,16 @@ export async function buildPhysicalCollection(input: {
     if (decision.mode === "incremental") {
       try {
         activeIndex = openActiveIndex({ name: collection.activePhysicalCollection!, runtimeConfig });
-        reusableFiles = groupReusableFiles(await activeIndex.listChunks(signal));
+        const listed = await activeIndex.listChunks(signal);
+        // A short listing (a page cut off by the server) would copy files with chunks missing: rebuild instead.
+        const stored = activeIndex.count ? await activeIndex.count(signal) : listed.length;
+        if (stored !== listed.length) {
+          log(`Active index lists ${listed.length} of its ${stored} chunks; rebuilding everything.`);
+          decision = { mode: "full", fullReason: "active_index_incomplete" };
+          activeIndex = null;
+        } else {
+          reusableFiles = groupReusableFiles(listed);
+        }
       } catch (error) {
         if (signal?.aborted) throw new Error("Build aborted");
         log(`Active index could not be read (${error instanceof Error ? error.message : String(error)}); rebuilding everything.`);
@@ -325,7 +340,8 @@ export async function buildPhysicalCollection(input: {
         const documentId = document.metadata.documentId;
         if (isReused(document)) {
           for (const stored of reusedByDocumentId.get(documentId as string) ?? []) {
-            const chunk = new Document({ pageContent: stored.document, metadata: { ...stored.metadata } });
+            // groupReusableFiles only reuses files whose chunks all have a stored text.
+            const chunk = new Document({ pageContent: stored.document ?? "", metadata: { ...stored.metadata } });
             reusedIdOf.set(chunk, stored.id);
             orderedChunks.push(chunk);
           }

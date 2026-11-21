@@ -1954,10 +1954,20 @@ describe("v1 admin and rag api endpoints", () => {
         activePhysicalCollection: running.targetPhysicalCollection,
         activeVersion: running.targetVersion,
         retentionMs: 1000,
-        indexSettings: { chunkSize: 500, chunkOverlap: 50, distanceMetric: "l2", formatVersion: INDEX_FORMAT_VERSION },
+        indexSettings: {
+          chunkSize: 500,
+          chunkOverlap: 50,
+          distanceMetric: "l2",
+          formatVersion: INDEX_FORMAT_VERSION,
+          formatFingerprint: "1;pkg@1.0.0",
+          embeddingEndpoint: null,
+        },
       });
       const indexed = await registry.getVisibleCollection(preflightCtx, collection.id);
       assert.equal(indexed?.indexState?.activeSnapshot?.formatVersion, INDEX_FORMAT_VERSION);
+      // The fingerprint and the endpoint are kept for the next incremental check, but never count as changed settings.
+      assert.equal(indexed?.indexState?.activeSnapshot?.formatFingerprint, "1;pkg@1.0.0");
+      assert.equal(indexed?.indexState?.activeSnapshot?.embeddingEndpoint, null);
       assert.equal(indexed?.indexState?.status, "synced");
 
       // No body at all is "auto".
