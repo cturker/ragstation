@@ -42,25 +42,6 @@ describe("runtime static contract", () => {
     }
   });
 
-  it("keeps cleanup and backpressure settings visible in runtime config", async () => {
-    const configContent = await fs.readFile(path.resolve(process.cwd(), "config/rag.config.yaml"), "utf8");
-
-    assert.match(configContent, /cleanup:\s*[\r\n]+\s+retentionMs:\s*3600000/);
-    // Limits are operator choices too (the shipped file has the schema defaults); lock presence, not value.
-    assert.match(configContent, /limits:\s*[\r\n]+\s+maxConcurrentEmbeddings:\s*\d+/);
-    assert.match(configContent, /maxConcurrentGenerations:\s*\d+/);
-    // Toggles below are operator choices written by `npm run onboard`; lock presence, not value.
-    assert.match(configContent, /rateLimit:\s*[\r\n]+\s+enabled:\s*(true|false)/);
-    assert.match(configContent, /windowMs:\s*60000/);
-    assert.match(configContent, /maxRequestsPerWindow:\s*60/);
-    // adminAuth.enabled / users are operator choices written by `npm run onboard`;
-    // lock that the section is present, not which value is shipped.
-    assert.match(configContent, /adminAuth:\s*[\r\n]+\s+enabled:\s*(true|false)/);
-    assert.match(configContent, /sessionSecretEnvVar:\s*RAG_ADMIN_SESSION_SECRET/);
-    assert.match(configContent, /\n\s+users:/);
-    assert.match(configContent, /observability:\s*[\r\n]+\s+includeDebugTimings:\s*(true|false)/);
-  });
-
   it("documents request rate limiting and debug latency contracts", async () => {
     const readme = await fs.readFile(path.resolve(process.cwd(), "README.md"), "utf8");
     const operations = await fs.readFile(path.resolve(process.cwd(), "docs/operations.md"), "utf8");

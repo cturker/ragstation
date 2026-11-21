@@ -334,6 +334,7 @@ npm run dev
 - On Windows PowerShell, use `npm.cmd` instead of `npm` (it avoids PowerShell's script-execution policy).
 - On Linux x64, `npm install` also downloads CUDA libraries for the ONNX runtime (several hundred MB) that the CPU-only built-in model does not need; skip them with `ONNXRUNTIME_NODE_INSTALL=skip npm install`.
 - `npm run onboard` asks only the main choices: the embedding provider, an optional chat model, and admin auth. Press Enter to keep a value. `npm run onboard -- --advanced` asks every setting (port, Chroma URL, chunking, limits, rate limiting...). It writes [config/rag.config.yaml](config/rag.config.yaml) and keys go to `.local/` (never into the YAML). The config file is optional: every setting has a default.
+- `config/rag.config.yaml` ships the defaults; put private test documents in `data/local/` (ignored by git).
 - `npm run dev` starts the backend in watch mode and prints the links. Don't run it together with the Docker backend: both use port 3010 and `data/registry.sqlite`.
 - Tests: `npm test` (unit + acceptance), `npm run test:integration` (needs Chroma), `npm run typecheck`. CI runs them on every push.
 

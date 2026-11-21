@@ -3,7 +3,7 @@
 Every setting has a default, so the config file is optional. Settings come from three places, later ones winning:
 
 1. Built-in defaults (listed below).
-2. The YAML file [config/rag.config.yaml](../config/rag.config.yaml) (or the path in `RAG_CONFIG_PATH`). If the file does not exist, the defaults are used and the server logs `No config file at ...`.
+2. The YAML file [config/rag.config.yaml](../config/rag.config.yaml) (or the path in `RAG_CONFIG_PATH`). The shipped file lists every setting with its default value and a comment (a test keeps it equal to the schema defaults). If the file does not exist, the defaults are used and the server logs `No config file at ...`.
 3. Environment variables `RAG_*` (in Docker: the `.env` file next to `docker-compose.yml`). They are applied when the server or a CLI loads its config and are never written back to the YAML.
 
 The config is read at startup; restart the server after changing it (`docker compose restart backend`, or restart `npm run dev`).
@@ -114,7 +114,7 @@ Every other setting is kept. Flags:
 - `--dry-run` or `--no-write` asks the questions and runs the checks without writing the config
 - `--config <path>` uses a different config file
 
-It writes [config/rag.config.yaml](../config/rag.config.yaml) (keeping the previous version as `config/rag.config.yaml.bak`), analyzes the default source folder, and checks Chroma, the embedding and the chat model. If something is missing it prints `Config saved; fix these before indexing:` with a one-line fix for each problem; the config is already saved, so you do not need to rerun it after fixing the problem.
+It writes [config/rag.config.yaml](../config/rag.config.yaml) (keeping the previous version as `config/rag.config.yaml.bak`, which git ignores; the rewritten file has no comments), analyzes the default source folder, and checks Chroma, the embedding and the chat model. If something is missing it prints `Config saved; fix these before indexing:` with a one-line fix for each problem; the config is already saved, so you do not need to rerun it after fixing the problem.
 
 It does not create, edit, index or monitor collections (use the admin panel or the admin API), and it does not create the SQLite registry (the server does that on startup).
 

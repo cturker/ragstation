@@ -31,3 +31,10 @@ graphify-out/
 
 # Built-in embedding models (downloaded on first use)
 models/
+
+# Local config backups written by onboarding
+config/*.bak
+
+# Uploaded documents and private test documents
+data/collections/
+data/local/

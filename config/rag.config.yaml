@@ -1,46 +1,111 @@
+# RAGStation configuration. This file ships the schema defaults (src/config.ts); every key is optional.
+# Change a value to override it. `npm run onboard` rewrites this file (without comments).
+
 server:
+  # HTTP port of the API and the admin panel.
   port: 3010
+
 registry:
+  # SQLite file with collections, jobs and logs.
   path: data/registry.sqlite
+
 chroma:
+  # Chroma vector store URL.
   url: http://localhost:8000
+
 embedding:
+  # Default provider for NEW collections: builtin (in-process) or openai-compatible.
   provider: builtin
+  # Default embedding model for NEW collections.
   model: onnx-community/embeddinggemma-2-ONNX
+  # OpenAI-compatible /v1 API base URL (required only for provider openai-compatible); API key comes from env or .local/.
   baseUrl: ""
+  # Folder where built-in models are downloaded on first use.
   cacheDir: models
+  # onnxruntime threads of the built-in model; 0 = automatic (half of the logical cores, 1 to 8).
+  builtinThreads: 0
+
+# Optional chat LLM for /query (OpenAI-compatible); empty baseUrl or model = retrieve-only. API key comes from env or .local/.
 chat:
+  # OpenAI-compatible /v1 API base URL, for example http://localhost:11434/v1.
   baseUrl: ""
+  # Chat model name.
   model: ""
+
+# Defaults for new collections.
 collectionDefaults:
+  # Default source folder (relative to the project root).
   sourcePath: data
+  # Vector distance metric: l2, cosine or ip.
   distanceMetric: l2
+  # Characters per chunk.
   chunkSize: 500
+  # Characters shared by neighbouring chunks (must be smaller than chunkSize).
   chunkOverlap: 200
+  # Chunks retrieved per question.
   retrievalK: 5
+  # Chunks farther than this distance are dropped.
   retrievalDistanceThreshold: 1.2
+  # Timeout of one retrieve/query, in ms.
   timeoutMs: 180000
+
+# Probes behind GET /ready.
 readiness:
+  # Timeout of the embedding and chat probes, in ms.
   timeoutMs: 30000
-  embeddingProbeText: Merhaba
-  chatProbeText: Orda mısın?
+  # Text embedded by the embedding probe.
+  embeddingProbeText: Hello
+  # Prompt sent by the chat probe.
+  chatProbeText: Reply with one short sentence.
+
 cleanup:
+  # How long retired physical collections are kept after a re-index swap, in ms.
   retentionMs: 3600000
+
 limits:
-  maxConcurrentEmbeddings: 5
+  # Embedding calls in flight at once per target.
+  maxConcurrentEmbeddings: 16
+  # Chat generations in flight at once per target.
   maxConcurrentGenerations: 2
+  # How long a request may wait for a free slot before 503 MODEL_BACKPRESSURE, in ms.
+  queueTimeoutMs: 30000
+  # Index jobs that run at once; more wait queued.
+  maxConcurrentIndexJobs: 2
+  # Document embedding calls in flight at once per external embedding service and model (built-in: always 1).
+  maxConcurrentDocumentBatches: 1
+
 rateLimit:
+  # In-memory per-client request limiter (429 RATE_LIMIT_EXCEEDED).
   enabled: true
+  # Length of the rate-limit window, in ms.
   windowMs: 60000
+  # Requests allowed per client in one window.
   maxRequestsPerWindow: 60
+
 adminAuth:
+  # Require login for /v1/admin and the admin panel.
   enabled: false
+  # Session cookie name.
   cookieName: rag_admin_session
+  # Session lifetime, in ms (8 hours).
   sessionTtlMs: 28800000
+  # Lifetime of a single-use CSRF action token, in ms (5 minutes).
   actionTokenTtlMs: 300000
+  # Env var holding the session signing secret (else .local/rag_admin_session.secret).
   sessionSecretEnvVar: RAG_ADMIN_SESSION_SECRET
+  # Admin users: username, passwordHash (npm run admin:hash-password), role (viewer|operator|admin), tenantId.
   users: []
+
 observability:
+  # Add per-stage debug timings to retrieve/query responses.
   includeDebugTimings: false
+  # Delete operational/audit log entries older than this many days; null = keep all.
+  logRetentionDays: null
+
 sampleCollection:
+  # On the very first start, create and index a "Sample documents" collection.
   enabled: true
+
+uploads:
+  # Maximum size of one uploaded document, in MB.
+  maxFileSizeMb: 50
