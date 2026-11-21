@@ -149,14 +149,62 @@ function isSessionCheckRequest(url) {
     return pathname === `${API.adminAuth}/login` || pathname === `${API.adminAuth}/session`;
 }
 
-export async function apiRequest(url, options = {}) {
+function requestHeaders(url, options, accept) {
     const body = options.body;
-    const headers = {
-        Accept: "application/json",
+    return {
+        Accept: accept,
         ...(body && !(body instanceof FormData) ? { "Content-Type": "application/json" } : {}),
         ...(options.headers || {}),
         ...getSessionHeadersForRequest(url),
     };
+}
+
+/** Turns an error envelope (HTTP error body or a stream's error event) into the panel's error; 401 ends the session. */
+function apiError(url, status, data, statusText) {
+    const errorData = isRecord(data) ? data : {};
+    const sessionExpired = status === 401 && !isSessionCheckRequest(url) && Boolean(unauthorizedHandler);
+    if (sessionExpired) unauthorizedHandler();
+    return normalizeError(errorData, {
+        sessionExpired,
+        status,
+        code: errorData.code || `HTTP_${status}`,
+        message: errorData.message || (typeof data === "string" && data.trim()) || statusText || "Request failed",
+        requestId: errorData.requestId,
+        details: errorData.details,
+        issues: errorData.details?.issues,
+    });
+}
+
+/** Reads a JSON (or text) response; throws the normalized error for a non-2xx status. */
+async function readResponse(url, response) {
+    if (response.status === 204) return null;
+
+    const contentType = response.headers.get("content-type") || "";
+    const text = await response.text();
+    let data = null;
+
+    if (text.trim()) {
+        if (contentType.includes("application/json")) {
+            try {
+                data = JSON.parse(text);
+            } catch (error) {
+                throw normalizeError(error, {
+                    status: response.status,
+                    code: "RESPONSE_PARSE_ERROR",
+                    message: "The server sent a response the panel could not read.",
+                });
+            }
+        } else {
+            data = text;
+        }
+    }
+
+    if (!response.ok) throw apiError(url, response.status, data, response.statusText);
+    return data;
+}
+
+export async function apiRequest(url, options = {}) {
+    const headers = requestHeaders(url, options, "application/json");
 
     try {
         const fetchOptions = { credentials: options.credentials || "same-origin", ...options, headers };
@@ -164,44 +212,7 @@ export async function apiRequest(url, options = {}) {
             fetchOptions.cache = fetchOptions.cache || "no-store";
         }
         const response = await fetch(url, fetchOptions);
-        if (response.status === 204) return null;
-
-        const contentType = response.headers.get("content-type") || "";
-        const text = await response.text();
-        let data = null;
-
-        if (text.trim()) {
-            if (contentType.includes("application/json")) {
-                try {
-                    data = JSON.parse(text);
-                } catch (error) {
-                    throw normalizeError(error, {
-                        status: response.status,
-                        code: "RESPONSE_PARSE_ERROR",
-                        message: "The server sent a response the panel could not read.",
-                    });
-                }
-            } else {
-                data = text;
-            }
-        }
-
-        if (!response.ok) {
-            const errorData = isRecord(data) ? data : {};
-            const sessionExpired = response.status === 401 && !isSessionCheckRequest(url) && Boolean(unauthorizedHandler);
-            if (sessionExpired) unauthorizedHandler();
-            throw normalizeError(errorData, {
-                sessionExpired,
-                status: response.status,
-                code: errorData.code || `HTTP_${response.status}`,
-                message: errorData.message || (typeof data === "string" && data.trim()) || response.statusText || "Request failed",
-                requestId: errorData.requestId,
-                details: errorData.details,
-                issues: errorData.details?.issues,
-            });
-        }
-
-        return data;
+        return await readResponse(url, response);
     } catch (error) {
         if (error?.normalized) throw error;
         throw normalizeError(error, {
@@ -209,6 +220,80 @@ export async function apiRequest(url, options = {}) {
             code: "NETWORK_ERROR",
             message: error?.message || "Network request failed",
         });
+    }
+}
+
+/**
+ * Like apiRequest, but asks for the server's stage stream (text/event-stream, retrieve and query): `onStage` gets
+ * each `stage` event ({ stage, waitingFor? }) as the server sends it; the `result` event is returned and the
+ * `error` event (the same envelope as an HTTP error, with its status) is thrown. Errors the server finds before
+ * the work starts come as a normal HTTP error.
+ */
+export async function apiStreamRequest(url, options = {}) {
+    const { onStage, ...fetchInit } = options;
+    const headers = requestHeaders(url, fetchInit, "text/event-stream");
+
+    try {
+        const response = await fetch(url, { credentials: fetchInit.credentials || "same-origin", ...fetchInit, headers });
+        const contentType = response.headers.get("content-type") || "";
+        if (!contentType.includes("text/event-stream") || !response.body) return await readResponse(url, response);
+
+        const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+        let buffer = "";
+        for (;;) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            buffer += value.replace(/\r\n/g, "\n");
+            let boundary = buffer.indexOf("\n\n");
+            while (boundary !== -1) {
+                const block = buffer.slice(0, boundary);
+                buffer = buffer.slice(boundary + 2);
+                boundary = buffer.indexOf("\n\n");
+                const event = parseStreamEvent(block);
+                if (!event) continue;
+                if (event.name === "stage") {
+                    onStage?.(event.data);
+                } else if (event.name === "result") {
+                    reader.cancel().catch(() => {});
+                    return event.data;
+                } else if (event.name === "error") {
+                    reader.cancel().catch(() => {});
+                    throw apiError(url, event.data?.status || 500, event.data, "Request failed");
+                }
+            }
+        }
+        throw normalizeError(null, {
+            status: 0,
+            code: "NETWORK_ERROR",
+            message: "The server closed the connection before it sent a result.",
+        });
+    } catch (error) {
+        if (error?.normalized) throw error;
+        throw normalizeError(error, {
+            status: 0,
+            code: "NETWORK_ERROR",
+            message: error?.message || "Network request failed",
+        });
+    }
+}
+
+/** One Server-Sent Events block: `event:` and `data:` lines; comment lines (keep-alive) are skipped. */
+function parseStreamEvent(block) {
+    let name = "message";
+    const dataLines = [];
+    for (const line of block.split("\n")) {
+        if (!line || line.startsWith(":")) continue;
+        const colon = line.indexOf(":");
+        const field = colon === -1 ? line : line.slice(0, colon);
+        const value = colon === -1 ? "" : line.slice(colon + 1).replace(/^ /, "");
+        if (field === "event") name = value;
+        else if (field === "data") dataLines.push(value);
+    }
+    if (dataLines.length === 0) return null;
+    try {
+        return { name, data: JSON.parse(dataLines.join("\n")) };
+    } catch {
+        return null;
     }
 }
 

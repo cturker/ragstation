@@ -1,4 +1,4 @@
-import { apiRequest, collectionQueryUrl, collectionRetrieveUrl, normalizeError } from "../api.js";
+import { apiStreamRequest, collectionQueryUrl, collectionRetrieveUrl, normalizeError } from "../api.js";
 import { SLOW_SERVER_TEXT, appendJsonDetails, clearNode, createEl, createMetaItem, formatMetric, renderErrorBox, setButtonLoading, showToast, startSlowNotice } from "../dom.js";
 import { elements, state } from "../state.js";
 import { chatServiceName } from "./chatSettings.js";
@@ -19,6 +19,50 @@ export function setPlaygroundMode(mode) {
     // The number of results only applies to Retrieve.
     elements.pgKField?.classList.toggle("invisible", mode !== "retrieve");
     updatePlaygroundCapabilityState();
+}
+
+/** Text for the stage the server reports (stage events of retrieve/query); an unknown stage is shown as it is. */
+const STAGE_TEXT = {
+    embedding: "Embedding the question…",
+    searching: "Searching the collection…",
+    generation_queued: "Waiting for the chat LLM: other answers are being generated…",
+    generating: "Generating the answer…",
+};
+const WAITING_TEXT = {
+    indexing: "Waiting: the embedding model is busy indexing a collection…",
+    other_requests: "Waiting for other requests to finish…",
+    model_loading: "Waiting for the embedding model to load…",
+};
+
+export function describeStage(event) {
+    if (!event?.stage) return "Processing...";
+    if (event.stage === "generation_queued") return STAGE_TEXT.generation_queued;
+    if (event.waitingFor && WAITING_TEXT[event.waitingFor]) return WAITING_TEXT[event.waitingFor];
+    if (event.stage === "queued") return "Waiting in the queue…";
+    return STAGE_TEXT[event.stage] || `Processing: ${event.stage}…`;
+}
+
+/** The server's timing breakdown (ms), in its order; fields the server leaves out are not shown. */
+const TIMING_LABELS = [
+    ["queueMs", "queue"],
+    ["embeddingMs", "embedding"],
+    ["searchMs", "search"],
+    ["generationQueueMs", "chat queue"],
+    ["generationMs", "generation"],
+    ["totalMs", "total"],
+];
+
+export function formatTimings(timings) {
+    if (!timings || typeof timings !== "object") return null;
+    const parts = TIMING_LABELS
+        .filter(([key]) => Number.isFinite(timings[key]))
+        .map(([key, label]) => `${label} ${timings[key]} ms`);
+    return parts.length > 0 ? parts.join(" · ") : null;
+}
+
+function appendTimings(meta, data) {
+    const text = formatTimings(data?.timings);
+    if (text) meta.appendChild(createMetaItem("Timings", text, "sm:col-span-2"));
 }
 
 export function renderSourceFields(source, index) {
@@ -71,6 +115,7 @@ export function renderRetrieveResult(data) {
     meta.appendChild(createMetaItem("Embedding", `${providerName(data?.embeddingProvider)}, ${data?.embeddingModel || "-"}`));
     meta.appendChild(createMetaItem("Collection", data?.collectionDisplayName || data?.collectionId || state.selectedCollection?.displayName));
     meta.appendChild(createMetaItem("Active version", data?.activeVersion));
+    appendTimings(meta, data);
     container.appendChild(meta);
     renderSourceList(container, data?.sources);
     appendJsonDetails(container, "Technical details (JSON)", data);
@@ -92,6 +137,7 @@ export function renderQueryResult(data) {
     meta.appendChild(createMetaItem("Collection", data?.collectionDisplayName || data?.collectionId || state.selectedCollection?.displayName));
     meta.appendChild(createMetaItem("Active version", data?.activeVersion));
     meta.appendChild(createMetaItem("Sources", data?.sources?.length ?? 0));
+    appendTimings(meta, data);
     container.appendChild(meta);
     renderSourceList(container, data?.sources);
     appendJsonDetails(container, "Technical details (JSON)", data);
@@ -131,20 +177,30 @@ export async function runPlayground() {
     const processing = createEl("span", "text-slate-500 italic", "Processing...");
     elements.pgResult.appendChild(processing);
     setButtonLoading(elements.btnPgRun, true, "Running...");
-    const stopSlowNotice = startSlowNotice(() => { processing.textContent = `Processing... ${SLOW_SERVER_TEXT}`; });
+    // The server says what it is doing (stage events); the generic notice is only for when it has said nothing yet.
+    let stageSeen = false;
+    const onStage = (event) => {
+        stageSeen = true;
+        processing.textContent = describeStage(event);
+    };
+    const stopSlowNotice = startSlowNotice(() => {
+        if (!stageSeen) processing.textContent = `Processing... ${SLOW_SERVER_TEXT}`;
+    });
 
     try {
         if (state.playgroundMode === "retrieve") {
             const body = retrieveK ? { question, k: retrieveK } : { question };
-            const data = await apiRequest(collectionRetrieveUrl(state.selectedCollection), {
+            const data = await apiStreamRequest(collectionRetrieveUrl(state.selectedCollection), {
                 method: "POST",
                 body: JSON.stringify(body),
+                onStage,
             });
             renderRetrieveResult(data);
         } else {
-            const data = await apiRequest(collectionQueryUrl(state.selectedCollection), {
+            const data = await apiStreamRequest(collectionQueryUrl(state.selectedCollection), {
                 method: "POST",
                 body: JSON.stringify({ question }),
+                onStage,
             });
             renderQueryResult(data);
         }

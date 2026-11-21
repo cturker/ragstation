@@ -7,7 +7,7 @@ import { renderCollections } from "./collections.js";
 export async function loadHealth({ quiet = false } = {}) {
     if (state.isLoading.health) return;
     const hasSnapshot = Boolean(state.healthStatus || state.readiness || state.readinessDetails);
-    const before = JSON.stringify([state.healthStatus, state.readiness, state.readinessDetails]);
+    const before = JSON.stringify([state.healthStatus, state.readiness, state.readinessDetails, state.runtime]);
     state.isLoading.health = true;
 
     if (hasSnapshot) {
@@ -23,11 +23,14 @@ export async function loadHealth({ quiet = false } = {}) {
     }
 
     try {
-        const [healthResult, readyResult, detailsResult] = await Promise.allSettled([
+        const [healthResult, readyResult, detailsResult, runtimeResult] = await Promise.allSettled([
             apiRequest(API.health),
             apiRequest(API.ready),
             apiRequest(`${API.ready}?details=true`),
+            apiRequest(`${API.admin}/runtime`),
         ]);
+        // An older server without /runtime simply shows no load card.
+        state.runtime = runtimeResult.status === "fulfilled" ? runtimeResult.value : null;
 
         state.healthStatus = healthResult.status === "fulfilled" ? healthResult.value : state.healthStatus;
         state.readiness = readyResult.status === "fulfilled" ? readyResult.value : state.readiness;
@@ -45,8 +48,8 @@ export async function loadHealth({ quiet = false } = {}) {
         const failure = [healthResult, readyResult, detailsResult].find((result) => result.status === "rejected");
         // uptimeSec and timestamp change on every call; compare without them.
         const comparable = (health) => (health ? { ...health, uptimeSec: undefined, timestamp: undefined } : health);
-        const unchanged = JSON.stringify([comparable(state.healthStatus), state.readiness, state.readinessDetails])
-            === JSON.stringify((() => { const [h, r, d] = JSON.parse(before); return [comparable(h), r, d]; })());
+        const unchanged = JSON.stringify([comparable(state.healthStatus), state.readiness, state.readinessDetails, comparable(state.runtime)])
+            === JSON.stringify((() => { const [h, r, d, rt] = JSON.parse(before); return [comparable(h), r, d, comparable(rt)]; })());
         if (quiet && !failure && unchanged) return;
         renderHealthSummary(state.healthStatus, state.readiness, state.readinessDetails, {
             lastUpdatedAt: state.healthLastUpdatedAt,
@@ -317,6 +320,49 @@ export function renderHealthSummary(health, ready, details, options = {}) {
     grid.appendChild(depsCard);
 
     renderOperationsSummaryCards(grid, getOperationsSnapshot(ready, details));
+    renderRuntimeCard(grid, state.runtime);
+}
+
+/** Readable names for what an embedding queue is doing; an unknown value is shown as it is. */
+const BUSY_LABELS = { query: "a search", document: "indexing" };
+
+/** GET /v1/admin/runtime as the server reports it: embedding queues, index jobs and limits. */
+export function renderRuntimeCard(grid, runtime) {
+    if (!runtime) return;
+    const card = createEl("div", "rounded-lg border border-slate-200 bg-white p-6 shadow-sm md:col-span-3");
+    card.id = "healthRuntime";
+    card.appendChild(createEl("h3", "mb-3 text-sm font-bold uppercase text-slate-500", "Load right now"));
+    const list = createEl("div", "space-y-2");
+    const addRow = (label, value) => {
+        const row = createEl("div", "flex items-center justify-between gap-3 rounded border border-slate-100 bg-slate-50 px-3 py-2 text-xs");
+        row.appendChild(createEl("span", "font-semibold text-slate-600 break-all-words", label));
+        row.appendChild(createEl("span", "text-right font-semibold text-slate-700", value));
+        list.appendChild(row);
+    };
+
+    const queues = Array.isArray(runtime.embeddingQueues) ? runtime.embeddingQueues : [];
+    if (queues.length === 0) {
+        addRow("Built-in embedding models", "none started yet");
+    }
+    queues.forEach((queue) => {
+        const busy = queue.busyWith ? `busy with ${BUSY_LABELS[queue.busyWith] ?? queue.busyWith}` : "idle";
+        const waiting = `${formatCount(queue.queued?.query)} searches and ${formatCount(queue.queued?.document)} indexing batches waiting`;
+        addRow(`Embedding ${queue.target?.model ?? "-"}`, `${queue.state}, ${busy}; ${waiting}`);
+    });
+
+    const jobs = runtime.indexJobs;
+    if (jobs) {
+        const limit = jobs.maxConcurrent === null || jobs.maxConcurrent === undefined ? "no limit" : `limit ${jobs.maxConcurrent}`;
+        addRow("Index jobs", `${formatCount(jobs.running)} running, ${formatCount(jobs.queued)} waiting (${limit})`);
+    }
+
+    (Array.isArray(runtime.limits) ? runtime.limits : []).forEach((limit) => {
+        const label = limit.kind === "generation" ? "Answer generation slots" : limit.kind === "embedding" ? "Query embedding slots" : `${limit.kind} slots`;
+        addRow(label, `${formatCount(limit.inUse)} of ${formatCount(limit.limit)} in use, ${formatCount(limit.waiting)} waiting`);
+    });
+
+    card.appendChild(list);
+    grid.appendChild(card);
 }
 
 export function appendIssueSection(container, title, items, emptyText, colorClass) {

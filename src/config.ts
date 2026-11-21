@@ -127,6 +127,8 @@ export const configSchema = z.object({
   limits: z.object({
     maxConcurrentEmbeddings: z.number().int().positive().default(5),
     maxConcurrentGenerations: z.number().int().positive().default(2),
+    /** How long a request may wait for a free embedding or generation slot before 503 MODEL_BACKPRESSURE. */
+    queueTimeoutMs: z.number().int().positive().default(30000),
   }).strict().optional(),
   rateLimit: z.object({
     enabled: z.boolean().default(true),
@@ -344,6 +346,8 @@ export function resolveConfig(
     cleanupRetentionMs: rawConfig.cleanup?.retentionMs ?? 3600000,
     maxConcurrentEmbeddings: rawConfig.limits?.maxConcurrentEmbeddings ?? 5,
     maxConcurrentGenerations: rawConfig.limits?.maxConcurrentGenerations ?? 2,
+    /** Wait for a free slot only; ragTimeoutMs bounds the work itself. */
+    queueTimeoutMs: rawConfig.limits?.queueTimeoutMs ?? 30000,
     rateLimitEnabled: rawConfig.rateLimit?.enabled ?? true,
     rateLimitWindowMs: rawConfig.rateLimit?.windowMs ?? 60000,
     rateLimitMaxRequestsPerWindow: rawConfig.rateLimit?.maxRequestsPerWindow ?? 60,

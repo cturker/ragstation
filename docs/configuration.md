@@ -43,8 +43,9 @@ readiness:
 cleanup:
   retentionMs: 3600000              # how long retired indexes are kept before deletion
 limits:
-  maxConcurrentEmbeddings: 5
-  maxConcurrentGenerations: 2
+  maxConcurrentEmbeddings: 5        # query embeddings at once (shared by every collection and tenant)
+  maxConcurrentGenerations: 2       # answer generations at once
+  queueTimeoutMs: 30000             # longer wait for a free slot: 503 MODEL_BACKPRESSURE + Retry-After
 rateLimit:
   enabled: true
   windowMs: 60000

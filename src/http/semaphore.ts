@@ -1,89 +1,130 @@
 import { OperationTimeoutError } from "../observability/timeout.js";
 
+/**
+ * Thrown when a request waited longer than its queue timeout for a free slot (limits.queueTimeoutMs). It is a
+ * timeout, so older callers that only check for timeouts keep working; callers that know it answer
+ * 503 MODEL_BACKPRESSURE with Retry-After and how long the request waited.
+ */
+export class QueueTimeoutError extends OperationTimeoutError {
+  constructor(readonly waitedMs: number, readonly timeoutMs: number) {
+    super(`Waited ${waitedMs}ms for a free slot (queue timeout ${timeoutMs}ms).`);
+    this.name = "QueueTimeoutError";
+  }
+}
+
+export type SemaphoreAcquireOptions = {
+  abortSignal?: AbortSignal;
+  /** Called once, synchronously, when the caller has to wait (every slot is taken). */
+  onQueued?: () => void;
+};
+
 export class Semaphore {
   private count = 0;
   private queue: Array<() => void> = [];
 
-  constructor(private readonly limit: number) {}
+  constructor(readonly limit: number) {}
 
-  async acquire(timeoutMs: number, abortSignal?: AbortSignal): Promise<void> {
+  /** Slots in use right now. */
+  get inUse(): number {
+    return this.count;
+  }
+
+  /** Callers waiting for a slot right now. */
+  get waiting(): number {
+    return this.queue.length;
+  }
+
+  /**
+   * Waits for a slot. `timeoutMs` bounds only the wait: it rejects with a QueueTimeoutError. The work done
+   * with the slot has its own timeout.
+   */
+  async acquire(timeoutMs: number, abortSignalOrOptions?: AbortSignal | SemaphoreAcquireOptions): Promise<void> {
+    const options: SemaphoreAcquireOptions = abortSignalOrOptions instanceof AbortSignal
+      ? { abortSignal: abortSignalOrOptions }
+      : abortSignalOrOptions ?? {};
+    const abortSignal = options.abortSignal;
+
+    if (abortSignal?.aborted) {
+      throw abortError("Request aborted while waiting for semaphore");
+    }
     if (this.count < this.limit) {
       this.count++;
       return;
     }
 
+    const queuedAt = Date.now();
     return new Promise((resolve, reject) => {
       let isDone = false;
 
       const cleanup = () => {
         isDone = true;
-        if (timeoutTimer) clearTimeout(timeoutTimer);
+        clearTimeout(timeoutTimer);
         abortSignal?.removeEventListener("abort", onAbort);
       };
 
+      const remove = () => {
+        const index = this.queue.indexOf(execute);
+        if (index !== -1) this.queue.splice(index, 1);
+      };
+
+      // Called by release(), which hands its slot over: the count stays the same.
       const execute = () => {
         if (isDone) return;
         cleanup();
-        this.count++;
         resolve();
       };
 
       const onAbort = () => {
         if (isDone) return;
         cleanup();
-        const index = this.queue.indexOf(execute);
-        if (index !== -1) this.queue.splice(index, 1);
-        const err = new Error("Request aborted while waiting for semaphore");
-        err.name = "AbortError";
-        reject(err);
+        remove();
+        reject(abortError("Request aborted while waiting for semaphore"));
       };
 
       const onTimeout = () => {
         if (isDone) return;
         cleanup();
-        const index = this.queue.indexOf(execute);
-        if (index !== -1) this.queue.splice(index, 1);
+        remove();
         // A typed timeout so callers map it to 503 MODEL_BACKPRESSURE instead of a 500.
-        reject(new OperationTimeoutError(`Timeout of ${timeoutMs}ms exceeded while waiting for semaphore`));
+        reject(new QueueTimeoutError(Date.now() - queuedAt, timeoutMs));
       };
 
       const timeoutTimer = setTimeout(onTimeout, timeoutMs);
-      if (abortSignal) {
-        if (abortSignal.aborted) {
-          onAbort();
-          return;
-        }
-        abortSignal.addEventListener("abort", onAbort);
-      }
-
+      abortSignal?.addEventListener("abort", onAbort);
       this.queue.push(execute);
+      options.onQueued?.();
     });
   }
 
   release(): void {
-    if (this.queue.length > 0) {
-      const next = this.queue.shift();
-      next?.();
-    } else {
-      this.count--;
-    }
+    const next = this.queue.shift();
+    if (next) next(); // the slot goes straight to the next caller
+    else this.count--;
   }
 
+  /**
+   * Runs a task with a slot. `queueTimeoutMs` bounds the wait for the slot only; give the task its own timeout.
+   */
   async run<T>(
     task: () => Promise<T>,
-    timeoutMs: number,
-    abortSignal?: AbortSignal
+    queueTimeoutMs: number,
+    abortSignalOrOptions?: AbortSignal | SemaphoreAcquireOptions,
   ): Promise<T> {
-    await this.acquire(timeoutMs, abortSignal);
+    await this.acquire(queueTimeoutMs, abortSignalOrOptions);
+    const abortSignal = abortSignalOrOptions instanceof AbortSignal ? abortSignalOrOptions : abortSignalOrOptions?.abortSignal;
     try {
       if (abortSignal?.aborted) {
-         const err = new Error("Request aborted before running task");
-         err.name = "AbortError";
-         throw err;
+        throw abortError("Request aborted before running task");
       }
       return await task();
     } finally {
       this.release();
     }
   }
+}
+
+function abortError(message: string): Error {
+  const err = new Error(message);
+  err.name = "AbortError";
+  return err;
 }

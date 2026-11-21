@@ -113,6 +113,8 @@ export let state = {
     healthStatus: null,
     readiness: null,
     readinessDetails: null,
+    /** GET /v1/admin/runtime: what the server is busy with right now (queues, jobs, limits). */
+    runtime: null,
     healthLastUpdatedAt: null,
 };
 

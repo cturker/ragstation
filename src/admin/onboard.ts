@@ -540,6 +540,12 @@ async function promptAdvancedConfig(rawConfig: RawConfig): Promise<PromptedConfi
             rawConfig.limits?.maxConcurrentGenerations ?? 2,
             positiveInteger,
           ),
+          queueTimeoutMs: await promptNumber(
+            rl,
+            "limits.queueTimeoutMs",
+            rawConfig.limits?.queueTimeoutMs ?? 30000,
+            positiveInteger,
+          ),
         },
         rateLimit: {
           enabled: await promptBoolean(
@@ -643,6 +649,7 @@ async function printConfigSummary(runtimeConfig: ResolvedConfig, env: NodeJS.Pro
   console.log(`- cleanup.retentionMs: ${runtimeConfig.cleanupRetentionMs}`);
   console.log(`- limits.maxConcurrentEmbeddings: ${runtimeConfig.maxConcurrentEmbeddings}`);
   console.log(`- limits.maxConcurrentGenerations: ${runtimeConfig.maxConcurrentGenerations}`);
+  console.log(`- limits.queueTimeoutMs: ${runtimeConfig.queueTimeoutMs}`);
   console.log(`- rateLimit.enabled: ${runtimeConfig.rateLimitEnabled}`);
   console.log(`- rateLimit.windowMs/maxRequestsPerWindow: ${runtimeConfig.rateLimitWindowMs}/${runtimeConfig.rateLimitMaxRequestsPerWindow}`);
   console.log(`- adminAuth.enabled: ${runtimeConfig.adminAuth.enabled}`);

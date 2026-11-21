@@ -1,5 +1,5 @@
 import { Worker } from "node:worker_threads";
-import type { BuiltinModelLoader, EmbedPriority, LoadedBuiltinModel } from "./builtin.js";
+import type { BuiltinModelLoader, BuiltinModelQueueStatus, EmbedOptions, LoadedBuiltinModel } from "./builtin.js";
 
 /**
  * Runs a built-in embedding model in a worker thread. onnxruntime-node runs inference synchronously on the
@@ -26,7 +26,8 @@ export type WorkerModelLoaderOptions = {
 type QueuedEmbed = {
   id: number;
   texts: string[];
-  priority: EmbedPriority;
+  priority: "query" | "document";
+  onStart?: () => void;
   resolve: (vectors: number[][]) => void;
   reject: (error: Error) => void;
 };
@@ -76,12 +77,36 @@ class WorkerModel implements LoadedBuiltinModel {
     this.syncRef();
   }
 
-  embed(texts: string[], options: { priority?: EmbedPriority } = {}): Promise<number[][]> {
+  embed(texts: string[], options: EmbedOptions = {}): Promise<number[][]> {
     if (this.stopped) return Promise.reject(this.stopped);
     return new Promise((resolve, reject) => {
-      this.queue.push({ id: this.nextId++, texts, priority: options.priority ?? "document", resolve, reject });
+      const item: QueuedEmbed = {
+        id: this.nextId++,
+        texts,
+        priority: options.priority ?? "document",
+        onStart: options.onStart,
+        resolve,
+        reject,
+      };
+      this.queue.push(item);
       this.pump();
+      // Still queued: say what it waits for. A query only ever waits for the batch that is running (queries go
+      // first) and for queries ahead of it.
+      if (this.running !== item && options.onWaiting) {
+        options.onWaiting(this.running?.priority === "document" ? "indexing" : "other_requests");
+      }
     });
+  }
+
+  /** What the worker is doing now and what is waiting (GET /v1/admin/runtime). */
+  status(): BuiltinModelQueueStatus {
+    return {
+      busyWith: this.running?.priority ?? null,
+      queued: {
+        query: this.queue.filter((item) => item.priority === "query").length,
+        document: this.queue.filter((item) => item.priority === "document").length,
+      },
+    };
   }
 
   onStopped(listener: () => void): void {
@@ -105,6 +130,11 @@ class WorkerModel implements LoadedBuiltinModel {
     this.running = next;
     this.syncRef();
     this.worker.postMessage({ type: "embed", id: next.id, texts: next.texts });
+    try {
+      next.onStart?.();
+    } catch {
+      // A progress callback must never break the queue.
+    }
   }
 
   private onMessage(message: WorkerMessage): void {

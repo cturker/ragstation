@@ -7,7 +7,7 @@ import {
   PLACEHOLDER_API_KEY,
   type FetchLike,
 } from "../providers/openaiCompatible.js";
-import { BuiltinEmbeddings, isBuiltinModelCached } from "./builtin.js";
+import { BuiltinEmbeddings, isBuiltinModelCached, type QueryEmbeddingHooks } from "./builtin.js";
 import {
   BUILTIN_EMBEDDING_BATCH_SIZE,
   OPENAI_COMPATIBLE_EMBEDDING_BATCH_SIZE,
@@ -17,7 +17,8 @@ import {
   type EmbeddingProvider,
 } from "./models.js";
 
-export { BuiltinModelLoadError, clearLoadedBuiltinModels, closeBuiltinModels, isBuiltinModelCached } from "./builtin.js";
+export { BuiltinModelLoadError, builtinModelRuntimeStates, clearLoadedBuiltinModels, closeBuiltinModels, isBuiltinModelCached } from "./builtin.js";
+export type { BuiltinModelRuntimeState, EmbeddingWaitReason, QueryEmbeddingHooks } from "./builtin.js";
 export * from "./models.js";
 
 /** A resolved connection to an OpenAI-compatible embedding API. */
@@ -145,6 +146,20 @@ export function documentEmbeddingBatchSize(provider: EmbeddingProvider): number 
 
 /** One instance per provider/model (a built-in model is loaded once, not on every request). */
 const instances = new Map<string, Embeddings>();
+
+/**
+ * Embeds a search query and reports its stage: built-in models say when they wait (model loading, an indexing
+ * batch, other searches) and when they start; any other embeddings start as soon as they are called.
+ */
+export async function embedQueryWithStages(
+  embeddings: Embeddings,
+  text: string,
+  hooks: QueryEmbeddingHooks = {},
+): Promise<number[]> {
+  if (embeddings instanceof BuiltinEmbeddings) return embeddings.embedQuery(text, hooks);
+  hooks.onStart?.();
+  return embeddings.embedQuery(text);
+}
 
 export function clearEmbeddingInstances(): void {
   instances.clear();

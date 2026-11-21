@@ -95,6 +95,13 @@ describe("server facts for API clients", () => {
     assert.deepEqual(body.jobStatuses, ["queued", "running", "succeeded", "failed", "cancelled"]);
     assert.deepEqual(body.embeddingProviders, ["builtin", "openai-compatible"]);
     assert.deepEqual(body.distanceMetrics, ["l2", "cosine", "ip"]);
+    // Request limits come from the server, so clients never keep their own copy.
+    assert.deepEqual(body.limits, {
+      queueTimeoutMs: runtimeConfig.queueTimeoutMs,
+      maxConcurrentEmbeddings: runtimeConfig.maxConcurrentEmbeddings,
+      maxConcurrentGenerations: runtimeConfig.maxConcurrentGenerations,
+      maxConcurrentIndexJobs: null,
+    });
     const ollama = body.servicePresets.find((preset: any) => preset.id === "ollama");
     assert.deepEqual(ollama.kinds, ["embedding", "chat"]);
     assert.equal(ollama.apiKeyRequired, false);

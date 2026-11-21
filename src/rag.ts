@@ -16,13 +16,14 @@ import {
   BuiltinModelLoadError,
   connectionForTarget,
   defaultEmbeddingTarget,
+  embedQueryWithStages,
   EmbeddingProviderNotConfiguredError,
   getEmbeddings,
   type EmbeddingProvider,
   type EmbeddingTarget,
 } from "./embeddings/index.js";
 import { classifyProviderError } from "./providers/openaiCompatible.js";
-import { Semaphore } from "./http/semaphore.js";
+import { QueueTimeoutError, Semaphore } from "./http/semaphore.js";
 import { toPortablePath } from "./paths.js";
 import type { RequestContext } from "./http/requestContext.js";
 import {
@@ -40,9 +41,61 @@ export type RagSource = {
   content: string;
 };
 
+/**
+ * Where a retrieve or query is (streamed to clients that ask for text/event-stream):
+ * queued (waiting before the query embedding starts), embedding, searching (Chroma), generation_queued
+ * (waiting for a chat LLM slot), generating.
+ */
+export type RequestStage = "queued" | "embedding" | "searching" | "generation_queued" | "generating";
+/**
+ * What a queued request waits for: an indexing batch on the same embedding model, other searches or answers,
+ * or the built-in model loading (first use after a start; the first use ever also downloads it).
+ * Never names other collections or tenants.
+ */
+export type StageWaitReason = "indexing" | "other_requests" | "model_loading";
+export type StageEvent = { stage: RequestStage; waitingFor?: StageWaitReason };
+export type StageListener = (event: StageEvent) => void;
+
+/** Where the time of one retrieve went (ms). Always returned, independent of includeDebugTimings. */
+export type RetrievalTimings = {
+  /** Waiting before the query embedding started: a free slot, the model loading, the model's queue. */
+  queueMs: number;
+  embeddingMs: number;
+  searchMs: number;
+  totalMs: number;
+};
+
+/** Retrieval timings plus the answer generation (query only). */
+export type QueryTimings = RetrievalTimings & {
+  /** Waiting for a free chat LLM slot. */
+  generationQueueMs: number;
+  generationMs: number;
+};
+
+/** Retry-After (seconds) sent with 503 MODEL_BACKPRESSURE when a request waited longer than limits.queueTimeoutMs. */
+export const QUEUE_TIMEOUT_RETRY_AFTER_SECONDS = 5;
+
+/** Reports each stage once (repeats are dropped); a failing listener never breaks the request. */
+function createStageReporter(listener?: StageListener): StageListener {
+  let last = "";
+  return (event) => {
+    if (!listener) return;
+    const key = `${event.stage}|${event.waitingFor ?? ""}`;
+    if (key === last) return;
+    last = key;
+    try {
+      listener(event.waitingFor ? { stage: event.stage, waitingFor: event.waitingFor } : { stage: event.stage });
+    } catch {
+      // Progress reporting is best effort.
+    }
+  };
+}
+
 export type RetrievalResult = {
   distanceScoreThreshold: number;
   sources: RagSource[];
+  /** Always set by retrieveSources (optional only so test doubles can leave it out). */
+  timings?: RetrievalTimings;
   debug?: {
     latency: {
       retrievalMs: number;
@@ -101,14 +154,39 @@ export class RagQueryError extends Error {
   readonly code: RagQueryErrorCode;
   readonly statusCode: number;
   readonly details?: RagQueryErrorDetails;
+  /** Sent as the Retry-After header (transient overload only). */
+  readonly retryAfterSeconds?: number;
 
-  constructor(code: RagQueryErrorCode, message: string, statusCode: number, details?: RagQueryErrorDetails) {
+  constructor(
+    code: RagQueryErrorCode,
+    message: string,
+    statusCode: number,
+    details?: RagQueryErrorDetails,
+    options: { retryAfterSeconds?: number } = {},
+  ) {
     super(message);
     this.name = "RagQueryError";
     this.code = code;
     this.statusCode = statusCode;
     this.details = details;
+    this.retryAfterSeconds = options.retryAfterSeconds;
   }
+}
+
+/** 503 for a request that waited longer than limits.queueTimeoutMs for a slot; says where and how long. */
+function queueTimeoutRagError(
+  stage: "queued" | "generation_queued",
+  error: QueueTimeoutError,
+  details: RagQueryErrorDetails,
+): RagQueryError {
+  const what = stage === "queued" ? "query embedding" : "answer generation";
+  return new RagQueryError(
+    "MODEL_BACKPRESSURE",
+    `The server is busy: this request waited ${Math.round(error.waitedMs / 1000)} s for a free ${what} slot. Try again in a moment.`,
+    503,
+    { ...details, stage, waitedMs: error.waitedMs, retryAfterSeconds: QUEUE_TIMEOUT_RETRY_AFTER_SECONDS },
+    { retryAfterSeconds: QUEUE_TIMEOUT_RETRY_AFTER_SECONDS },
+  );
 }
 
 export function isRagQueryError(error: unknown): error is RagQueryError {
@@ -172,6 +250,25 @@ function getGenerationSemaphore(runtimeConfig: ResolvedConfig): Semaphore {
     generationSemaphores.set(runtimeConfig.maxConcurrentGenerations, semaphore);
   }
   return semaphore;
+}
+
+export type ConcurrencyLimitState = {
+  kind: "embedding" | "generation";
+  /** null: the limit is shared by every embedding (or chat) target and tenant. */
+  target: null;
+  inUse: number;
+  waiting: number;
+  limit: number;
+};
+
+/** The live state of the embedding and generation limits (GET /v1/admin/runtime); read, never copied. */
+export function concurrencyLimitStates(runtimeConfig: ResolvedConfig): ConcurrencyLimitState[] {
+  const embedding = getEmbeddingSemaphore(runtimeConfig);
+  const generation = getGenerationSemaphore(runtimeConfig);
+  return [
+    { kind: "embedding", target: null, inUse: embedding.inUse, waiting: embedding.waiting, limit: embedding.limit },
+    { kind: "generation", target: null, inUse: generation.inUse, waiting: generation.waiting, limit: generation.limit },
+  ];
 }
 
 export async function checkChromaHealth(
@@ -541,8 +638,10 @@ export async function retrieveSources(
     abortSignal?: AbortSignal;
     includeDebugTimings?: boolean;
     logEvent?: OperationalLogSink;
+    /** Called as the request moves through its stages (text/event-stream clients). */
+    onStage?: StageListener;
   },
-): Promise<RetrievalResult> {
+): Promise<RetrievalResult & { timings: RetrievalTimings }> {
   const runtimeConfig = options.runtimeConfig;
   const startedAt = Date.now();
   const k = options.k ?? runtimeConfig.retrievalK;
@@ -559,6 +658,7 @@ export async function retrieveSources(
     embeddingModel: settings.embeddingModel,
     ...(queryTarget.serviceId ? { embeddingServiceId: queryTarget.serviceId } : {}),
   };
+  const reportStage = createStageReporter(options.onStage);
 
   try {
     await assertChromaCollectionReadable({
@@ -569,17 +669,39 @@ export async function retrieveSources(
 
     const semaphore = getEmbeddingSemaphore(runtimeConfig);
     const retrievalStartedAt = Date.now();
+    let embeddingStartedAt: number | null = null;
+    const markEmbeddingStarted = () => {
+      if (embeddingStartedAt !== null) return;
+      embeddingStartedAt = Date.now();
+      reportStage({ stage: "embedding" });
+    };
 
     let queryVector: number[];
     try {
       const embeddings = getEmbeddings(runtimeConfig, queryTarget);
+      // limits.queueTimeoutMs bounds the wait for a slot; ragTimeoutMs bounds the embedding itself.
       queryVector = await semaphore.run(
-        () => withTimeout(embeddings.embedQuery(question), runtimeConfig.ragTimeoutMs, "Query embedding"),
-        runtimeConfig.ragTimeoutMs,
+        () => withTimeout(
+          embedQueryWithStages(embeddings, question, {
+            onWaiting: (reason) => reportStage({ stage: "queued", waitingFor: reason }),
+            onStart: markEmbeddingStarted,
+          }),
+          runtimeConfig.ragTimeoutMs,
+          "Query embedding",
+          options.abortSignal,
+        ),
+        runtimeConfig.queueTimeoutMs,
+        {
+          abortSignal: options.abortSignal,
+          onQueued: () => reportStage({ stage: "queued", waitingFor: "other_requests" }),
+        },
       );
     } catch (error) {
+      if (error instanceof QueueTimeoutError) throw queueTimeoutRagError("queued", error, embeddingDetails);
       throw toEmbeddingError(error, runtimeConfig, embeddingDetails, queryTarget);
     }
+    const embeddingFinishedAt = Date.now();
+    const embeddingBeganAt = embeddingStartedAt ?? embeddingFinishedAt;
 
     const vectorStore = createVectorStore({
       collectionName: options.collectionName,
@@ -589,6 +711,8 @@ export async function retrieveSources(
       embeddingTarget: queryTarget,
     });
 
+    reportStage({ stage: "searching" });
+    const searchStartedAt = Date.now();
     let docsWithScores;
     try {
       docsWithScores = await withTimeout(
@@ -631,8 +755,15 @@ export async function retrieveSources(
         source.distanceScore ?? Number.POSITIVE_INFINITY
       ) <= settings.retrievalDistanceThreshold);
 
-    const retrievalMs = Date.now() - retrievalStartedAt;
-    const totalMs = Date.now() - startedAt;
+    const searchFinishedAt = Date.now();
+    const retrievalMs = searchFinishedAt - retrievalStartedAt;
+    const totalMs = searchFinishedAt - startedAt;
+    const timings: RetrievalTimings = {
+      queueMs: embeddingBeganAt - retrievalStartedAt,
+      embeddingMs: embeddingFinishedAt - embeddingBeganAt,
+      searchMs: searchFinishedAt - searchStartedAt,
+      totalMs,
+    };
 
     emitOperationalLog(options.logEvent, {
       requestId: options.context?.requestId,
@@ -647,12 +778,14 @@ export async function retrieveSources(
         retrievalMs,
         sourceCount: sources.length,
         k,
+        timings,
       },
     });
 
     return {
       distanceScoreThreshold: settings.retrievalDistanceThreshold,
       sources,
+      timings,
       ...(options.includeDebugTimings
         ? {
             debug: {
@@ -696,6 +829,8 @@ export async function answerQuestion(question: string, options: {
   abortSignal?: AbortSignal;
   includeDebugTimings?: boolean;
   logEvent?: OperationalLogSink;
+  /** Called as the request moves through its stages (text/event-stream clients). */
+  onStage?: StageListener;
 }): Promise<{
   answer: string;
   embeddingProvider: EmbeddingProvider;
@@ -704,6 +839,8 @@ export async function answerQuestion(question: string, options: {
   chatServiceId: string;
   distanceScoreThreshold: number;
   sources: RagSource[];
+  /** Always set by answerQuestion (optional only so test doubles can leave it out). */
+  timings?: QueryTimings;
   debug?: {
     latency: {
       retrievalMs: number;
@@ -727,6 +864,7 @@ export async function answerQuestion(question: string, options: {
     chatModel: chatTarget.model,
   };
   const k = options.retrievalK ?? runtimeConfig.retrievalK;
+  const reportStage = createStageReporter(options.onStage);
   logStep(`query started; chatModel=${settings.chatModel}; k=${k}; reqId=${options.context?.requestId || "-"}`);
   const emitQueryFailure = (error: unknown) => {
     emitOperationalLog(options.logEvent, {
@@ -745,7 +883,7 @@ export async function answerQuestion(question: string, options: {
 
   logStep(`retrieval started; reqId=${options.context?.requestId || "-"}`);
   const retrievalStartedAt = Date.now();
-  let retrieval: RetrievalResult;
+  let retrieval: Awaited<ReturnType<typeof retrieveSources>>;
   try {
     retrieval = await retrieveSources(question, {
       collectionName: options.collectionName,
@@ -760,6 +898,7 @@ export async function answerQuestion(question: string, options: {
       abortSignal: options.abortSignal,
       includeDebugTimings: options.includeDebugTimings,
       logEvent: options.logEvent,
+      onStage: reportStage,
     });
   } catch (error) {
     emitQueryFailure(error);
@@ -808,33 +947,49 @@ export async function answerQuestion(question: string, options: {
     options.abortSignal.addEventListener("abort", onParentAbort);
   }
 
-  const timer = setTimeout(
-    () => controller.abort(timeoutError("RAG query while waiting for the chat model", runtimeConfig.ragTimeoutMs)),
-    runtimeConfig.ragTimeoutMs,
-  );
+  // ragTimeoutMs bounds the generation itself, so the timer starts once a slot is free.
+  let timer: NodeJS.Timeout | undefined;
 
   try {
     logStep(`chat generation started; timeoutMs=${runtimeConfig.ragTimeoutMs}; reqId=${options.context?.requestId || "-"}`);
     
     const semaphore = getGenerationSemaphore(runtimeConfig);
-    const generationStartedAt = Date.now();
+    const generationQueuedAt = Date.now();
+    let generationStartedAt: number | null = null;
     let response;
-    
+
     try {
       response = await semaphore.run(
-        () => withTimeout(
-          model.invoke(
-            [new SystemMessage(systemPrompt), new HumanMessage(question)],
-            { signal: controller.signal },
-          ),
-          runtimeConfig.ragTimeoutMs,
-          "Chat generation",
-          controller.signal,
-        ),
-        runtimeConfig.ragTimeoutMs,
-        controller.signal
+        () => {
+          generationStartedAt = Date.now();
+          reportStage({ stage: "generating" });
+          timer = setTimeout(
+            () => controller.abort(timeoutError("RAG query while waiting for the chat model", runtimeConfig.ragTimeoutMs)),
+            runtimeConfig.ragTimeoutMs,
+          );
+          return withTimeout(
+            model.invoke(
+              [new SystemMessage(systemPrompt), new HumanMessage(question)],
+              { signal: controller.signal },
+            ),
+            runtimeConfig.ragTimeoutMs,
+            "Chat generation",
+            controller.signal,
+          );
+        },
+        runtimeConfig.queueTimeoutMs,
+        {
+          abortSignal: controller.signal,
+          onQueued: () => reportStage({ stage: "generation_queued", waitingFor: "other_requests" }),
+        },
       );
     } catch (error) {
+      if (error instanceof QueueTimeoutError) {
+        throw queueTimeoutRagError("generation_queued", error, {
+          embeddingModel: settings.embeddingModel,
+          chatModel: settings.chatModel,
+        });
+      }
       if (isTimeoutOrAbortError(error)) {
         throw new RagQueryError(
           "MODEL_BACKPRESSURE",
@@ -849,8 +1004,18 @@ export async function answerQuestion(question: string, options: {
       throw toChatGenerationError(error, chatTarget, settings);
     }
     
-    const generationElapsedMs = Date.now() - generationStartedAt;
-    const totalMs = Date.now() - startedAt;
+    const generationFinishedAt = Date.now();
+    const generationBeganAt = generationStartedAt ?? generationFinishedAt;
+    const generationElapsedMs = generationFinishedAt - generationBeganAt;
+    const totalMs = generationFinishedAt - startedAt;
+    const timings: QueryTimings = {
+      queueMs: retrieval.timings.queueMs,
+      embeddingMs: retrieval.timings.embeddingMs,
+      searchMs: retrieval.timings.searchMs,
+      generationQueueMs: generationBeganAt - generationQueuedAt,
+      generationMs: generationElapsedMs,
+      totalMs,
+    };
     logStep(`chat generation finished; totalElapsedMs=${totalMs}; retrievalMs=${retrievalElapsedMs}; generationMs=${generationElapsedMs}; reqId=${options.context?.requestId || "-"}`);
 
     const rawAnswer = contentToString(response.content).trim();
@@ -918,6 +1083,7 @@ export async function answerQuestion(question: string, options: {
         generationMs: generationElapsedMs,
         sourceCount: sources.length,
         k,
+        timings,
       },
     });
 
@@ -929,6 +1095,7 @@ export async function answerQuestion(question: string, options: {
       chatServiceId: chatTarget.connection.serviceId,
       distanceScoreThreshold: retrieval.distanceScoreThreshold,
       sources,
+      timings,
       ...(options.includeDebugTimings
         ? {
             debug: {
@@ -945,7 +1112,7 @@ export async function answerQuestion(question: string, options: {
     emitQueryFailure(error);
     throw error;
   } finally {
-    clearTimeout(timer);
+    if (timer) clearTimeout(timer);
     if (options.abortSignal) {
       options.abortSignal.removeEventListener("abort", onParentAbort);
     }

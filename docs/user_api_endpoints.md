@@ -470,12 +470,14 @@ Response body:
   "embeddingModel": "onnx-community/embeddinggemma-2-ONNX",
   "collectionId": "col_123",
   "collectionDisplayName": "Tax Rulings 2026",
-  "activeVersion": "v-2026-06-27"
+  "activeVersion": "v-2026-06-27",
+  "timings": { "queueMs": 0, "embeddingMs": 41, "searchMs": 12, "totalMs": 60 }
 }
 ```
 
 Notes:
 
+- `timings` says where the time went; with `Accept: text/event-stream` the request reports its stages while it runs. See [Request stages and timings](#request-stages-and-timings).
 - `k` is optional and defaults to the collection's configured `retrievalK`.
 - `sourceCount` equals `sources.length`.
 - `retrieve.sources` is the threshold-filtered retrieval result set returned by the backend for evidence browsing.
@@ -518,7 +520,8 @@ Response body:
   "chatServiceId": "server",
   "collectionId": "col_123",
   "collectionDisplayName": "Tax Rulings 2026",
-  "activeVersion": "v-2026-06-27"
+  "activeVersion": "v-2026-06-27",
+  "timings": { "queueMs": 0, "embeddingMs": 38, "searchMs": 11, "generationQueueMs": 0, "generationMs": 2310, "totalMs": 2372 }
 }
 ```
 
@@ -531,6 +534,46 @@ Notes:
 - The answer is written in the language of the question and grounded only in the retrieved context.
 - The backend may return `422` even when the request is syntactically valid, because the model could not produce a grounded answer.
 - `debug.latency` appears only when server-side debug timings are enabled.
+
+### Request stages and timings
+
+Every `retrieve` and `query` response has `timings` (milliseconds), so a client can see where the time went:
+
+| Field | Meaning |
+| --- | --- |
+| `queueMs` | Waiting before the query embedding started: a free embedding slot (`limits.maxConcurrentEmbeddings`), the built-in model loading, or the model's queue (an indexing batch or other searches ahead) |
+| `embeddingMs` | Embedding the question |
+| `searchMs` | The vector search in Chroma |
+| `generationQueueMs` | `query` only: waiting for a free chat LLM slot (`limits.maxConcurrentGenerations`) |
+| `generationMs` | `query` only: generating the answer |
+| `totalMs` | The whole request, including the checks before these stages |
+
+The same `timings` are written to the operational log (`details.timings`). `debug.latency` stays as it was (only with `observability.includeDebugTimings`).
+
+**Stage stream.** Send `Accept: text/event-stream` to follow a request while it runs. The response is then Server-Sent Events (status `200`):
+
+```text
+event: stage
+data: {"stage":"queued","waitingFor":"indexing"}
+
+event: stage
+data: {"stage":"embedding"}
+
+event: stage
+data: {"stage":"searching"}
+
+event: result
+data: { ...the same body as the JSON response... }
+```
+
+- `stage` is `queued` (waiting before the query embedding starts), `embedding`, `searching`, `generation_queued` (waiting for a chat LLM slot, `query` only) or `generating` (`query` only). Stages arrive in this order and only when they happen: a request that does not wait gets no `queued` event.
+- `waitingFor` is only on `queued` / `generation_queued`: `indexing` (the embedding model is busy with an index job's batch), `other_requests` (other searches or answers hold the slots) or `model_loading` (the built-in model is loading; on its very first use it is also downloaded). It never names other collections or tenants.
+- The last event is exactly one `result` (the JSON response body) or one `error` (the same error envelope as in JSON mode; its `status` field is the HTTP status the JSON mode would have used).
+- Errors found before the work starts (invalid body, unknown or forbidden collection, collection not ready, `CHAT_NOT_CONFIGURED`) are normal HTTP errors in both modes.
+- While a request waits, a comment line (`: keep-alive`) is sent every 15 s.
+- Without the header nothing changes: one JSON response.
+
+**Queue timeout.** A request that waits longer than `limits.queueTimeoutMs` (default 30 s) for a free embedding or chat slot gets `503 MODEL_BACKPRESSURE` with a `Retry-After` header (seconds) and `details: { stage, waitedMs, retryAfterSeconds }` (`stage` is `queued` or `generation_queued`). The work itself is bounded separately by the collection timeout (`collectionDefaults.timeoutMs`).
 
 ## Public Error Codes
 
@@ -545,7 +588,7 @@ Notes:
 | `ANSWER_NOT_IN_RETRIEVED_CONTEXT` | `422` | Chunks were retrieved but cannot support a grounded answer |
 | `EMPTY_MODEL_RESPONSE` | `502` | Model returned an empty answer |
 | `DISALLOWED_FALLBACK_ANSWER` | `502` | Model returned a blocked fallback string |
-| `MODEL_BACKPRESSURE` | `503` | Timeout, overload (including a generation/embedding queue timeout), aborted work, or a network/connection error reaching Chroma |
+| `MODEL_BACKPRESSURE` | `503` | Timeout, overload, aborted work, or a network/connection error reaching Chroma. After a queue timeout (`limits.queueTimeoutMs`) it has a `Retry-After` header and `details: { stage, waitedMs, retryAfterSeconds }` |
 | `EMBEDDING_PROVIDER_NOT_CONFIGURED` | `503` | The collection was indexed with the `openai-compatible` embedding provider, but no `embedding.baseUrl` is configured on this server |
 | `EMBEDDING_PROVIDER_UNREACHABLE` | `503` | The embedding service could not be reached, or the built-in embedding model could not be downloaded or loaded |
 | `EMBEDDING_PROVIDER_ERROR` | `502` | The embedding service returned an HTTP error (for example 401 bad API key, 404 unknown model, 429, 5xx). `details` includes `upstreamStatus`, `providerMessage` (API key redacted), `embeddingProvider`, `embeddingModel` |
@@ -558,13 +601,14 @@ Notes:
 | `ROUTE_NOT_FOUND` | `404` | Wrong URL or legacy endpoint |
 | `INTERNAL_ERROR` | `500` | Required backend dependency is missing or another internal failure occurred |
 
-Example error envelope:
+Example error envelope (`status` is the HTTP status, also inside a stream's `error` event):
 
 ```json
 {
   "error": "Request failed",
   "code": "COLLECTION_FORBIDDEN",
   "message": "Collection access forbidden",
+  "status": 403,
   "requestId": "req_123",
   "details": {
     "collectionId": "col_123"

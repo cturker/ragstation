@@ -121,12 +121,47 @@ Server facts a client needs to build its UI, so it never keeps its own copy of t
   "distanceMetrics": ["l2", "cosine", "ip"],
   "servicePresets": [
     { "id": "ollama", "label": "Ollama on this computer", "name": "Ollama", "baseUrl": "http://host.docker.internal:11434/v1", "apiKeyRequired": false, "kinds": ["embedding", "chat"] }
-  ]
+  ],
+  "limits": {
+    "queueTimeoutMs": 30000,
+    "maxConcurrentEmbeddings": 5,
+    "maxConcurrentGenerations": 2,
+    "maxConcurrentIndexJobs": null
+  }
 }
 ```
 
 - `uploads.maxFileSizeBytes` comes from `uploads.maxFileSizeMb`.
+- `limits` are the request limits from the config (`limits.*`): how long a retrieve/query may wait for a free slot, and how many query embeddings and answer generations run at once (shared by every collection and tenant). `maxConcurrentIndexJobs` is `null` while index jobs are not limited (each one starts at once).
 - `servicePresets` are starting points for `POST /v1/admin/embedding-services` and `POST /v1/admin/chat-services` (`kinds` says which fit). Their URLs assume the backend runs in Docker and the service on the same computer; outside Docker use `localhost`.
+
+### `GET /v1/admin/runtime`
+
+What the server is busy with right now, read from its live queues, limits and job runner. Capability: `read` (every role).
+
+```json
+{
+  "embeddingQueues": [
+    {
+      "target": { "provider": "builtin", "model": "onnx-community/embeddinggemma-2-ONNX", "serviceId": null },
+      "state": "ready",
+      "busyWith": "document",
+      "queued": { "query": 1, "document": 3 }
+    }
+  ],
+  "indexJobs": { "running": 1, "queued": 0, "maxConcurrent": null },
+  "limits": [
+    { "kind": "embedding", "target": null, "inUse": 1, "waiting": 0, "limit": 5 },
+    { "kind": "generation", "target": null, "inUse": 0, "waiting": 0, "limit": 2 }
+  ],
+  "uptimeSec": 5321
+}
+```
+
+- `embeddingQueues`: every built-in model this process has started (`state` `loading`, `ready` or `stopped`), what it is embedding now (`busyWith`: `query` = a search, `document` = an index job's batch, `null` = idle) and what waits. Searches go before indexing batches, so a search waits for at most the batch that is running. External embedding services have no queue in the server; their requests only pass `limits`.
+- `indexJobs`: index jobs this server process runs (the CLI indexer runs in its own process and is not counted). `queued` is `0` and `maxConcurrent` `null` while jobs are not limited.
+- `limits`: the query embedding and answer generation slots. `target: null` means the limit is shared by every embedding (or chat) target and tenant.
+- Built-in models and limits are shared by every tenant, so they appear as counts; the response never names another tenant's collections, jobs or services.
 
 ### `GET /v1/admin/models`
 

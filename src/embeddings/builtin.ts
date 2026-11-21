@@ -15,12 +15,37 @@ import { closeBuiltinWorkers, loadBuiltinModelInWorker } from "./builtinWorkerHo
 /** Query embeddings (searches) go before queued document batches (indexing). */
 export type EmbedPriority = "query" | "document";
 
+/** Why an embedding request cannot start right away. */
+export type EmbeddingWaitReason = "indexing" | "other_requests" | "model_loading";
+
+export type EmbedOptions = {
+  priority?: EmbedPriority;
+  /** Called once if the request has to wait in the model's queue, with what it waits for. */
+  onWaiting?: (reason: Exclude<EmbeddingWaitReason, "model_loading">) => void;
+  /** Called when the model starts on this request. */
+  onStart?: () => void;
+};
+
+/** A model's queue (worker models only). */
+export type BuiltinModelQueueStatus = {
+  busyWith: EmbedPriority | null;
+  queued: { query: number; document: number };
+};
+
 export type LoadedBuiltinModel = {
   /** Returns one vector per input text. */
-  embed(texts: string[], options?: { priority?: EmbedPriority }): Promise<number[][]>;
+  embed(texts: string[], options?: EmbedOptions): Promise<number[][]>;
+  /** The model's queue; in-process models (no queue) leave it out. */
+  status?(): BuiltinModelQueueStatus;
   /** Called when the model can no longer be used (its worker stopped), so the next request loads it again. */
   onStopped?(listener: () => void): void;
   close?(): Promise<void>;
+};
+
+/** Stage callbacks for one query embedding (see BuiltinEmbeddings.embedQuery). */
+export type QueryEmbeddingHooks = {
+  onWaiting?: (reason: EmbeddingWaitReason) => void;
+  onStart?: () => void;
 };
 
 export type BuiltinModelLoader = (spec: BuiltinEmbeddingModelSpec, cacheDir: string) => Promise<LoadedBuiltinModel>;
@@ -109,24 +134,61 @@ export function normalizeVector(vector: number[]): number[] {
 /** One load per model and cache folder; concurrent requests wait for the same download. */
 const loadedModels = new Map<string, Promise<LoadedBuiltinModel>>();
 
+type ModelState = { model: string; cacheDir: string; state: "loading" | "ready" | "stopped"; loaded?: LoadedBuiltinModel };
+/** What each model is doing, for GET /v1/admin/runtime (the same objects loadOnce uses, no copy). */
+const modelStates = new Map<string, ModelState>();
+
 /** Forgets loaded models and stops their workers (tests). */
 export function clearLoadedBuiltinModels(): void {
   loadedModels.clear();
+  modelStates.clear();
   void closeBuiltinWorkers();
 }
 
 /** Stops every built-in model worker (server shutdown). Requests still waiting are rejected. */
 export async function closeBuiltinModels(): Promise<void> {
   loadedModels.clear();
+  modelStates.clear();
   await closeBuiltinWorkers();
+}
+
+export type BuiltinModelRuntimeState = {
+  model: string;
+  state: "loading" | "ready" | "stopped";
+  busyWith: EmbedPriority | null;
+  queued: { query: number; document: number };
+};
+
+/** Every built-in model this process has started, with its queue. */
+export function builtinModelRuntimeStates(): BuiltinModelRuntimeState[] {
+  return [...modelStates.values()].map((entry) => {
+    const status = entry.state === "ready" ? entry.loaded?.status?.() : undefined;
+    return {
+      model: entry.model,
+      state: entry.state,
+      busyWith: status?.busyWith ?? null,
+      queued: status?.queued ?? { query: 0, document: 0 },
+    };
+  });
+}
+
+function isModelReady(spec: BuiltinEmbeddingModelSpec, cacheDir: string): boolean {
+  return modelStates.get(`${cacheDir}|${spec.id}`)?.state === "ready";
 }
 
 function loadOnce(spec: BuiltinEmbeddingModelSpec, cacheDir: string, loader: BuiltinModelLoader): Promise<LoadedBuiltinModel> {
   const key = `${cacheDir}|${spec.id}`;
   let pending = loadedModels.get(key);
   if (!pending) {
-    pending = loader(spec, cacheDir).catch((error: unknown) => {
+    const entry: ModelState = { model: spec.id, cacheDir, state: "loading" };
+    modelStates.set(key, entry);
+    pending = loader(spec, cacheDir).then((model) => {
+      entry.state = "ready";
+      entry.loaded = model;
+      return model;
+    }, (error: unknown) => {
       loadedModels.delete(key); // allow a retry after a failed download
+      if (modelStates.get(key) === entry) modelStates.delete(key);
       const message = error instanceof Error ? error.message : String(error);
       throw new BuiltinModelLoadError(`Built-in embedding model ${spec.id} could not be loaded: ${message}`, spec.id);
     });
@@ -135,6 +197,8 @@ function loadOnce(spec: BuiltinEmbeddingModelSpec, cacheDir: string, loader: Bui
     const loaded = pending;
     loaded.then((model) => model.onStopped?.(() => {
       if (loadedModels.get(key) === loaded) loadedModels.delete(key);
+      entry.state = "stopped";
+      entry.loaded = undefined;
     }), () => undefined);
   }
   return pending;
@@ -178,9 +242,20 @@ export class BuiltinEmbeddings extends Embeddings {
     return vectors;
   }
 
-  async embedQuery(text: string): Promise<number[]> {
+  /**
+   * `hooks` (optional, used by retrieve/query to report their stage) say when the request has to wait (for the
+   * model to load, for an indexing batch, for other searches) and when the model starts on it.
+   */
+  async embedQuery(text: string, hooks: QueryEmbeddingHooks = {}): Promise<number[]> {
+    if (hooks.onWaiting && !isModelReady(this.spec, this.cacheDir)) hooks.onWaiting("model_loading");
     const model = await loadOnce(this.spec, this.cacheDir, this.loader);
-    const [vector] = await model.embed([`${this.spec.queryPrefix}${text}`], { priority: "query" });
+    // A model without a queue (in-process) starts right away.
+    const queued = typeof model.status === "function";
+    if (!queued) hooks.onStart?.();
+    const [vector] = await model.embed([`${this.spec.queryPrefix}${text}`], {
+      priority: "query",
+      ...(queued ? { onWaiting: hooks.onWaiting, onStart: hooks.onStart } : {}),
+    });
     return normalizeVector(vector);
   }
 }

@@ -1,0 +1,349 @@
+import assert from "node:assert/strict";
+import type { Server } from "node:http";
+import type { AddressInfo } from "node:net";
+import { after, afterEach, before, describe, it, mock } from "node:test";
+import { Chroma } from "@langchain/community/vectorstores/chroma";
+import { ChatOpenAICompletions } from "@langchain/openai";
+import { ChromaClient } from "chromadb";
+import { createApp, type AppDependencies } from "../../src/app.js";
+import { createSqliteCollectionRegistry } from "../../src/collections/sqliteRegistry.js";
+import type { CollectionRegistry, RagCollection } from "../../src/collections/types.js";
+import { config as loadedConfig, type ResolvedConfig } from "../../src/config.js";
+import { BuiltinEmbeddings, type QueryEmbeddingHooks } from "../../src/embeddings/builtin.js";
+import { HttpError } from "../../src/http/errors.js";
+import type { OperationalLogEvent } from "../../src/observability/logger.js";
+
+// The real retrieveSources / answerQuestion run here; only the edges are stubbed: Chroma, the built-in query
+// embedding and the chat LLM. Nothing touches the network or downloads a model.
+const MODEL = "onnx-community/embeddinggemma-2-ONNX";
+const baseConfig: ResolvedConfig = {
+  ...loadedConfig,
+  chat: {
+    enabled: true,
+    baseUrl: "http://chat.test/v1",
+    model: "test-chat-model",
+    apiKey: "test-key",
+    apiKeySource: "env",
+    temperature: undefined,
+    maxTokens: undefined,
+    maxContextTokens: undefined,
+  },
+  rateLimitEnabled: false,
+  includeDebugTimings: false,
+  adminAuth: { ...loadedConfig.adminAuth, enabled: false },
+};
+
+const collection = {
+  id: "docs",
+  displayName: "Docs",
+  status: "ready",
+  activePhysicalCollection: "docs_v1",
+  activeVersion: "v1",
+  retrievalK: 3,
+  retrievalDistanceThreshold: 1.2,
+  embeddingProvider: "builtin",
+  embeddingModel: MODEL,
+  activeEmbeddingProvider: "builtin",
+  activeEmbeddingModel: MODEL,
+} as unknown as RagCollection;
+
+/** How the stubbed query embedding behaves in the current test. */
+let embedQuery: (text: string, hooks: QueryEmbeddingHooks) => Promise<number[]>;
+let searchError: Error | null = null;
+const operationalLogs: OperationalLogEvent[] = [];
+let registry: CollectionRegistry;
+
+mock.method(BuiltinEmbeddings.prototype, "embedQuery", async (text: string, hooks: QueryEmbeddingHooks = {}) => embedQuery(text, hooks));
+mock.method(ChromaClient.prototype, "getCollection", async () => ({ count: async () => 2 }) as any);
+mock.method(Chroma.prototype, "similaritySearchVectorWithScore", async () => {
+  if (searchError) throw searchError;
+  return [[{ metadata: { documentId: "a", chunkIndex: 0 }, pageContent: "Alpha is the first letter." }, 0.2]] as any;
+});
+let invoke: () => Promise<unknown> = async () => ({ content: "Alpha." });
+mock.method(ChatOpenAICompletions.prototype, "invoke", async () => invoke() as any);
+
+const defaultEmbedQuery = async (_text: string, hooks: QueryEmbeddingHooks) => {
+  hooks.onStart?.();
+  return [0.1, 0.2, 0.3];
+};
+
+async function startApp(overrides: Partial<ResolvedConfig> = {}, deps: Partial<AppDependencies> = {}) {
+  const app = createApp({
+    runtimeConfig: { ...baseConfig, ...overrides },
+    registry,
+    logEvent: (event) => { operationalLogs.push(event); },
+    ragHandlers: {
+      resolveReadableCollection: async (req) => {
+        if (req.params.collectionId !== collection.id) throw new HttpError(404, "COLLECTION_NOT_FOUND", "Collection not found");
+        return collection;
+      },
+    },
+    ...deps,
+  });
+  const server: Server = await new Promise((resolve) => { const s = app.listen(0, () => resolve(s)); });
+  const { port } = server.address() as AddressInfo;
+  return { server, baseUrl: `http://127.0.0.1:${port}` };
+}
+
+let main: { server: Server; baseUrl: string };
+
+before(async () => {
+  registry = createSqliteCollectionRegistry({ dbPath: ":memory:" });
+  main = await startApp();
+});
+
+afterEach(() => {
+  embedQuery = defaultEmbedQuery;
+  searchError = null;
+});
+
+after(async () => {
+  await new Promise<void>((resolve) => main.server.close(() => resolve()));
+  registry.close?.();
+});
+
+embedQuery = defaultEmbedQuery;
+
+function post(baseUrl: string, path: string, body: unknown, stream = false) {
+  return fetch(`${baseUrl}${path}`, {
+    method: "POST",
+    headers: { "content-type": "application/json", ...(stream ? { accept: "text/event-stream" } : {}) },
+    body: JSON.stringify(body),
+  });
+}
+
+/** Reads a whole text/event-stream response into its events. */
+async function readEvents(response: Response): Promise<Array<{ event: string; data: any }>> {
+  const text = await response.text();
+  return text
+    .split("\n\n")
+    .map((block) => block.trim())
+    .filter((block) => block && !block.startsWith(":"))
+    .map((block) => {
+      const event = /^event: (.*)$/m.exec(block)?.[1] ?? "message";
+      const data = JSON.parse(/^data: (.*)$/m.exec(block)?.[1] ?? "null");
+      return { event, data };
+    });
+}
+
+function assertTimings(timings: any, keys: string[]) {
+  assert.ok(timings && typeof timings === "object", "timings are returned");
+  assert.deepEqual(Object.keys(timings).sort(), [...keys].sort());
+  for (const key of keys) assert.ok(Number.isInteger(timings[key]) && timings[key] >= 0, `${key} = ${timings[key]}`);
+  assert.ok(timings.totalMs >= timings.queueMs + timings.embeddingMs + timings.searchMs - 1);
+}
+
+const RETRIEVE_TIMINGS = ["queueMs", "embeddingMs", "searchMs", "totalMs"];
+const QUERY_TIMINGS = [...RETRIEVE_TIMINGS, "generationQueueMs", "generationMs"];
+
+describe("retrieve and query report their stages and timings", () => {
+  it("JSON mode: the response is unchanged and adds timings (also in the operational log)", async () => {
+    const response = await post(main.baseUrl, "/v1/rag/collections/docs/retrieve", { question: "What is alpha?" });
+    assert.equal(response.status, 200);
+    assert.match(response.headers.get("content-type") ?? "", /application\/json/);
+    const body = await response.json() as any;
+    assert.equal(body.question, "What is alpha?");
+    assert.equal(body.k, 3);
+    assert.equal(body.sourceCount, 1);
+    assert.equal(body.collectionId, "docs");
+    assert.equal(body.embeddingModel, MODEL);
+    assertTimings(body.timings, RETRIEVE_TIMINGS);
+
+    const log = operationalLogs.filter((event) => event.operation === "retrieve" && event.status === "succeeded" && event.details?.timings).at(-1);
+    assert.ok(log, "the retrieve log has the timings");
+    assertTimings(log.details!.timings, RETRIEVE_TIMINGS);
+
+    const query = await post(main.baseUrl, "/v1/rag/collections/docs/query", { question: "What is alpha?" });
+    assert.equal(query.status, 200);
+    const answer = await query.json() as any;
+    assert.equal(answer.answer, "Alpha.");
+    assertTimings(answer.timings, QUERY_TIMINGS);
+  });
+
+  it("stream mode: stage events in order, then the same body as JSON mode", async () => {
+    const response = await post(main.baseUrl, "/v1/rag/collections/docs/retrieve", { question: "What is alpha?" }, true);
+    assert.equal(response.status, 200);
+    assert.match(response.headers.get("content-type") ?? "", /text\/event-stream/);
+    const events = await readEvents(response);
+    assert.deepEqual(events.map((event) => event.event), ["stage", "stage", "result"]);
+    assert.deepEqual(events.slice(0, 2).map((event) => event.data), [{ stage: "embedding" }, { stage: "searching" }]);
+
+    const json = await (await post(main.baseUrl, "/v1/rag/collections/docs/retrieve", { question: "What is alpha?" })).json() as any;
+    const result = events[2].data;
+    assert.deepEqual(Object.keys(result).sort(), Object.keys(json).sort());
+    assert.deepEqual({ ...result, timings: undefined }, { ...json, timings: undefined });
+    assertTimings(result.timings, RETRIEVE_TIMINGS);
+  });
+
+  it("stream mode, query: embedding, searching, generating, then the answer", async () => {
+    const response = await post(main.baseUrl, "/v1/rag/collections/docs/query", { question: "What is alpha?" }, true);
+    const events = await readEvents(response);
+    assert.deepEqual(events.map((event) => event.data?.stage ?? event.event), ["embedding", "searching", "generating", "result"]);
+    assert.equal(events.at(-1)!.data.answer, "Alpha.");
+    assertTimings(events.at(-1)!.data.timings, QUERY_TIMINGS);
+  });
+
+  it("says what a queued request waits for (an indexing batch on the same model)", async () => {
+    embedQuery = async (_text, hooks) => {
+      hooks.onWaiting?.("indexing");
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      hooks.onStart?.();
+      return [0.1, 0.2, 0.3];
+    };
+    const events = await readEvents(await post(main.baseUrl, "/v1/rag/collections/docs/retrieve", { question: "q" }, true));
+    assert.deepEqual(events.map((event) => event.data && event.event === "stage" ? event.data : event.event), [
+      { stage: "queued", waitingFor: "indexing" },
+      { stage: "embedding" },
+      { stage: "searching" },
+      "result",
+    ]);
+    assert.ok(events.at(-1)!.data.timings.queueMs >= 25, "the wait is counted as queue time");
+  });
+
+  it("an error is the same envelope in both modes; the stream ends with it", async () => {
+    searchError = new Error("Collection expecting embedding with dimension of 768, got 1024");
+    const jsonResponse = await post(main.baseUrl, "/v1/rag/collections/docs/retrieve", { question: "q" });
+    assert.equal(jsonResponse.status, 409);
+    const jsonBody = await jsonResponse.json() as any;
+    assert.equal(jsonBody.code, "EMBEDDING_DIMENSION_MISMATCH");
+    assert.equal(jsonBody.status, 409);
+
+    const streamResponse = await post(main.baseUrl, "/v1/rag/collections/docs/retrieve", { question: "q" }, true);
+    assert.equal(streamResponse.status, 200);
+    const events = await readEvents(streamResponse);
+    const last = events.at(-1)!;
+    assert.equal(last.event, "error");
+    assert.deepEqual({ ...last.data, requestId: undefined }, { ...jsonBody, requestId: undefined });
+
+    const log = operationalLogs.filter((event) => event.operation === "retrieve" && event.details?.stream).at(-1);
+    assert.equal(log?.status, "failed", "the request log counts a streamed error as a failure");
+    assert.equal(log?.details?.statusCode, 409);
+  });
+
+  it("errors found before the work starts stay normal HTTP errors in stream mode", async () => {
+    const missing = await post(main.baseUrl, "/v1/rag/collections/missing/retrieve", { question: "q" }, true);
+    assert.equal(missing.status, 404);
+    assert.match(missing.headers.get("content-type") ?? "", /application\/json/);
+    assert.equal((await missing.json() as any).code, "COLLECTION_NOT_FOUND");
+
+    const invalid = await post(main.baseUrl, "/v1/rag/collections/docs/retrieve", { question: "" }, true);
+    assert.equal(invalid.status, 400);
+    assert.equal((await invalid.json() as any).status, 400);
+  });
+});
+
+describe("a request that waits too long for a slot gets 503 with Retry-After", () => {
+  it("queueTimeoutMs bounds the wait, in JSON and stream mode; /runtime shows the slots", async () => {
+    let releaseFirst!: () => void;
+    const firstStarted = new Promise<void>((started) => {
+      embedQuery = async (_text, hooks) => {
+        hooks.onStart?.();
+        started();
+        await new Promise<void>((resolve) => { releaseFirst = resolve; });
+        embedQuery = defaultEmbedQuery;
+        return [0.1, 0.2, 0.3];
+      };
+    });
+    const busy = await startApp({ maxConcurrentEmbeddings: 1, queueTimeoutMs: 100 }, {
+      jobRunner: {
+        start: () => {},
+        abort: async () => {},
+        drain: async () => {},
+        shutdown: async () => {},
+        status: () => ({ running: 1, queued: 0, maxConcurrent: null }),
+      },
+    });
+    try {
+      const first = post(busy.baseUrl, "/v1/rag/collections/docs/retrieve", { question: "holds the only slot" });
+      await firstStarted;
+
+      const runtime = await (await fetch(`${busy.baseUrl}/v1/admin/runtime`)).json() as any;
+      assert.deepEqual(Object.keys(runtime).sort(), ["embeddingQueues", "indexJobs", "limits", "uptimeSec"]);
+      assert.ok(Array.isArray(runtime.embeddingQueues));
+      assert.deepEqual(runtime.indexJobs, { running: 1, queued: 0, maxConcurrent: null });
+      assert.deepEqual(runtime.limits.find((limit: any) => limit.kind === "embedding"), {
+        kind: "embedding",
+        target: null,
+        inUse: 1,
+        waiting: 0,
+        limit: 1,
+      });
+      assert.ok(Number.isInteger(runtime.uptimeSec));
+
+      const rejected = await post(busy.baseUrl, "/v1/rag/collections/docs/retrieve", { question: "waits" });
+      assert.equal(rejected.status, 503);
+      assert.equal(rejected.headers.get("retry-after"), "5");
+      const body = await rejected.json() as any;
+      assert.equal(body.code, "MODEL_BACKPRESSURE");
+      assert.equal(body.details.stage, "queued");
+      assert.ok(body.details.waitedMs >= 90, `waitedMs ${body.details.waitedMs}`);
+      assert.equal(body.details.retryAfterSeconds, 5);
+
+      const streamed = await readEvents(await post(busy.baseUrl, "/v1/rag/collections/docs/retrieve", { question: "waits" }, true));
+      assert.deepEqual(streamed[0], { event: "stage", data: { stage: "queued", waitingFor: "other_requests" } });
+      assert.equal(streamed.at(-1)!.event, "error");
+      assert.equal(streamed.at(-1)!.data.status, 503);
+      assert.equal(streamed.at(-1)!.data.details.stage, "queued");
+
+      releaseFirst();
+      assert.equal((await first).status, 200, "the request holding the slot still finishes");
+    } finally {
+      releaseFirst?.();
+      await new Promise<void>((resolve) => busy.server.close(() => resolve()));
+    }
+  });
+});
+
+describe("waiting for the chat LLM", () => {
+  it("reports generation_queued and answers 503 when the wait exceeds queueTimeoutMs", async () => {
+    let releaseFirst!: () => void;
+    const firstGenerating = new Promise<void>((started) => {
+      invoke = async () => {
+        started();
+        await new Promise<void>((resolve) => { releaseFirst = resolve; });
+        invoke = async () => ({ content: "Alpha." });
+        return { content: "Alpha." };
+      };
+    });
+    const busy = await startApp({ maxConcurrentGenerations: 1, queueTimeoutMs: 100 });
+    try {
+      const first = post(busy.baseUrl, "/v1/rag/collections/docs/query", { question: "holds the chat slot" });
+      await firstGenerating;
+      const events = await readEvents(await post(busy.baseUrl, "/v1/rag/collections/docs/query", { question: "waits" }, true));
+      assert.deepEqual(events.map((event) => event.event === "stage" ? event.data : event.event), [
+        { stage: "embedding" },
+        { stage: "searching" },
+        { stage: "generation_queued", waitingFor: "other_requests" },
+        "error",
+      ]);
+      const error = events.at(-1)!.data;
+      assert.equal(error.status, 503);
+      assert.equal(error.code, "MODEL_BACKPRESSURE");
+      assert.equal(error.details.stage, "generation_queued");
+      assert.ok(error.details.waitedMs >= 90);
+      releaseFirst();
+      assert.equal((await first).status, 200);
+    } finally {
+      releaseFirst?.();
+      await new Promise<void>((resolve) => busy.server.close(() => resolve()));
+    }
+  });
+});
+
+describe("GET /v1/admin/runtime", () => {
+  it("never names another tenant's services", async () => {
+    await registry.createEmbeddingService(
+      { tenantId: "tenant-b", userId: "admin", requestId: "r" },
+      { displayName: "Tenant B private service", baseUrl: "http://b.test/v1" },
+    );
+    const response = await fetch(`${main.baseUrl}/v1/admin/runtime`, { headers: { "x-tenant-id": "tenant-a" } });
+    assert.equal(response.status, 200);
+    const text = await response.text();
+    assert.ok(!text.includes("Tenant B private service"));
+    assert.ok(!text.includes("b.test"));
+    const body = JSON.parse(text);
+    // Without a job runner nothing is running; the limits are always listed.
+    assert.deepEqual(body.indexJobs, { running: 0, queued: 0, maxConcurrent: null });
+    assert.deepEqual(body.limits.map((limit: any) => limit.kind), ["embedding", "generation"]);
+  });
+});

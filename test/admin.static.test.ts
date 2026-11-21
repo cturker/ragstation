@@ -429,6 +429,25 @@ describe("admin panel static contract", () => {
     }
   });
 
+  it("shows the stage the server reports for retrieve/query and its timings, without computing them", async () => {
+    const js = await readAdminScripts();
+    const playground = await readAdminFile("js/views/playground.js");
+    // The playground asks for the stage stream and shows what the server says it is doing.
+    assert.ok(js.includes('requestHeaders(url, fetchInit, "text/event-stream")'), "Stream requests ask for text/event-stream");
+    assert.ok(playground.includes("apiStreamRequest(collectionRetrieveUrl") && playground.includes("apiStreamRequest(collectionQueryUrl"));
+    assert.ok(playground.includes("processing.textContent = describeStage(event)"));
+    // The generic slow notice is only a fallback for when no stage arrived.
+    assert.ok(playground.includes("if (!stageSeen) processing.textContent"));
+    // Timings are shown as the server reports them: no sums or differences in the panel.
+    assert.ok(playground.includes("data?.timings"));
+    assert.ok(!/timings\.[a-zA-Z]+\s*[-+]/.test(js) && !/[-+]\s*timings\./.test(js), "The panel should not do arithmetic on timings");
+    assert.ok(!js.includes("Date.now() - started"), "The panel should not time requests itself");
+    // The health view shows the server's current load from GET /v1/admin/runtime.
+    const health = await readAdminFile("js/views/health.js");
+    assert.ok(health.includes("`${API.admin}/runtime`") && health.includes("renderRuntimeCard(grid, state.runtime)"));
+    assert.ok(!/queued\.query\s*\+|queued\.document\s*\+/.test(health), "The panel should not add up queue counts");
+  });
+
   it("works offline: no CDN, the Tailwind CSS is built locally", async () => {
     const html = await readAdminFile("index.html");
     assert.ok(!html.includes("cdn.tailwindcss.com"));

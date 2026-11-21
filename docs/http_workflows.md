@@ -91,7 +91,41 @@ curl.exe -s `
   "$BASE_URL/v1/rag/collections/$COLLECTION_ID/retrieve"
 ```
 
-The response JSON includes the effective `embeddingProvider` and `embeddingModel` used for retrieval (always the pair the collection's active index was built with).
+The response JSON includes the effective `embeddingProvider` and `embeddingModel` used for retrieval (always the pair the collection's active index was built with), and `timings` (where the time went).
+
+To follow the request while it runs, ask for the stage stream (`-N` turns off curl's buffering):
+
+```powershell
+curl.exe -s -N `
+  -X POST `
+  -H "content-type: application/json" `
+  -H "accept: text/event-stream" `
+  -H "x-tenant-id: $TENANT_ID" `
+  -d '{"question":"What rulings exist on this topic?"}' `
+  "$BASE_URL/v1/rag/collections/$COLLECTION_ID/retrieve"
+```
+
+```text
+event: stage
+data: {"stage":"queued","waitingFor":"indexing"}
+
+event: stage
+data: {"stage":"embedding"}
+
+event: stage
+data: {"stage":"searching"}
+
+event: result
+data: {"question":"What rulings exist on this topic?", ... ,"timings":{"queueMs":812,"embeddingMs":95,"searchMs":14,"totalMs":930}}
+```
+
+`waitingFor: "indexing"` means the embedding model was busy with an index job's batch. The stream ends with one `result` or one `error` event (the same error envelope as without the stream). `/query` streams the same way, with `generation_queued` and `generating` after `searching`.
+
+To see what the server is busy with (embedding queues, index jobs, slots in use):
+
+```powershell
+curl.exe -s "$BASE_URL/v1/admin/runtime"
+```
 
 Embedding-specific failures (also possible on `/query`):
 

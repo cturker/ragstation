@@ -4,8 +4,19 @@ import { emitOperationalLog, type OperationalLogSink } from "../observability/lo
 import { JobInterruptedError, runIndexJob } from "./jobs.js";
 import { isTimeoutOrAbortError } from "../observability/timeout.js";
 
+export type IndexJobRunnerStatus = {
+  /** Jobs this process is running now. */
+  running: number;
+  /** Jobs waiting for a free slot (always 0 while every job starts at once). */
+  queued: number;
+  /** Concurrent job limit; null while jobs are not limited. */
+  maxConcurrent: number | null;
+};
+
 export interface IndexJobRunner {
   start(jobId: string): void;
+  /** Counts for GET /v1/admin/runtime (optional so test doubles can leave it out). */
+  status?(): IndexJobRunnerStatus;
   abort(jobId: string): Promise<void>;
   drain(): Promise<void>;
   shutdown(): Promise<void>;
@@ -64,6 +75,9 @@ export function createIndexJobRunner(deps: {
   }
 
   return {
+    status() {
+      return { running: runningPromises.size, queued: 0, maxConcurrent: null };
+    },
     start(jobId: string) {
       if (isShuttingDown) {
         throw new Error("Job runner is shutting down.");

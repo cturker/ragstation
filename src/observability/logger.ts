@@ -104,6 +104,8 @@ export function createOperationalHttpLogger(logEvent: OperationalLogSink): (req:
 
     res.on("finish", () => {
       const context = res.locals.requestContext as RequestContext | undefined;
+      // A text/event-stream response is 200 even when the request failed; the error event's status counts.
+      const statusCode = typeof res.locals.streamStatusCode === "number" ? res.locals.streamStatusCode : res.statusCode;
       emitOperationalLog(logEvent, {
         requestId: context?.requestId,
         tenantId: context?.tenantId,
@@ -112,13 +114,14 @@ export function createOperationalHttpLogger(logEvent: OperationalLogSink): (req:
         physicalCollection: res.locals.physicalCollection,
         jobId: res.locals.jobId ?? target.jobId,
         operation: target.operation,
-        status: res.statusCode >= 400 ? "failed" : "succeeded",
+        status: statusCode >= 400 ? "failed" : "succeeded",
         latencyMs: Date.now() - startedAt,
         errorCode: res.locals.errorCode,
         details: {
           method: req.method,
           path: req.path,
-          statusCode: res.statusCode,
+          statusCode,
+          ...(res.locals.stageStream ? { stream: true } : {}),
         },
       });
     });

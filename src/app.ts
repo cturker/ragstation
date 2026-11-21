@@ -34,6 +34,7 @@ import {
   answerQuestion,
   checkChromaHealth,
   retrieveSources,
+  type RetrievalResult,
 } from "./rag.js";
 import { checkEmbeddingTarget, defaultEmbeddingTarget, listConnectionModels, listEmbeddingModels } from "./embeddings/index.js";
 import type { IndexJobRunner } from "./indexing/jobRunner.js";
@@ -46,7 +47,11 @@ export type AppDependencies = {
   rateLimiter?: RequestRateLimiter;
   adminAuth?: ReturnType<typeof createAdminAuthService>;
   ragHandlers?: {
-    retrieveSources?: typeof retrieveSources;
+    /** Test doubles may leave out `timings`; the real retrieveSources always returns them. */
+    retrieveSources?: (
+      question: string,
+      options: Parameters<typeof retrieveSources>[1],
+    ) => Promise<RetrievalResult>;
     answerQuestion?: typeof answerQuestion;
     resolveReadableCollection?: typeof resolveReadableCollection;
   };
@@ -105,6 +110,7 @@ type ReadyOperationsSummary = SystemOperationsAggregateSummary & {
     concurrency: {
       maxConcurrentEmbeddings: number;
       maxConcurrentGenerations: number;
+      queueTimeoutMs: number;
     };
     timeouts: {
       readinessMs: number;
@@ -208,6 +214,7 @@ function buildReadyOperationsSummary(
       concurrency: {
         maxConcurrentEmbeddings: runtimeConfig.maxConcurrentEmbeddings,
         maxConcurrentGenerations: runtimeConfig.maxConcurrentGenerations,
+        queueTimeoutMs: runtimeConfig.queueTimeoutMs,
       },
       timeouts: {
         readinessMs: runtimeConfig.readyTimeoutMs,

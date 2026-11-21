@@ -58,6 +58,8 @@ import {
   type RejectedUpload,
 } from "../documents/collectionFiles.js";
 import { SUPPORTED_EXTENSIONS } from "../ingestion/pipeline.js";
+import { concurrencyLimitStates } from "../rag.js";
+import { builtinModelRuntimeStates } from "../embeddings/builtin.js";
 import { EMBEDDING_PROVIDERS } from "../embeddings/models.js";
 import { SERVICE_PRESETS } from "../providers/presets.js";
 import { appVersion } from "../version.js";
@@ -658,6 +660,36 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
         embeddingProviders: [...EMBEDDING_PROVIDERS],
         distanceMetrics: [...DISTANCE_METRICS],
         servicePresets: SERVICE_PRESETS,
+        limits: {
+          queueTimeoutMs: runtimeConfig.queueTimeoutMs,
+          maxConcurrentEmbeddings: runtimeConfig.maxConcurrentEmbeddings,
+          maxConcurrentGenerations: runtimeConfig.maxConcurrentGenerations,
+          // null: index jobs are not limited yet, each one starts at once.
+          maxConcurrentIndexJobs: null,
+        },
+      });
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  // What the server is busy with right now: the built-in embedding models' queues, index jobs and the embedding /
+  // generation limits. Read from the live queues, semaphores and job runner (no copy). Built-in models and the
+  // limits are shared by every tenant, so they appear as counts only; nothing names another tenant's collections,
+  // jobs or services.
+  router.get("/runtime", async (_req, res, next) => {
+    try {
+      const jobs = deps.jobRunner?.status?.() ?? { running: 0, queued: 0, maxConcurrent: null };
+      res.json({
+        embeddingQueues: builtinModelRuntimeStates().map((model) => ({
+          target: { provider: "builtin", model: model.model, serviceId: null },
+          state: model.state,
+          busyWith: model.busyWith,
+          queued: model.queued,
+        })),
+        indexJobs: jobs,
+        limits: concurrencyLimitStates(runtimeConfig),
+        uptimeSec: Math.floor(process.uptime()),
       });
     } catch (error) {
       next(error);

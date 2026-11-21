@@ -12,14 +12,37 @@ Running the backend day to day: health checks, limits, logs, index lifecycle and
 ## Limits
 
 - Rate limiting (on by default): `rateLimit.windowMs` / `rateLimit.maxRequestsPerWindow` per tenant, user, collection and operation, for query, retrieve and re-index. Over the limit the API returns `429 RATE_LIMIT_EXCEEDED` with `Retry-After` and `X-RateLimit-*` headers.
-- Concurrency: `limits.maxConcurrentEmbeddings` and `limits.maxConcurrentGenerations` cap parallel embedding and chat calls; requests that wait too long return `503 MODEL_BACKPRESSURE`.
+- Concurrency: `limits.maxConcurrentEmbeddings` and `limits.maxConcurrentGenerations` cap parallel query embeddings and chat calls. A request that waits longer than `limits.queueTimeoutMs` (default 30 s) for a slot returns `503 MODEL_BACKPRESSURE` with `Retry-After`; see [Concurrency model](#concurrency-model).
 - JSON request bodies are limited to 1 MB. Document uploads (`POST /v1/admin/collections/:id/files`) are multipart: each file up to `uploads.maxFileSizeMb` (default 50 MB), at most 20 files per request; files are streamed to disk, not held in memory.
 - Rate limits and admin sessions are kept in memory, so they assume a single backend instance.
 
 ## Logs and debug timings
 
 - Every request gets a request id (`x-request-id`, generated if missing), returned in errors and written to the structured operational log, which is also stored in the registry (`operational_logs`). The admin panel's audit log shows the persisted history.
+- Every query and retrieve response has `timings` (`queueMs`, `embeddingMs`, `searchMs`, plus `generationQueueMs` and `generationMs` for query, and `totalMs`); the operational log stores them in `details.timings`. With `Accept: text/event-stream` the request also reports its stage while it runs ([user API](./user_api_endpoints.md#request-stages-and-timings)).
 - Set `observability.includeDebugTimings: true` to add `debug.latency` (`retrievalMs`, `generationMs`, `totalMs`) to query and retrieve responses; it is `false` by default.
+- `GET /v1/admin/runtime` shows what the server is busy with right now: the built-in models' queues, running index jobs and the slots in use. The admin panel shows it in the Health view.
+
+## Concurrency model
+
+What one backend process guarantees today when several collections, users and jobs share it, and what it does not. This section is updated as the concurrency work continues.
+
+**Guaranteed**
+
+- Collections are isolated as data: each has its own Chroma collections, and a re-index builds a new version next to the active one (blue/green), so reads keep using the active version until the swap. Deleting or re-indexing one collection never changes another one's data.
+- The HTTP server stays responsive while documents are embedded: built-in models run in a worker thread, so indexing never blocks `/health`, the admin panel or other requests on the main thread.
+- A search on a built-in model goes before queued indexing batches: it waits for at most the batch that is running.
+- A request never waits for a slot without bound: after `limits.queueTimeoutMs` it gets `503 MODEL_BACKPRESSURE` with `Retry-After` and `details: { stage, waitedMs }`.
+- Reads of the same collection do not lock each other. While a collection re-indexes, its reads continue from the active version; uploads and deletes of its documents are refused with `409` until the job ends (by design).
+- A client can see why a request waits (`waitingFor` in the stage stream), where its time went (`timings`) and the current load (`GET /v1/admin/runtime`).
+
+**Not guaranteed yet**
+
+- Zero delay. The CPU, a built-in model (one worker per model) and Chroma are shared: while a collection is indexed with a built-in model, searches on that model wait for the running batch, and concurrent searches are embedded one at a time.
+- Fairness between index jobs: every re-index starts at once, there is no limit on concurrent jobs, and their batches are served in arrival order.
+- Fairness between tenants and services: the embedding and generation limits are shared by every tenant and target.
+- Query priority on external embedding services (Ollama and others): indexing requests and searches reach the service in arrival order.
+- Reading documents (PDF, DOCX, ...) runs on the main thread, so a very large file can delay other requests while it is parsed.
 
 ## Embedding and chat services and their keys
 

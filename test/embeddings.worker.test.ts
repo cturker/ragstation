@@ -9,6 +9,7 @@ import { config } from "../src/config.js";
 import {
   BuiltinEmbeddings,
   BuiltinModelLoadError,
+  builtinModelRuntimeStates,
   clearLoadedBuiltinModels,
   closeBuiltinModels,
   type BuiltinModelLoader,
@@ -78,6 +79,59 @@ describe("built-in embeddings in a worker thread", () => {
     // d1 was already running; the query goes next, before the queued d2 and d3.
     assert.deepEqual(order, ["d1", "q", "d2", "d3"]);
     await model.close?.();
+  });
+
+  it("reports its queue: what it is busy with and how many queries and batches wait", async () => {
+    const model = await fakeLoader({ busyMs: 150 })(spec, freshCacheDir());
+    assert.deepEqual(model.status?.(), { busyWith: null, queued: { query: 0, document: 0 } });
+    const all = [
+      model.embed(["d1"], { priority: "document" }),
+      model.embed(["d2"], { priority: "document" }),
+      model.embed(["q1"], { priority: "query" }),
+    ];
+    assert.deepEqual(model.status?.(), { busyWith: "document", queued: { query: 1, document: 1 } });
+    await Promise.all(all);
+    assert.deepEqual(model.status?.(), { busyWith: null, queued: { query: 0, document: 0 } });
+    await model.close?.();
+  });
+
+  it("tells a waiting query what it waits for and when the model starts on it", async () => {
+    const model = await fakeLoader({ busyMs: 150 })(spec, freshCacheDir());
+    const events: string[] = [];
+    const hooks = (name: string) => ({
+      onWaiting: (reason: string) => { events.push(`${name}:waiting:${reason}`); },
+      onStart: () => { events.push(`${name}:start`); },
+    });
+    const document = model.embed(["d1"], { priority: "document", ...hooks("d1") });
+    const query = model.embed(["q1"], { priority: "query", ...hooks("q1") });
+    const second = model.embed(["q2"], { priority: "query", ...hooks("q2") });
+    await Promise.all([document, query, second]);
+    // d1 starts at once; both queries wait for the indexing batch that is running (q2 also behind q1).
+    assert.deepEqual(events, ["d1:start", "q1:waiting:indexing", "q2:waiting:indexing", "q1:start", "q2:start"]);
+    // Behind a running query, a query waits for other requests.
+    events.length = 0;
+    const first = model.embed(["q3"], { priority: "query", ...hooks("q3") });
+    const next = model.embed(["q4"], { priority: "query", ...hooks("q4") });
+    await Promise.all([first, next]);
+    assert.deepEqual(events, ["q3:start", "q4:waiting:other_requests", "q4:start"]);
+    await model.close?.();
+  });
+
+  it("lists each started model with its state and queue for GET /v1/admin/runtime", async () => {
+    const embeddings = new BuiltinEmbeddings({ model: MODEL, cacheDir: freshCacheDir(), loader: fakeLoader({ busyMs: 200 }), batchSize: 1 });
+    const waits: string[] = [];
+    await embeddings.embedQuery("loads the model", { onWaiting: (reason) => { waits.push(reason); } });
+    assert.deepEqual(waits, ["model_loading"]);
+    const indexing = embeddings.embedDocuments(["a", "b"]);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    const [state] = builtinModelRuntimeStates();
+    assert.equal(state.model, MODEL);
+    assert.equal(state.state, "ready");
+    assert.equal(state.busyWith, "document");
+    const query = embeddings.embedQuery("search while indexing", { onWaiting: (reason) => { waits.push(reason); } });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.deepEqual(waits, ["model_loading", "indexing"]);
+    await Promise.all([indexing, query]);
   });
 
   it("rejects waiting requests when the worker crashes and starts a new one for the next request", async () => {

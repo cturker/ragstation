@@ -13,6 +13,7 @@ import { chatNotConfiguredMessage, isChatTargetReady } from "../chat.js";
 import { resolveChatTarget } from "../chatServices.js";
 import { buildCollectionReadinessPayload } from "./collectionReadiness.js";
 import type { RagCollection } from "../collections/types.js";
+import { openStageStream, wantsStageStream, type StageStream } from "./stageStream.js";
 
 function mapToPublicCollectionDTO(c: RagCollection) {
   return {
@@ -42,6 +43,12 @@ function createRequestAbortSignal(req: Request, res: Response): AbortSignal {
   });
 
   return controller.signal;
+}
+
+/** The same body as JSON, or as the stream's final `result` event. */
+function sendResult(res: Response, stream: StageStream | null, body: unknown): void {
+  if (stream) stream.result(body);
+  else res.json(body);
 }
 
 export function createRagRouter(deps: AppDependencies, runtimeConfig: ResolvedConfig = deps.runtimeConfig ?? config) {
@@ -120,7 +127,10 @@ export function createRagRouter(deps: AppDependencies, runtimeConfig: ResolvedCo
     k: z.number().int().positive().optional(),
   }).strict();
 
+  // With `Accept: text/event-stream` the work is streamed: stage events, then one result or error event.
+  // Errors found before the work starts (body, access, readiness) are normal HTTP errors in both modes.
   router.post("/collections/:collectionId/retrieve", requireRegistry, async (req, res, next) => {
+    let stream: StageStream | null = null;
     try {
       const parsed = retrieveSchema.safeParse(req.body);
       if (!parsed.success) {
@@ -145,6 +155,7 @@ export function createRagRouter(deps: AppDependencies, runtimeConfig: ResolvedCo
       });
       res.locals.collectionId = collection.id;
       res.locals.physicalCollection = collection.activePhysicalCollection;
+      if (wantsStageStream(req)) stream = openStageStream(res);
 
       const result = await retrieve(parsed.data.question, {
         collectionId: collection.id,
@@ -159,10 +170,11 @@ export function createRagRouter(deps: AppDependencies, runtimeConfig: ResolvedCo
         abortSignal,
         includeDebugTimings: runtimeConfig.includeDebugTimings,
         logEvent: deps.logEvent,
+        onStage: stream?.stage,
       });
       const { debug, ...publicResult } = result;
 
-      res.json({
+      sendResult(res, stream, {
         question: parsed.data.question,
         k: parsed.data.k ?? collection.retrievalK,
         sourceCount: publicResult.sources.length,
@@ -176,7 +188,8 @@ export function createRagRouter(deps: AppDependencies, runtimeConfig: ResolvedCo
         ...(runtimeConfig.includeDebugTimings && debug ? { debug } : {}),
       });
     } catch (error) {
-      next(error);
+      if (stream) stream.fail(error);
+      else next(error);
     }
   });
 
@@ -185,6 +198,7 @@ export function createRagRouter(deps: AppDependencies, runtimeConfig: ResolvedCo
   }).strict();
 
   router.post("/collections/:collectionId/query", requireRegistry, async (req, res, next) => {
+    let stream: StageStream | null = null;
     try {
       const context = res.locals.requestContext as RequestContext;
       // Answer generation is optional; without a chat LLM the API is retrieve-only. The chat LLM is the
@@ -215,6 +229,7 @@ export function createRagRouter(deps: AppDependencies, runtimeConfig: ResolvedCo
         context,
         target: activeEmbeddingTarget(collection),
       });
+      if (wantsStageStream(req)) stream = openStageStream(res);
 
       const result = await answer(parsed.data.question, {
         collectionId: collection.id,
@@ -230,10 +245,11 @@ export function createRagRouter(deps: AppDependencies, runtimeConfig: ResolvedCo
         abortSignal,
         includeDebugTimings: runtimeConfig.includeDebugTimings,
         logEvent: deps.logEvent,
+        onStage: stream?.stage,
       });
       const { debug, chatModel, chatServiceId, embeddingProvider, embeddingModel, ...publicResult } = result;
 
-      res.json({
+      sendResult(res, stream, {
         ...publicResult,
         collectionId: collection.id,
         collectionDisplayName: collection.displayName,
@@ -246,7 +262,8 @@ export function createRagRouter(deps: AppDependencies, runtimeConfig: ResolvedCo
         ...(runtimeConfig.includeDebugTimings && debug ? { debug } : {}),
       });
     } catch (error) {
-      next(error);
+      if (stream) stream.fail(error);
+      else next(error);
     }
   });
 

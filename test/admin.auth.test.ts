@@ -410,6 +410,13 @@ describe("admin auth routes", () => {
     });
     assert.equal(defaultsResponse.status, 200);
 
+    // The server's current load is readable for every role (read capability), never without a session.
+    const anonymousRuntime = await fetch(`${baseUrl}/v1/admin/runtime`);
+    assert.equal(anonymousRuntime.status, 401);
+    const viewerRuntime = await fetch(`${baseUrl}/v1/admin/runtime`, { headers: { cookie: viewerCookie! } });
+    assert.equal(viewerRuntime.status, 200);
+    assert.ok(Array.isArray((await viewerRuntime.json() as any).limits));
+
     const viewerActionTokenResponse = await fetch(`${baseUrl}/v1/admin/auth/action-token`, {
       method: "POST",
       headers: {

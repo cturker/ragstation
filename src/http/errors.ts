@@ -46,8 +46,17 @@ export type ApiErrorResponse = {
   error: string;
   code: ApiErrorCode;
   message: string;
+  /** The HTTP status of the error; also in a text/event-stream `error` event, where the response itself is 200. */
+  status: number;
   requestId?: string;
   details?: Record<string, unknown>;
+};
+
+/** An error as the API answers it: status, extra headers (Retry-After) and the error envelope. */
+export type ApiErrorReply = {
+  statusCode: number;
+  headers: Record<string, string>;
+  body: ApiErrorResponse;
 };
 
 export class HttpError extends Error {
@@ -69,6 +78,35 @@ export class HttpError extends Error {
   }
 }
 
+function errorReply(input: {
+  statusCode: number;
+  error: string;
+  code: ApiErrorCode;
+  message: string;
+  details?: Record<string, unknown>;
+  context?: RequestContext;
+  retryAfterSeconds?: number;
+}): ApiErrorReply {
+  return {
+    statusCode: input.statusCode,
+    headers: input.retryAfterSeconds !== undefined ? { "Retry-After": String(input.retryAfterSeconds) } : {},
+    body: {
+      error: input.error,
+      code: input.code,
+      message: input.message,
+      status: input.statusCode,
+      requestId: input.context?.requestId,
+      details: input.details,
+    },
+  };
+}
+
+function writeErrorReply(res: Response, reply: ApiErrorReply): void {
+  res.locals.errorCode = reply.body.code;
+  for (const [name, value] of Object.entries(reply.headers)) res.setHeader(name, value);
+  res.status(reply.statusCode).json(reply.body);
+}
+
 export function sendErrorResponse(
   res: Response,
   input: {
@@ -80,17 +118,7 @@ export function sendErrorResponse(
     context?: RequestContext;
   },
 ): void {
-  res.locals.errorCode = input.code;
-
-  const body: ApiErrorResponse = {
-    error: input.error,
-    code: input.code,
-    message: input.message,
-    requestId: input.context?.requestId,
-    details: input.details,
-  };
-
-  res.status(input.statusCode).json(body);
+  writeErrorReply(res, errorReply(input));
 }
 
 export function notFoundHandler(req: Request, res: Response): void {
@@ -100,6 +128,60 @@ export function notFoundHandler(req: Request, res: Response): void {
     code: "ROUTE_NOT_FOUND",
     message: `No route matches ${req.method} ${req.path}.`,
     context: res.locals.requestContext as RequestContext | undefined,
+  });
+}
+
+/**
+ * Turns any error into the API's answer. The central errorHandler and the text/event-stream `error` event both
+ * use it, so an error looks the same in both modes.
+ */
+export function buildErrorReply(error: unknown, context?: RequestContext): ApiErrorReply {
+  if (error instanceof HttpError) {
+    return errorReply({
+      statusCode: error.statusCode,
+      error: "Request failed",
+      code: error.code,
+      message: error.message,
+      details: error.details,
+      context,
+    });
+  }
+
+  // Handle generic errors with code property matching ApiErrorCode (e.g. from startReindexJob)
+  if (
+    error instanceof Error &&
+    "code" in error &&
+    typeof (error as any).code === "string" &&
+    (error as any).code === "COLLECTION_INDEX_ALREADY_RUNNING"
+  ) {
+    return errorReply({
+      statusCode: 409,
+      error: "Job Error",
+      code: "COLLECTION_INDEX_ALREADY_RUNNING",
+      message: error.message,
+      context,
+    });
+  }
+
+  if (error instanceof RagQueryError) {
+    return errorReply({
+      statusCode: error.statusCode,
+      error: "RAG query failed",
+      code: error.code as unknown as ApiErrorCode,
+      message: error.message,
+      details: error.details,
+      context,
+      retryAfterSeconds: error.retryAfterSeconds,
+    });
+  }
+
+  const message = error instanceof Error ? error.message : "Unknown error";
+  return errorReply({
+    statusCode: 500,
+    error: "Internal server error",
+    code: "INTERNAL_ERROR",
+    message,
+    context,
   });
 }
 
@@ -114,57 +196,5 @@ export function errorHandler(
     return;
   }
 
-  if (error instanceof HttpError) {
-    sendErrorResponse(res, {
-      statusCode: error.statusCode,
-      error: "Request failed",
-      code: error.code,
-      message: error.message,
-      details: error.details,
-      context: res.locals.requestContext as RequestContext | undefined,
-    });
-    return;
-  }
-
-  // Handle generic errors with code property matching ApiErrorCode (e.g. from startReindexJob)
-  if (
-    error instanceof Error &&
-    "code" in error &&
-    typeof (error as any).code === "string"
-  ) {
-    const code = (error as any).code;
-    if (code === "COLLECTION_INDEX_ALREADY_RUNNING") {
-      sendErrorResponse(res, {
-        statusCode: 409,
-        error: "Job Error",
-        code: code,
-        message: error.message,
-        context: res.locals.requestContext as RequestContext | undefined,
-      });
-      return;
-    }
-  }
-
-  if (error instanceof RagQueryError) {
-    let statusCode = error.statusCode;
-    // Map existing rag error codes if necessary
-    sendErrorResponse(res, {
-      statusCode: statusCode,
-      error: "RAG query failed",
-      code: error.code as unknown as ApiErrorCode,
-      message: error.message,
-      details: error.details,
-      context: res.locals.requestContext as RequestContext | undefined,
-    });
-    return;
-  }
-
-  const message = error instanceof Error ? error.message : "Unknown error";
-  sendErrorResponse(res, {
-    statusCode: 500,
-    error: "Internal server error",
-    code: "INTERNAL_ERROR",
-    message,
-    context: res.locals.requestContext as RequestContext | undefined,
-  });
+  writeErrorReply(res, buildErrorReply(error, res.locals.requestContext as RequestContext | undefined));
 }
