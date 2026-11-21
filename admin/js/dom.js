@@ -46,6 +46,14 @@ export function formatDateTime(value) {
     return date.toLocaleString();
 }
 
+/** The time of day (HH:MM:SS, local) of an ISO timestamp; "-" when there is none. */
+export function formatTime(value) {
+    if (!value) return "-";
+    const date = new Date(value);
+    if (Number.isNaN(date.getTime())) return String(value);
+    return date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+}
+
 export function formatCount(value) {
     if (value === null || value === undefined || value === "") return "-";
     const number = Number(value);

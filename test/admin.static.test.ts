@@ -279,6 +279,9 @@ describe("admin panel static contract", () => {
     assert.ok(js.includes("?.job?.progress"), "Running job progress should come from GET /jobs/:id progress");
     assert.ok(!js.includes("loadJobProgress"), "The panel should not summarize job events itself");
     assert.ok(!js.includes("/ phaseCount") && !js.includes("fraction"), "The panel should not compute progress percent from steps");
+    // The server says when it last reported progress; the panel only formats that time.
+    assert.ok(js.includes("progress.updatedAt") && js.includes("Last update"), "The panel should show the server's progress.updatedAt as the last update");
+    assert.ok(!js.includes("itemsCompleted") && !js.includes("itemsTotal"), "The panel should not do arithmetic on progress items");
     assert.ok(!js.includes("documentCount"), "Counts shown to people are files (indexedFileCount), not loaded document parts");
     assert.ok(js.includes("indexedFileCount"), "The panel should show the indexed file count");
     assert.ok(!js.includes("completed"), "Admin UI should not expect a completed job status");

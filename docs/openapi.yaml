@@ -3732,7 +3732,7 @@ components:
     IndexJobProgress:
       type: object
       description: Progress of a queued or running job, summarized by the server from the job's events. Clients show it as is.
-      required: [step, stepCount, percent, message, indexedFileCount, chunkCount]
+      required: [step, stepCount, percent, message, indexedFileCount, chunkCount, stage, itemsCompleted, itemsTotal, unit, updatedAt]
       properties:
         step:
           type: [integer, "null"]
@@ -3756,6 +3756,28 @@ components:
         chunkCount:
           type: [integer, "null"]
           description: Chunks produced so far; null until chunking has finished.
+        stage:
+          type: [string, "null"]
+          enum: [embedding, writing, null]
+          description: >-
+            Sub-stage inside step 5: "embedding" while chunks are being turned into vectors (latest progress event is
+            VECTOR_INDEXING_STARTED or CHUNKS_EMBEDDED), "writing" after a slice was stored (latest is CHUNKS_WRITTEN);
+            null in every other step.
+        itemsCompleted:
+          type: [integer, "null"]
+          minimum: 0
+          description: Items done in the current step, from the latest event that reports progress; null when that event has no count.
+        itemsTotal:
+          type: [integer, "null"]
+          minimum: 0
+          description: Items in the current step, from the latest event that reports progress; null when that event has no total.
+        unit:
+          type: [string, "null"]
+          description: What the items are ("files", "documents" or "chunks"); null when the latest progress event has none.
+        updatedAt:
+          type: [string, "null"]
+          format: date-time
+          description: When the latest event that reports progress was recorded; null before the first one. While embedding is slow this shows that the job is alive.
     IndexJobEventProgress:
       type: object
       required: [phase, phaseCount]
@@ -3818,6 +3840,7 @@ components:
             - CHUNKING_STARTED
             - CHUNKING_COMPLETED
             - VECTOR_INDEXING_STARTED
+            - CHUNKS_EMBEDDED
             - CHUNKS_WRITTEN
             - VECTOR_INDEXING_COMPLETED
             - READABILITY_CHECK_STARTED

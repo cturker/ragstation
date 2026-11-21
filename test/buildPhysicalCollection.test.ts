@@ -2,13 +2,20 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { Document } from "@langchain/core/documents";
 import { buildPhysicalCollection } from "../src/indexing/buildPhysicalCollection.js";
+import { summarizeJobProgress } from "../src/indexing/jobProgress.js";
 import { config } from "../src/config.js";
+import { documentEmbeddingBatchSize } from "../src/embeddings/index.js";
+import type { IndexJobEvent } from "../src/collections/types.js";
 import type { OperationalLogEvent } from "../src/observability/logger.js";
+
+/** Embeddings that need no model: one one-dimensional vector per text. */
+const fakeEmbeddings = { embedDocuments: async (texts: string[]) => texts.map(() => [0]) } as any;
 
 describe("buildPhysicalCollection", () => {
   it("uses the collection embedding model and distance metric when building a physical collection", async () => {
     const createCalls: Array<Record<string, unknown>> = [];
     const vectorStoreCalls: Array<Record<string, unknown>> = [];
+    const embeddingTargets: Array<Record<string, unknown>> = [];
     const logEvents: OperationalLogEvent[] = [];
 
     const result = await buildPhysicalCollection({
@@ -66,8 +73,12 @@ describe("buildPhysicalCollection", () => {
         createVectorStore: (input) => {
           vectorStoreCalls.push(input as unknown as Record<string, unknown>);
           return {
-            addDocuments: async () => {},
+            addVectors: async () => [],
           } as any;
+        },
+        getEmbeddings: (_runtimeConfig, target) => {
+          embeddingTargets.push(target as unknown as Record<string, unknown>);
+          return fakeEmbeddings;
         },
         assertChromaCollectionReadable: async () => ({ count: 1 }),
         deletePhysicalChromaCollection: async () => {},
@@ -85,6 +96,8 @@ describe("buildPhysicalCollection", () => {
     });
     assert.equal(vectorStoreCalls.length, 1);
     assert.equal(vectorStoreCalls[0]?.embeddingModel, "embed-build-specific");
+    // The build embeds with the same target the vector store is created for.
+    assert.deepEqual(embeddingTargets, [{ provider: "builtin", model: "embed-build-specific" }]);
     assert.ok(logEvents.some((event) => (
       event.operation === "index_build"
       && event.status === "started"
@@ -149,7 +162,8 @@ describe("buildPhysicalCollection", () => {
         }),
         splitDocuments: async (documents) => documents,
         createPhysicalChromaCollection: async () => {},
-        createVectorStore: () => ({ addDocuments: async () => {} }) as any,
+        createVectorStore: () => ({ addVectors: async () => [] }) as any,
+        getEmbeddings: () => fakeEmbeddings,
         assertChromaCollectionReadable: async () => ({ count: 3 }),
         deletePhysicalChromaCollection: async () => {},
       },
@@ -210,8 +224,9 @@ describe("buildPhysicalCollection", () => {
         splitDocuments: async (documents) => documents,
         createPhysicalChromaCollection: async () => {},
         createVectorStore: () => ({
-          addDocuments: async () => {},
+          addVectors: async () => [],
         } as any),
+        getEmbeddings: () => fakeEmbeddings,
         assertChromaCollectionReadable: async (input) => {
           assertReadableCall = input;
           return { count: 0 };
@@ -367,14 +382,37 @@ describe("buildPhysicalCollection", () => {
 
     assert.equal(deleteCalledWith, "rag_t1_col-empty-chunks_v1");
   });
-  describe("step 5 writes chunks in slices", () => {
+
+  describe("step 5 embeds and writes chunks in slices", () => {
+    type RecordedEvent = {
+      code: string;
+      message: string;
+      details?: Record<string, unknown>;
+      progress?: { itemsCompleted?: number; itemsTotal?: number; unit?: string };
+    };
+    type RecordedWrite = { ids: string[]; vectors: number[][]; contents: string[] };
+
+    /**
+     * Fake embeddings (the vector of "chunk n" is [n]) and a fake vector store, both recorded, and a fake clock
+     * that only moves when the test says so (per embedding group / per write).
+     */
     function sliceInput(options: {
       chunkCount: number;
-      calls: Array<{ ids: string[] }>;
-      events: Array<{ code: string; progress?: { itemsCompleted?: number; itemsTotal?: number } }>;
+      provider?: "builtin" | "openai-compatible";
+      events: RecordedEvent[];
+      embedGroups?: string[][];
+      writes?: RecordedWrite[];
       signal?: AbortSignal;
-      onWrite?: (callIndex: number) => void;
+      /** Called when a group is embedded, with its 1-based number. */
+      onEmbed?: (groupNumber: number) => void;
+      /** Called after each write, with its 1-based number. */
+      onWrite?: (writeNumber: number) => void;
+      msPerEmbed?: number;
+      msPerWrite?: number;
     }) {
+      const clock = { t: 0 };
+      const embedGroups = options.embedGroups ?? [];
+      const writes = options.writes ?? [];
       const documents = Array.from({ length: options.chunkCount }, (_, n) => new Document({
         pageContent: `chunk ${n}`,
         metadata: { documentId: `doc-${n}`, sourcePath: `data/file-${n % 3}.txt`, sourceType: "txt" },
@@ -388,7 +426,7 @@ describe("buildPhysicalCollection", () => {
           sourceKind: "uploads" as const,
           sourcePath: "data",
           documentsChanged: false,
-          embeddingProvider: "builtin" as const,
+          embeddingProvider: options.provider ?? "builtin",
           embeddingModel: "m",
           distanceMetric: "l2" as const,
           chromaCollectionConfiguration: {},
@@ -405,8 +443,8 @@ describe("buildPhysicalCollection", () => {
         runtimeConfig: config,
         signal: options.signal,
         log: () => {},
-        onEvent: (event: { code: string; progress?: { itemsCompleted?: number; itemsTotal?: number } }) => {
-          options.events.push({ code: event.code, progress: event.progress });
+        onEvent: (event: RecordedEvent) => {
+          options.events.push({ code: event.code, message: event.message, details: event.details, progress: event.progress });
         },
         deps: {
           analyzeIndexingSource: async () => ({
@@ -419,11 +457,23 @@ describe("buildPhysicalCollection", () => {
           }),
           splitDocuments: async (docs: Document[]) => docs,
           createPhysicalChromaCollection: async () => {},
+          now: () => clock.t,
+          getEmbeddings: () => ({
+            embedDocuments: async (texts: string[]) => {
+              embedGroups.push(texts);
+              clock.t += options.msPerEmbed ?? 0;
+              options.onEmbed?.(embedGroups.length);
+              return texts.map((text) => [Number(text.replace("chunk ", ""))]);
+            },
+          }) as any,
           createVectorStore: () => ({
-            addDocuments: async (chunks: Document[], addOptions: { ids: string[] }) => {
+            addVectors: async (vectors: number[][], chunks: Document[], addOptions: { ids: string[] }) => {
               assert.equal(chunks.length, addOptions.ids.length);
-              options.calls.push({ ids: addOptions.ids });
-              options.onWrite?.(options.calls.length);
+              assert.equal(chunks.length, vectors.length);
+              writes.push({ ids: addOptions.ids, vectors, contents: chunks.map((chunk) => chunk.pageContent) });
+              clock.t += options.msPerWrite ?? 0;
+              options.onWrite?.(writes.length);
+              return addOptions.ids;
             },
           }) as any,
           assertChromaCollectionReadable: async () => ({ count: documents.length }),
@@ -432,51 +482,212 @@ describe("buildPhysicalCollection", () => {
       };
     }
 
-    it("writes the same chunks, ids and order as one call, and reports progress between slices", async () => {
-      const calls: Array<{ ids: string[] }> = [];
-      const events: Array<{ code: string; progress?: { itemsCompleted?: number; itemsTotal?: number } }> = [];
-      const result = await buildPhysicalCollection(sliceInput({ chunkCount: 150, calls, events }) as any);
+    const countsOf = (events: RecordedEvent[], code: string) =>
+      events.filter((event) => event.code === code).map((event) => event.progress?.itemsCompleted);
 
-      assert.equal(result.chunkCount, 150);
-      assert.deepEqual(calls.map((call) => call.ids.length), [64, 64, 22]);
-      const ids = calls.flatMap((call) => call.ids);
-      assert.deepEqual(ids, Array.from({ length: 150 }, (_, n) => `doc-${n}:${n}`));
+    it("embeds in groups of the provider batch size and reports CHUNKS_EMBEDDED in order", async () => {
+      const events: RecordedEvent[] = [];
+      const embedGroups: string[][] = [];
+      const result = await buildPhysicalCollection(sliceInput({ chunkCount: 20, events, embedGroups }) as any);
 
-      const written = events.filter((event) => event.code === "CHUNKS_WRITTEN");
-      assert.deepEqual(written.map((event) => event.progress?.itemsCompleted), [64, 128]);
-      assert.ok(written.every((event) => event.progress?.itemsTotal === 150));
-      // Between the step's start and end events.
+      assert.equal(result.chunkCount, 20);
+      assert.deepEqual(embedGroups.map((group) => group.length), [8, 8, 4]);
+      // The same texts addDocuments would embed: the chunk contents, in order.
+      assert.deepEqual(embedGroups.flat(), Array.from({ length: 20 }, (_, n) => `chunk ${n}`));
+
+      // 5% of 20 is 1, so every group reports; none for the final chunk.
+      const embedded = events.filter((event) => event.code === "CHUNKS_EMBEDDED");
+      assert.deepEqual(embedded.map((event) => event.progress?.itemsCompleted), [8, 16]);
+      assert.deepEqual(embedded.map((event) => event.message), ["Embedding chunks (8 of 20).", "Embedding chunks (16 of 20)."]);
+      assert.deepEqual(embedded[0]?.details, { chunkCount: 20, chunksEmbedded: 8 });
+      assert.deepEqual(embedded[0]?.progress, { phase: 5, phaseCount: 6, itemsCompleted: 8, itemsTotal: 20, unit: "chunks" });
+      assert.deepEqual(events.map((event) => event.code).filter((code) => code.startsWith("CHUNK") || code.startsWith("VECTOR")), [
+        "CHUNKING_STARTED",
+        "CHUNKING_COMPLETED",
+        "VECTOR_INDEXING_STARTED",
+        "CHUNKS_EMBEDDED",
+        "CHUNKS_EMBEDDED",
+        "VECTOR_INDEXING_COMPLETED",
+      ]);
+    });
+
+    it("uses the batch size of the provider (single source: documentEmbeddingBatchSize)", async () => {
+      assert.equal(documentEmbeddingBatchSize("builtin"), 8);
+      assert.equal(documentEmbeddingBatchSize("openai-compatible"), 64);
+
+      const embedGroups: string[][] = [];
+      await buildPhysicalCollection(sliceInput({ chunkCount: 70, provider: "openai-compatible", events: [], embedGroups }) as any);
+      // Slices of 64 and 6; each is one group for a provider that takes 64 texts per call.
+      assert.deepEqual(embedGroups.map((group) => group.length), [64, 6]);
+    });
+
+    it("passes the job's resolved embedding target to getEmbeddings when it has one", async () => {
+      const targets: unknown[] = [];
+      const input = sliceInput({ chunkCount: 2, events: [] });
+      const embeddingTarget = { provider: "openai-compatible" as const, model: "bge-m3", serviceId: "svc-1", connection: null };
+      await buildPhysicalCollection({
+        ...input,
+        embeddingTarget,
+        deps: { ...input.deps, getEmbeddings: ((_config: unknown, target: unknown) => { targets.push(target); return fakeEmbeddings; }) as any },
+      } as any);
+      assert.deepEqual(targets, [embeddingTarget]);
+    });
+
+    it("writes the same chunks, ids, order and vectors as one addDocuments call would", async () => {
+      const writes: RecordedWrite[] = [];
+      await buildPhysicalCollection(sliceInput({ chunkCount: 150, events: [], writes }) as any);
+
+      assert.deepEqual(writes.map((write) => write.ids.length), [64, 64, 22]);
+      assert.deepEqual(writes.flatMap((write) => write.ids), Array.from({ length: 150 }, (_, n) => `doc-${n}:${n}`));
+      assert.deepEqual(writes.flatMap((write) => write.contents), Array.from({ length: 150 }, (_, n) => `chunk ${n}`));
+      assert.deepEqual(writes.flatMap((write) => write.vectors), Array.from({ length: 150 }, (_, n) => [n]));
+    });
+
+    it("reports between the start and end events of the step, and never for the final chunk", async () => {
+      const events: RecordedEvent[] = [];
+      await buildPhysicalCollection(sliceInput({ chunkCount: 150, events }) as any);
       const codes = events.map((event) => event.code);
-      assert.ok(codes.indexOf("VECTOR_INDEXING_STARTED") < codes.indexOf("CHUNKS_WRITTEN"));
-      assert.ok(codes.lastIndexOf("CHUNKS_WRITTEN") < codes.indexOf("VECTOR_INDEXING_COMPLETED"));
+      assert.ok(codes.indexOf("VECTOR_INDEXING_STARTED") < codes.indexOf("CHUNKS_EMBEDDED"));
+      assert.ok(codes.lastIndexOf("CHUNKS_EMBEDDED") < codes.indexOf("VECTOR_INDEXING_COMPLETED"));
+      const progressCounts = events
+        .filter((event) => event.code === "CHUNKS_EMBEDDED" || event.code === "CHUNKS_WRITTEN")
+        .map((event) => event.progress?.itemsCompleted ?? 0);
+      assert.ok(progressCounts.every((count) => count < 150));
+      // The completed event covers the final chunk.
+      assert.equal(events.find((event) => event.code === "VECTOR_INDEXING_COMPLETED")?.progress?.itemsCompleted, 150);
     });
 
-    it("reports about every 5% when there are many slices", async () => {
-      const calls: Array<{ ids: string[] }> = [];
-      const events: Array<{ code: string; progress?: { itemsCompleted?: number; itemsTotal?: number } }> = [];
-      await buildPhysicalCollection(sliceInput({ chunkCount: 6400, calls, events }) as any);
-      assert.equal(calls.length, 100);
-      const written = events.filter((event) => event.code === "CHUNKS_WRITTEN");
-      // 100 slices, but one event per 5% (320 chunks): 19 before the step completes.
-      assert.equal(written.length, 19);
+    describe("throttle (fake clock)", () => {
+      it("writes no event while less than 2 s have passed and progress grew less than 5%", async () => {
+        const events: RecordedEvent[] = [];
+        // 400 chunks: 5% is 20; groups of 8 grow 2% each.
+        await buildPhysicalCollection(sliceInput({ chunkCount: 400, events, msPerEmbed: 0 }) as any);
+        const embedded = countsOf(events, "CHUNKS_EMBEDDED");
+        assert.ok(!embedded.includes(8) && !embedded.includes(16), "no event at 2% or 4%");
+        assert.deepEqual(embedded.slice(0, 3), [24, 48, 72]);
+        // Every event grew by at least 5% (20 chunks) since the previous one.
+        const all = events
+          .filter((event) => event.code === "CHUNKS_EMBEDDED" || event.code === "CHUNKS_WRITTEN")
+          .map((event) => event.progress?.itemsCompleted ?? 0);
+        all.forEach((count, i) => assert.ok(count - (all[i - 1] ?? 0) >= 20, `event ${i} (${count}) grew less than 5%`));
+      });
+
+      it("writes an event once 2 s have passed, even when progress grew less than 5%", async () => {
+        const events: RecordedEvent[] = [];
+        // 1000 chunks: 5% is 50. Each embedding group takes 1 s: an event on every second group (2 s since the last).
+        await buildPhysicalCollection(sliceInput({ chunkCount: 1000, events, msPerEmbed: 1000 }) as any);
+        const embedded = countsOf(events, "CHUNKS_EMBEDDED");
+        assert.deepEqual(embedded.slice(0, 4), [16, 32, 48, 64]);
+        assert.ok(!embedded.includes(8) && !embedded.includes(24));
+      });
+
+      it("writes an event once progress grew by 5%, however fast it went", async () => {
+        const events: RecordedEvent[] = [];
+        // 800 chunks: 5% is 40; the clock never moves.
+        await buildPhysicalCollection(sliceInput({ chunkCount: 800, events, msPerEmbed: 0 }) as any);
+        assert.deepEqual(countsOf(events, "CHUNKS_EMBEDDED").slice(0, 3), [40, 80, 120]);
+      });
+
+      it("throttles CHUNKS_WRITTEN with the same rule", async () => {
+        const events: RecordedEvent[] = [];
+        // 2000 chunks: 5% is 100, more than a slice adds. Only the 2 s a write takes trigger events.
+        await buildPhysicalCollection(sliceInput({ chunkCount: 2000, events, msPerWrite: 2000 }) as any);
+        assert.deepEqual(countsOf(events, "CHUNKS_EMBEDDED"), []);
+        const written = events.filter((event) => event.code === "CHUNKS_WRITTEN");
+        assert.deepEqual(written.slice(0, 3).map((event) => event.progress?.itemsCompleted), [64, 128, 192]);
+        assert.equal(written[0]?.message, "Writing chunks into the vector store (64 of 2000).");
+        assert.deepEqual(written[0]?.details, { chunkCount: 2000, chunksWritten: 64 });
+      });
     });
 
-    it("stops between slices when the job is cancelled", async () => {
-      const calls: Array<{ ids: string[] }> = [];
-      const events: Array<{ code: string; progress?: { itemsCompleted?: number; itemsTotal?: number } }> = [];
-      const controller = new AbortController();
-      await assert.rejects(
-        buildPhysicalCollection(sliceInput({
-          chunkCount: 200,
-          calls,
-          events,
-          signal: controller.signal,
-          onWrite: (callIndex) => { if (callIndex === 1) controller.abort(); },
-        }) as any),
-        /Build aborted/,
-      );
-      assert.equal(calls.length, 1);
-      assert.equal(events.some((event) => event.code === "VECTOR_INDEXING_COMPLETED"), false);
+    describe("cancel", () => {
+      it("stops between embedding groups: no further group and no write", async () => {
+        const controller = new AbortController();
+        const embedGroups: string[][] = [];
+        const writes: RecordedWrite[] = [];
+        const events: RecordedEvent[] = [];
+        await assert.rejects(
+          buildPhysicalCollection(sliceInput({
+            chunkCount: 200,
+            events,
+            embedGroups,
+            writes,
+            signal: controller.signal,
+            onEmbed: (groupNumber) => { if (groupNumber === 2) controller.abort(); },
+          }) as any),
+          /Build aborted/,
+        );
+        assert.equal(embedGroups.length, 2);
+        assert.equal(writes.length, 0);
+        assert.equal(events.some((event) => event.code === "VECTOR_INDEXING_COMPLETED"), false);
+      });
+
+      it("does not write a slice whose last group was the one that was cancelled", async () => {
+        const controller = new AbortController();
+        const writes: RecordedWrite[] = [];
+        const embedGroups: string[][] = [];
+        await assert.rejects(
+          buildPhysicalCollection(sliceInput({
+            chunkCount: 200,
+            events: [],
+            embedGroups,
+            writes,
+            signal: controller.signal,
+            // A slice of 64 is 8 groups of 8.
+            onEmbed: (groupNumber) => { if (groupNumber === 8) controller.abort(); },
+          }) as any),
+          /Build aborted/,
+        );
+        assert.equal(embedGroups.length, 8);
+        assert.equal(writes.length, 0);
+      });
+
+      it("stops after the write that is running, before the next slice", async () => {
+        const controller = new AbortController();
+        const embedGroups: string[][] = [];
+        const writes: RecordedWrite[] = [];
+        await assert.rejects(
+          buildPhysicalCollection(sliceInput({
+            chunkCount: 200,
+            events: [],
+            embedGroups,
+            writes,
+            signal: controller.signal,
+            onWrite: (writeNumber) => { if (writeNumber === 1) controller.abort(); },
+          }) as any),
+          /Build aborted/,
+        );
+        assert.equal(writes.length, 1);
+        assert.equal(embedGroups.length, 8);
+      });
+    });
+
+    it("keeps percent from going backwards over all the events of a build", async () => {
+      const events: RecordedEvent[] = [];
+      // A mix of time- and growth-triggered events, of both kinds.
+      await buildPhysicalCollection(sliceInput({ chunkCount: 700, events, msPerEmbed: 700, msPerWrite: 1500 }) as any);
+      assert.ok(events.some((event) => event.code === "CHUNKS_EMBEDDED"));
+      assert.ok(events.some((event) => event.code === "CHUNKS_WRITTEN"));
+
+      const stored = events.map((event, n) => ({
+        id: `job:evt:${n + 1}`,
+        jobId: "job",
+        tenantId: "default",
+        collectionId: "collection-slices",
+        sequence: n + 1,
+        status: "running",
+        stage: "indexing",
+        level: "info",
+        createdAt: `2026-11-21T00:00:${String(n % 60).padStart(2, "0")}.000Z`,
+        ...event,
+      })) as unknown as IndexJobEvent[];
+      let previous = -1;
+      for (let upTo = 1; upTo <= stored.length; upTo += 1) {
+        const percent = summarizeJobProgress(stored.slice(0, upTo)).percent;
+        assert.ok(percent !== null);
+        assert.ok(percent >= previous, `percent went from ${previous} to ${percent} at event ${upTo} (${stored[upTo - 1]?.code})`);
+        previous = percent;
+      }
     });
   });
 });

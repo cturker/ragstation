@@ -10,6 +10,10 @@
 export const EMBEDDING_PROVIDERS = ["builtin", "openai-compatible"] as const;
 export type EmbeddingProvider = (typeof EMBEDDING_PROVIDERS)[number];
 
+/** Texts per embedding call, per provider: the single source of truth (index builds report progress between calls). */
+export const BUILTIN_EMBEDDING_BATCH_SIZE = 8;
+export const OPENAI_COMPATIBLE_EMBEDDING_BATCH_SIZE = 64;
+
 /** The openai-compatible embedding service configured in .env / config (embedding.baseUrl). */
 export const SERVER_EMBEDDING_SERVICE_ID = "server";
 

@@ -2315,6 +2315,10 @@ describe("v1 admin and rag api endpoints", () => {
       progress: { phase: 4, phaseCount: 6, itemsCompleted: 91, itemsTotal: 91, unit: "chunks" },
     });
 
+    const latestProgressEventTime = async (code: string) => {
+      const events = (await (await request(`/v1/admin/jobs/${running.id}/events`)).json() as any).events;
+      return events.filter((event: any) => event.code === code).at(-1).createdAt as string;
+    };
     const expected = {
       step: 4,
       stepCount: 6,
@@ -2322,7 +2326,14 @@ describe("v1 admin and rag api endpoints", () => {
       message: "Chunking completed.",
       indexedFileCount: 2,
       chunkCount: 91,
+      // Not inside step 5 yet: no sub-stage. The counts and the time come from the latest event with progress.
+      stage: null,
+      itemsCompleted: 91,
+      itemsTotal: 91,
+      unit: "chunks",
+      updatedAt: await latestProgressEventTime("CHUNKING_COMPLETED"),
     };
+    assert.equal(typeof expected.updatedAt, "string");
     const single = await request(`/v1/admin/jobs/${running.id}`);
     assert.equal(single.status, 200);
     const singleJob = (await single.json() as any).job;
@@ -2334,6 +2345,30 @@ describe("v1 admin and rag api endpoints", () => {
     const listed = (await list.json() as any).jobs.find((item: any) => item.job.id === running.id);
     assert.deepEqual(listed.job.progress, expected);
     assert.equal("lockToken" in listed.job, false);
+
+    // Step 5: the embedding sub-stage, its counts and when it was last reported.
+    await registry.appendJobEvent(running.id, {
+      status: "running",
+      stage: "indexing",
+      code: "CHUNKS_EMBEDDED",
+      message: "Embedding chunks (16 of 91).",
+      details: { chunkCount: 91, chunksEmbedded: 16 },
+      progress: { phase: 5, phaseCount: 6, itemsCompleted: 16, itemsTotal: 91, unit: "chunks" },
+    });
+    const embedding = (await (await request(`/v1/admin/jobs/${running.id}`)).json() as any).job.progress;
+    assert.deepEqual(embedding, {
+      step: 5,
+      stepCount: 6,
+      percent: 70,
+      message: "Embedding chunks (16 of 91).",
+      indexedFileCount: 2,
+      chunkCount: 91,
+      stage: "embedding",
+      itemsCompleted: 16,
+      itemsTotal: 91,
+      unit: "chunks",
+      updatedAt: await latestProgressEventTime("CHUNKS_EMBEDDED"),
+    });
 
     await registry.createPhysicalCollectionRecord({
       name: running.targetPhysicalCollection,

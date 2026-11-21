@@ -1,7 +1,7 @@
 import { adminJobDeleteUrl, adminJobUrl, adminJobsBulkDeleteUrl, adminJobsListUrl, adminMutationRequest, apiRequest, normalizeError } from "../api.js";
 import { canAdminAction } from "../auth.js";
 import { confirmDialog } from "../dialog.js";
-import { appendText, clearNode, createBadge, createButton, createEl, formatCount, formatDateTime, getStatusColor, renderErrorBox, setButtonLoading, shortId, showErrorToast, showToast } from "../dom.js";
+import { appendText, clearNode, createBadge, createButton, createEl, formatCount, formatDateTime, formatTime, getStatusColor, renderErrorBox, setButtonLoading, shortId, showErrorToast, showToast } from "../dom.js";
 import { formatJobCounts, watchJob } from "../jobWatch.js";
 import { recordRoute } from "../router.js";
 import { API, JOB_LIST_LIMIT, elements, state } from "../state.js";
@@ -493,6 +493,7 @@ export function renderJobDetail() {
         job.startedAt ? `Started ${formatDateTime(job.startedAt)}` : `Created ${formatDateTime(job.createdAt)}`,
         job.finishedAt ? `finished ${formatDateTime(job.finishedAt)}` : null,
         counts || null,
+        job.progress?.updatedAt ? `Last update ${formatTime(job.progress.updatedAt)}` : null,
     ].filter(Boolean).join(" \u00b7 ");
     if (job.error) elements.jobDetailBody.appendChild(createEl("p", "mb-3 rounded-lg border border-rose-100 bg-rose-50 p-2 text-xs text-rose-700", job.error));
 

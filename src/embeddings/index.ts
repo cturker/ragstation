@@ -9,6 +9,8 @@ import {
 } from "../providers/openaiCompatible.js";
 import { BuiltinEmbeddings, isBuiltinModelCached } from "./builtin.js";
 import {
+  BUILTIN_EMBEDDING_BATCH_SIZE,
+  OPENAI_COMPATIBLE_EMBEDDING_BATCH_SIZE,
   builtinEmbeddingModelIds,
   getBuiltinEmbeddingModelSpec,
   SERVER_EMBEDDING_SERVICE_ID,
@@ -130,10 +132,15 @@ function createOpenAICompatibleEmbeddings(
     // The SDK defaults to base64, which some local servers do not support.
     encodingFormat: "float",
     stripNewLines: false,
-    batchSize: 64,
+    batchSize: OPENAI_COMPATIBLE_EMBEDDING_BATCH_SIZE,
     maxRetries: 1,
     timeout: runtimeConfig.ragTimeoutMs,
   });
+}
+
+/** How many document texts one embedDocuments call to this provider embeds at a time. */
+export function documentEmbeddingBatchSize(provider: EmbeddingProvider): number {
+  return provider === "builtin" ? BUILTIN_EMBEDDING_BATCH_SIZE : OPENAI_COMPATIBLE_EMBEDDING_BATCH_SIZE;
 }
 
 /** One instance per provider/model (a built-in model is loaded once, not on every request). */

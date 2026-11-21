@@ -4,13 +4,16 @@ import { createPhysicalChromaCollection, assertChromaCollectionReadable, deleteP
 import { createVectorStore } from "../rag.js";
 import type { CreateIndexJobEventInput, RagCollection } from "../collections/types.js";
 import type { ResolvedConfig } from "../config.js";
-import type { EmbeddingTarget } from "../embeddings/index.js";
+import { documentEmbeddingBatchSize, getEmbeddings, type EmbeddingTarget } from "../embeddings/index.js";
 import { emitOperationalLog, type OperationalLogSink } from "../observability/logger.js";
 import type { Document } from "@langchain/core/documents";
 
 const JOB_PHASE_COUNT = 6;
-/** Chunks embedded and written per call in step 5 (progress is reported between slices). */
+/** Chunks embedded and then written together in step 5 (a slice is written only once it is fully embedded). */
 export const WRITE_SLICE_SIZE = 64;
+/** Step 5 progress events: at most one per this many ms, unless progress grew by PROGRESS_EVENT_MIN_GROWTH of the total. */
+export const PROGRESS_EVENT_MIN_INTERVAL_MS = 2000;
+export const PROGRESS_EVENT_MIN_GROWTH = 0.05;
 
 export function addMetadataToChunks(
   chunks: Document[],
@@ -48,6 +51,10 @@ export async function buildPhysicalCollection(input: {
     assertChromaCollectionReadable?: typeof assertChromaCollectionReadable;
     deletePhysicalChromaCollection?: typeof deletePhysicalChromaCollection;
     createVectorStore?: typeof createVectorStore;
+    /** The embeddings the build embeds chunks with (same target as the vector store). */
+    getEmbeddings?: typeof getEmbeddings;
+    /** Clock for the progress throttle (ms); defaults to Date.now. */
+    now?: () => number;
     splitDocuments?: (documents: Document[], options: { chunkSize: number; chunkOverlap: number }) => Promise<Document[]>;
   };
 }): Promise<{
@@ -66,6 +73,8 @@ export async function buildPhysicalCollection(input: {
   const assertReadable = deps.assertChromaCollectionReadable ?? assertChromaCollectionReadable;
   const deleteCollection = deps.deletePhysicalChromaCollection ?? deletePhysicalChromaCollection;
   const vectorStoreFactory = deps.createVectorStore ?? createVectorStore;
+  const embeddingsFactory = deps.getEmbeddings ?? getEmbeddings;
+  const now = deps.now ?? Date.now;
   const splitDocuments = deps.splitDocuments ?? ((documents: Document[], options: { chunkSize: number; chunkOverlap: number }) => {
     const splitter = new RecursiveCharacterTextSplitter(options);
     return splitter.splitDocuments(documents);
@@ -221,7 +230,7 @@ export async function buildPhysicalCollection(input: {
       status: "running",
       stage: "indexing",
       code: "VECTOR_INDEXING_STARTED",
-      message: "Writing chunks into the vector store.",
+      message: "Embedding chunks and writing them into the vector store.",
       details: {
         chunkCount: indexedChunks.length,
         targetPhysicalCollection,
@@ -243,38 +252,62 @@ export async function buildPhysicalCollection(input: {
       embeddingTarget: input.embeddingTarget,
     });
 
-    // Written in slices: the job reports progress within this (longest) step and stops between slices when
-    // it is cancelled. Same chunks, ids and order as one call.
+    // The build embeds the chunks itself (the same instance and target the vector store uses), so it can report
+    // progress while a slow model works. Per slice of WRITE_SLICE_SIZE chunks: embed in groups of the provider's
+    // batch size, then write the vectors. Same chunks, ids, order and stored vectors as vectorStore.addDocuments.
+    const embeddingTarget: EmbeddingTarget = input.embeddingTarget
+      ?? { provider: collection.embeddingProvider, model: collection.embeddingModel };
+    const embeddings = embeddingsFactory(runtimeConfig, embeddingTarget);
+    const groupSize = documentEmbeddingBatchSize(embeddingTarget.provider);
     const total = indexedChunks.length;
-    const progressEvery = Math.max(WRITE_SLICE_SIZE, Math.ceil(total * 0.05));
-    let lastReported = 0;
+
+    // Throttle: an event only when 2 s passed since the previous progress event of this step, or progress grew by
+    // 5% of the total since then. Never for the final chunk (VECTOR_INDEXING_COMPLETED covers it).
+    let lastEventAt = now();
+    let lastEventCount = 0;
+    const reportProgress = async (code: "CHUNKS_EMBEDDED" | "CHUNKS_WRITTEN", count: number) => {
+      if (count >= total) return;
+      const at = now();
+      if (at - lastEventAt < PROGRESS_EVENT_MIN_INTERVAL_MS && count - lastEventCount < total * PROGRESS_EVENT_MIN_GROWTH) return;
+      lastEventAt = at;
+      lastEventCount = count;
+      const embedding = code === "CHUNKS_EMBEDDED";
+      await onEvent?.({
+        status: "running",
+        stage: "indexing",
+        code,
+        message: embedding
+          ? `Embedding chunks (${count} of ${total}).`
+          : `Writing chunks into the vector store (${count} of ${total}).`,
+        details: embedding
+          ? { chunkCount: total, chunksEmbedded: count }
+          : { chunkCount: total, chunksWritten: count },
+        progress: {
+          phase: 5,
+          phaseCount: JOB_PHASE_COUNT,
+          itemsCompleted: count,
+          itemsTotal: total,
+          unit: "chunks",
+        },
+      });
+    };
+
     for (let start = 0; start < total; start += WRITE_SLICE_SIZE) {
       if (signal?.aborted) throw new Error("Build aborted");
       const slice = indexedChunks.slice(start, start + WRITE_SLICE_SIZE);
-      await vectorStore.addDocuments(slice, {
+      const vectors: number[][] = [];
+      for (let groupStart = 0; groupStart < slice.length; groupStart += groupSize) {
+        const group = slice.slice(groupStart, groupStart + groupSize);
+        vectors.push(...await embeddings.embedDocuments(group.map((chunk) => chunk.pageContent)));
+        if (signal?.aborted) throw new Error("Build aborted");
+        await reportProgress("CHUNKS_EMBEDDED", start + vectors.length);
+      }
+      if (signal?.aborted) throw new Error("Build aborted");
+      await vectorStore.addVectors(vectors, slice, {
         ids: slice.map((chunk) => `${chunk.metadata.documentId}:${chunk.metadata.chunkIndex}`),
       });
-      const written = Math.min(total, start + slice.length);
-      if (written < total && written - lastReported >= progressEvery) {
-        lastReported = written;
-        await onEvent?.({
-          status: "running",
-          stage: "indexing",
-          code: "CHUNKS_WRITTEN",
-          message: `Writing chunks into the vector store (${written} of ${total}).`,
-          details: {
-            chunkCount: total,
-            chunksWritten: written,
-          },
-          progress: {
-            phase: 5,
-            phaseCount: JOB_PHASE_COUNT,
-            itemsCompleted: written,
-            itemsTotal: total,
-            unit: "chunks",
-          },
-        });
-      }
+      // The slice is fully embedded, so the written count equals the embedded count (percent never goes back).
+      await reportProgress("CHUNKS_WRITTEN", start + slice.length);
     }
     await onEvent?.({
       status: "running",

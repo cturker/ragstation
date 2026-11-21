@@ -16,6 +16,15 @@ export type IndexJobProgressSummary = {
   indexedFileCount: number | null;
   /** Chunks produced so far; null until chunking has finished. */
   chunkCount: number | null;
+  /** Sub-stage inside step 5: "embedding" or "writing"; null in every other step. */
+  stage: "embedding" | "writing" | null;
+  /** Items done / in total in the current step (from the latest event with progress); null when it has none. */
+  itemsCompleted: number | null;
+  itemsTotal: number | null;
+  /** What the items are ("files", "documents" or "chunks"). */
+  unit: string | null;
+  /** When the latest event with progress was recorded (ISO timestamp); null before the first one. */
+  updatedAt: string | null;
 };
 
 const ACTIVE_JOB_STATUSES = new Set<IndexJob["status"]>(["queued", "running"]);
@@ -33,14 +42,28 @@ export function summarizeJobProgress(events: readonly IndexJobEvent[]): IndexJob
   let step: number | null = null;
   let stepCount: number | null = null;
   let percent: number | null = null;
+  let stage: IndexJobProgressSummary["stage"] = null;
+  let itemsCompleted: number | null = null;
+  let itemsTotal: number | null = null;
+  let unit: string | null = null;
+  let updatedAt: string | null = null;
   if (withProgress?.progress) {
-    const { phase, phaseCount, itemsCompleted, itemsTotal } = withProgress.progress;
+    const { phase, phaseCount } = withProgress.progress;
+    const done = withProgress.progress.itemsCompleted;
+    const total = withProgress.progress.itemsTotal;
     step = phase;
     stepCount = phaseCount;
     // Within a step, items done (when the step reports a total) move the bar between step boundaries.
-    const within = itemsTotal && itemsTotal > 0 ? Math.min(1, (itemsCompleted ?? 0) / itemsTotal) : 0;
+    const within = total && total > 0 ? Math.min(1, (done ?? 0) / total) : 0;
     const fraction = Math.max(0, Math.min(1, (phase - 1 + within) / phaseCount));
     percent = Math.round(fraction * 100);
+
+    if (withProgress.code === "VECTOR_INDEXING_STARTED" || withProgress.code === "CHUNKS_EMBEDDED") stage = "embedding";
+    else if (withProgress.code === "CHUNKS_WRITTEN") stage = "writing";
+    itemsCompleted = typeof done === "number" ? done : null;
+    itemsTotal = typeof total === "number" ? total : null;
+    unit = withProgress.progress.unit ?? null;
+    updatedAt = withProgress.createdAt;
   }
 
   const latestCount = (key: string): number | null => {
@@ -58,5 +81,10 @@ export function summarizeJobProgress(events: readonly IndexJobEvent[]): IndexJob
     message: last?.message ?? null,
     indexedFileCount: latestCount("indexedFileCount"),
     chunkCount: latestCount("chunkCount"),
+    stage,
+    itemsCompleted,
+    itemsTotal,
+    unit,
+    updatedAt,
   };
 }

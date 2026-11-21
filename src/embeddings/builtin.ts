@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { Embeddings } from "@langchain/core/embeddings";
-import { getBuiltinEmbeddingModelSpec, type BuiltinEmbeddingModelSpec } from "./models.js";
+import { BUILTIN_EMBEDDING_BATCH_SIZE, getBuiltinEmbeddingModelSpec, type BuiltinEmbeddingModelSpec } from "./models.js";
 import { closeBuiltinWorkers, loadBuiltinModelInWorker } from "./builtinWorkerHost.js";
 
 /**
@@ -165,7 +165,7 @@ export class BuiltinEmbeddings extends Embeddings {
     this.loader = fields.loader ?? loadBuiltinModelInWorker;
     // Small sequential batches keep memory bounded (padding grows with the longest text in a batch) and keep a
     // search waiting at most for one short batch while a collection is being indexed.
-    this.batchSize = fields.batchSize ?? 8;
+    this.batchSize = fields.batchSize ?? BUILTIN_EMBEDDING_BATCH_SIZE;
   }
 
   async embedDocuments(texts: string[]): Promise<number[][]> {

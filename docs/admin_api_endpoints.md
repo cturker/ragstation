@@ -959,9 +959,14 @@ Example response:
           "step": 5,
           "stepCount": 6,
           "percent": 78,
-          "message": "Writing chunks into the vector store.",
+          "message": "Embedding chunks (264 of 340).",
           "indexedFileCount": 12,
-          "chunkCount": 340
+          "chunkCount": 340,
+          "stage": "embedding",
+          "itemsCompleted": 264,
+          "itemsTotal": 340,
+          "unit": "chunks",
+          "updatedAt": "2026-06-27T20:01:58.000Z"
         },
         "createdAt": "2026-06-27T20:00:00.000Z",
         "updatedAt": "2026-06-27T20:02:00.000Z"
@@ -986,7 +991,7 @@ Notes:
 - Job lookup is tenant-scoped.
 - A different tenant receives `404 ROUTE_NOT_FOUND`, not `403`.
 - Response includes the `targetPhysicalCollection`, which is useful for operational troubleshooting.
-- A queued or running job has `progress`, summarized by the server from its events: `step` and `stepCount` (build step, or `null` before the first one), `percent` (0-100 or `null`), `message` (the last step reported), `indexedFileCount` (files with indexable content, once the source is read) and `chunkCount` (once chunking is done). Clients show it as is; finished jobs have no `progress`.
+- A queued or running job has `progress`, summarized by the server from its events: `step` and `stepCount` (build step, or `null` before the first one), `percent` (0-100 or `null`), `message` (the last step reported), `indexedFileCount` (files with indexable content, once the source is read) and `chunkCount` (once chunking is done). Clients show it as is; finished jobs have no `progress`. It also has `stage` (inside step 5: `"embedding"` or `"writing"`, otherwise `null`), `itemsCompleted`, `itemsTotal` and `unit` (taken from the latest event that reports progress) and `updatedAt` (when that event was recorded; shows that a slow job is still alive). All of these are always present and `null` when not known.
 - A succeeded job has `indexedFileCount` (files indexed), `documentCount` (loaded document parts: a PDF gives one per page, so this is not the number of files) and `chunkCount`.
 
 ### `GET /v1/admin/jobs/:jobId/events`
@@ -1050,7 +1055,8 @@ Notes:
 - Events are returned in ascending `sequence` order.
 - `status` remains one of `queued`, `running`, `succeeded`, `failed`, `cancelled`; use `stage` and `code` for the finer-grained timeline.
 - `progress.phase` / `progress.phaseCount` describe stage progress, not a fake byte-level percentage.
-- Step 5 (writing chunks) is done in slices of 64 chunks: between `VECTOR_INDEXING_STARTED` and `VECTOR_INDEXING_COMPLETED`, `CHUNKS_WRITTEN` events (about every 5%) report `progress.itemsCompleted` of `progress.itemsTotal` chunks and `details.chunksWritten`. A cancel takes effect between slices.
+- Step 5 (embedding and writing chunks) is done in slices of 64 chunks. Each slice is embedded in small groups (the provider's batch size: 8 for `builtin`, 64 for `openai-compatible`) and then written. Between `VECTOR_INDEXING_STARTED` and `VECTOR_INDEXING_COMPLETED`, `CHUNKS_EMBEDDED` events (message `Embedding chunks (16 of 176).`, `details.chunksEmbedded`) and `CHUNKS_WRITTEN` events (`details.chunksWritten`) report `progress.itemsCompleted` of `progress.itemsTotal` chunks. A slice is written only after it is fully embedded, so written never exceeds embedded. A cancel takes effect after the embedding group or write that is running.
+- Throttling: a `CHUNKS_EMBEDDED` or `CHUNKS_WRITTEN` event is written only when at least 2 seconds have passed since the previous progress event of step 5, or when progress grew by at least 5% of the total since then. No event is written for the final chunk; `VECTOR_INDEXING_COMPLETED` covers it. `percent` of a running job follows the embedding progress within step 5 and never goes backwards.
 - `details` contains stage-specific metrics such as parsed document count, chunk count, unsupported file count, and the target physical collection name.
 - Response includes `Cache-Control: no-store`.
 

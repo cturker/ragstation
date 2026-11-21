@@ -2,7 +2,7 @@ import { adminCollectionPhysicalCollectionsUrl, adminCollectionUrl, adminMutatio
 import { canAdminAction } from "../auth.js";
 import { switchView } from "../dashboard.js";
 import { confirmDialog } from "../dialog.js";
-import { SLOW_SERVER_TEXT, appendChildren, appendText, clearNode, createBadge, createButton, createEl, createMetaItem, formatCount, formatDateTime, formatValidationFieldLabel, getStatusBadge, getStatusColor, isRecord, renderApiErrorContent, setButtonLoading, shortId, showErrorToast, showToast, startSlowNotice, stringifyForDisplay } from "../dom.js";
+import { SLOW_SERVER_TEXT, appendChildren, appendText, clearNode, createBadge, createButton, createEl, createMetaItem, formatCount, formatDateTime, formatTime, formatValidationFieldLabel, getStatusBadge, getStatusColor, isRecord, renderApiErrorContent, setButtonLoading, shortId, showErrorToast, showToast, startSlowNotice, stringifyForDisplay } from "../dom.js";
 import { formatJobCounts, jobRoute, watchJob } from "../jobWatch.js";
 import { recordRoute } from "../router.js";
 import { API, elements, state } from "../state.js";
@@ -206,6 +206,8 @@ export function createJobProgress(progress) {
     const step = progress?.step && progress?.stepCount ? `Step ${progress.step} of ${progress.stepCount}: ` : "";
     const counts = formatJobCounts(progress);
     box.appendChild(createEl("div", "mt-2", `${step}${progress?.message || "Starting..."}${counts ? ` (${counts})` : ""}`));
+    // When the server last reported progress: shows that a slow step (a slow embedding model) is still alive.
+    if (progress?.updatedAt) box.appendChild(createEl("div", "mt-1 text-sky-800", `Last update ${formatTime(progress.updatedAt)}`));
     // The first index with the built-in model downloads it: say so, from the server's readiness warning.
     const download = findReadinessIssue("EMBEDDING_MODEL_NOT_DOWNLOADED");
     if (download) box.appendChild(createEl("div", "mt-1 text-sky-800", download.message));
