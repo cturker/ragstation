@@ -5,7 +5,9 @@ import {
   assertChromaCollectionReadable,
   deletePhysicalChromaCollection,
   createChromaIndexReader,
+  distanceMetricOf,
   type ActiveIndexReader,
+  type StoredChunk,
 } from "../collections/chromaCollections.js";
 import { createVectorStore } from "../rag.js";
 import type {
@@ -35,6 +37,9 @@ export const PROGRESS_EVENT_MIN_GROWTH = 0.05;
 
 /** Metadata key of the stand-in documents for unchanged files (incremental re-index); never stored. */
 const REUSED_DOCUMENT_MARKER = "__reusedFromActiveIndex";
+
+/** Where a copied chunk comes from: its id in the active index, and its place in its file (to re-read it if needed). */
+type ReusedChunkInfo = { id: string; sourcePath: string; documentId: string; position: number };
 
 export function addMetadataToChunks(
   chunks: Document[],
@@ -124,10 +129,13 @@ export async function buildPhysicalCollection(input: {
       model: collection.embeddingModel,
       ...(collection.embeddingServiceId ? { serviceId: collection.embeddingServiceId } : {}),
     };
+  // The job's own Chroma configuration (fixed when the job was created) decides the metric, so the physical
+  // collection and the snapshot agree even if the collection's metric is edited while the job waits.
+  const distanceMetric = distanceMetricOf(collection.chromaCollectionConfiguration) ?? collection.distanceMetric;
   const indexSettings: IndexBuildSettings = {
     chunkSize: collection.chunkSize,
     chunkOverlap: collection.chunkOverlap,
-    distanceMetric: collection.distanceMetric,
+    distanceMetric,
     formatVersion: INDEX_FORMAT_VERSION,
     formatFingerprint: indexFormatFingerprint(),
     // Where the vectors come from: an edited service with the same id is a different embedding (never the key).
@@ -167,13 +175,13 @@ export async function buildPhysicalCollection(input: {
     });
     const chromaConfiguration = collection.chromaCollectionConfiguration ?? {
       hnsw: {
-        space: collection.distanceMetric,
+        space: distanceMetric,
       },
     };
 
     await createCollection({
       name: targetPhysicalCollection,
-      distanceMetric: collection.distanceMetric,
+      distanceMetric,
       chromaConfiguration,
       runtimeConfig,
     });
@@ -233,6 +241,8 @@ export async function buildPhysicalCollection(input: {
     // stand-in document per loaded document, replaced by the stored chunks after chunking.
     const hashFile = parser.hashFile?.bind(parser) ?? hashSourceFile;
     const reusedByDocumentId = new Map<string, ReusableFile["documents"][number]["chunks"]>();
+    /** The copied files, to read one again if its stored texts cannot be read later. */
+    const reusedFiles = new Map<string, Parameters<typeof parser.loadFile>[0]>();
     let reusedFileCount = 0;
     let reusedChunkCount = 0;
     const loadFile = async (file: Parameters<typeof parser.loadFile>[0]): Promise<Document[]> => {
@@ -240,6 +250,7 @@ export async function buildPhysicalCollection(input: {
       if (reusable && await hashFile(file.filePath) === reusable.sourceHash) {
         reusedFileCount += 1;
         reusedChunkCount += reusable.chunkCount;
+        reusedFiles.set(file.filePath, file);
         return reusable.documents.map(({ documentId, chunks }) => {
           reusedByDocumentId.set(documentId, chunks);
           return new Document({
@@ -329,7 +340,7 @@ export async function buildPhysicalCollection(input: {
     // The same order as a full re-index: documents in source order, each with its chunks in order. Copied chunks
     // keep their text and stored metadata (Chroma's flattened locFrom/locTo); chunkIndex, version and physical
     // collection are set below like for new ones, so ids and metadata equal a full re-index.
-    const reusedIdOf = new Map<Document, string>();
+    const reusedInfoOf = new Map<Document, ReusedChunkInfo>();
     let orderedChunks: Document[] = splitChunks;
     if (reusedChunkCount > 0) {
       const splitByDocument = new Map<unknown, Document[]>();
@@ -343,12 +354,17 @@ export async function buildPhysicalCollection(input: {
       for (const document of documents) {
         const documentId = document.metadata.documentId;
         if (isReused(document)) {
-          for (const stored of reusedByDocumentId.get(documentId as string) ?? []) {
-            // groupReusableFiles only reuses files whose chunks all have a stored text.
-            const chunk = new Document({ pageContent: stored.document ?? "", metadata: { ...stored.metadata } });
-            reusedIdOf.set(chunk, stored.id);
+          (reusedByDocumentId.get(documentId as string) ?? []).forEach((stored, position) => {
+            // The text is read with the vector, per write slice (the listing holds metadata only).
+            const chunk = new Document({ pageContent: "", metadata: { ...stored.metadata } });
+            reusedInfoOf.set(chunk, {
+              id: stored.id,
+              sourcePath: String(document.metadata.sourcePath),
+              documentId: documentId as string,
+              position,
+            });
             orderedChunks.push(chunk);
-          }
+          });
         } else {
           orderedChunks.push(...(splitByDocument.get(documentId) ?? []));
           splitByDocument.delete(documentId);
@@ -373,13 +389,16 @@ export async function buildPhysicalCollection(input: {
       status: "running",
       stage: "chunking",
       code: "CHUNKING_COMPLETED",
-      message: "Chunking completed.",
+      message: decision.mode === "incremental"
+        ? `Chunking completed: ${indexedChunks.length} chunks, ${reusedChunkCount} of them copied from ${reusedFileCount} unchanged files.`
+        : "Chunking completed.",
       details: {
         indexedFileCount: analysis.sourceFiles.length,
         documentCount: documents.length,
         chunkCount: indexedChunks.length,
         chunkSize: collection.chunkSize,
         chunkOverlap: collection.chunkOverlap,
+        ...(decision.mode === "incremental" ? { reusedFileCount, reusedChunkCount } : {}),
       },
       progress: {
         phase: 4,
@@ -390,28 +409,6 @@ export async function buildPhysicalCollection(input: {
       },
     });
     await input.onPlan?.({ mode: decision.mode, fullReason: decision.fullReason, reusedFileCount, reusedChunkCount });
-    if (decision.mode === "incremental") {
-      await onEvent?.({
-        status: "running",
-        stage: "chunking",
-        code: "CHUNKS_REUSED",
-        message: `Reusing ${reusedChunkCount} chunks of ${reusedFileCount} unchanged files from the active index; `
-          + `${indexedChunks.length - reusedChunkCount} chunks are embedded.`,
-        details: {
-          reusedFileCount,
-          reusedChunkCount,
-          chunkCount: indexedChunks.length,
-        },
-        progress: {
-          phase: 4,
-          phaseCount: JOB_PHASE_COUNT,
-          itemsCompleted: indexedChunks.length,
-          itemsTotal: indexedChunks.length,
-          unit: "chunks",
-        },
-      });
-    }
-
     if (signal?.aborted) throw new Error("Build aborted");
     log(`Split documents into ${indexedChunks.length} chunks. Indexing into Chroma...`);
     await onEvent?.({
@@ -447,27 +444,67 @@ export async function buildPhysicalCollection(input: {
     const groupSize = documentEmbeddingBatchSize(embeddingTarget.provider);
     const total = indexedChunks.length;
 
+    // A copied chunk whose stored text cannot be read is taken from its file again: the file is unchanged (same
+    // SHA-256) and the loader and splitter are the same (same fingerprint), so it gives the same chunks. Each file
+    // is read at most once, and only when needed.
+    const reparsed = new Map<string, Promise<Map<string, string[]>>>();
+    const reparsedTextOf = async (info: ReusedChunkInfo): Promise<string> => {
+      let texts = reparsed.get(info.sourcePath);
+      if (!texts) {
+        const file = reusedFiles.get(info.sourcePath);
+        texts = (async () => {
+          const byDocument = new Map<string, string[]>();
+          if (!file) return byDocument;
+          const loaded = await parser.loadFile(file);
+          const chunks = await splitDocuments(loaded, { chunkSize: indexSettings.chunkSize, chunkOverlap: indexSettings.chunkOverlap });
+          for (const chunk of chunks) {
+            const key = String(chunk.metadata.documentId);
+            const list = byDocument.get(key);
+            if (list) list.push(chunk.pageContent);
+            else byDocument.set(key, [chunk.pageContent]);
+          }
+          return byDocument;
+        })();
+        reparsed.set(info.sourcePath, texts);
+      }
+      const text = (await texts).get(info.documentId)?.[info.position];
+      if (text === undefined) {
+        throw new Error(`The stored text of ${info.sourcePath} could not be read from the active index, and reading the file again gave different chunks. Re-index with mode "full".`);
+      }
+      return text;
+    };
+
     // Throttle: an event only when 2 s passed since the previous progress event of this step, or progress grew by
     // 5% of the total since then. Never for the final chunk (VECTOR_INDEXING_COMPLETED covers it).
     let lastEventAt = now();
     let lastEventCount = 0;
-    const reportProgress = async (code: "CHUNKS_EMBEDDED" | "CHUNKS_WRITTEN", count: number) => {
+    // Chunks copied from the active index, chunks embedded, and copied chunks that had to be embedded instead.
+    let copied = 0;
+    let embeddedCount = 0;
+    let fellBack = 0;
+    /** `count`: chunks done in step 5 (copied or embedded); it moves the progress bar. */
+    const reportProgress = async (code: "CHUNKS_REUSED" | "CHUNKS_EMBEDDED" | "CHUNKS_WRITTEN", count: number) => {
       if (count >= total) return;
       const at = now();
       if (at - lastEventAt < PROGRESS_EVENT_MIN_INTERVAL_MS && count - lastEventCount < total * PROGRESS_EVENT_MIN_GROWTH) return;
       lastEventAt = at;
       lastEventCount = count;
-      const embedding = code === "CHUNKS_EMBEDDED";
+      const toCopy = reusedChunkCount - fellBack;
+      const toEmbed = total - toCopy;
       await onEvent?.({
         status: "running",
         stage: "indexing",
         code,
-        message: embedding
-          ? `Embedding chunks (${count} of ${total}).`
-          : `Writing chunks into the vector store (${count} of ${total}).`,
-        details: embedding
-          ? { chunkCount: total, chunksEmbedded: count }
-          : { chunkCount: total, chunksWritten: count },
+        message: code === "CHUNKS_REUSED"
+          ? `Copying unchanged chunks (${copied} of ${toCopy}).`
+          : code === "CHUNKS_EMBEDDED"
+            ? `Embedding chunks (${embeddedCount} of ${toEmbed}).`
+            : `Writing chunks into the vector store (${count} of ${total}).`,
+        details: code === "CHUNKS_REUSED"
+          ? { chunkCount: total, chunksCopied: copied }
+          : code === "CHUNKS_EMBEDDED"
+            ? { chunkCount: total, chunksEmbedded: embeddedCount }
+            : { chunkCount: total, chunksWritten: count },
         progress: {
           phase: 5,
           phaseCount: JOB_PHASE_COUNT,
@@ -483,20 +520,48 @@ export async function buildPhysicalCollection(input: {
       const slice = indexedChunks.slice(start, start + WRITE_SLICE_SIZE);
       const vectors: Array<number[] | undefined> = new Array(slice.length);
       let done = 0;
-      // Copied chunks: their stored vectors, read from the active index (no model involved).
-      const reusedIds = slice.map((chunk) => reusedIdOf.get(chunk)).filter((id): id is string => Boolean(id));
-      if (reusedIds.length > 0 && activeIndex) {
-        const stored = await activeIndex.getEmbeddings(reusedIds, signal);
-        slice.forEach((chunk, index) => {
-          const id = reusedIdOf.get(chunk);
-          const vector = id ? stored.get(id) : undefined;
-          if (vector) {
-            vectors[index] = vector;
+      // Copied chunks: their stored text and vector, read from the active index by id (no model involved).
+      const reusedInSlice = slice.flatMap((chunk, index) => {
+        const info = reusedInfoOf.get(chunk);
+        return info ? [{ index, info }] : [];
+      });
+      if (reusedInSlice.length > 0) {
+        let stored: Map<string, StoredChunk> | null = null;
+        let readError: string | null = null;
+        try {
+          stored = activeIndex ? await activeIndex.getChunks(reusedInSlice.map(({ info }) => info.id), signal) : null;
+        } catch (error) {
+          if (signal?.aborted) throw new Error("Build aborted");
+          readError = error instanceof Error ? error.message : String(error);
+        }
+        let notCopied = 0;
+        for (const { index, info } of reusedInSlice) {
+          const hit = stored?.get(info.id);
+          // No stored text (or the read failed): the unchanged file gives the same chunks again (same fingerprint).
+          slice[index]!.pageContent = hit?.document ?? await reparsedTextOf(info);
+          if (hit?.embedding) {
+            vectors[index] = hit.embedding;
+            copied += 1;
             done += 1;
+          } else {
+            notCopied += 1;
           }
-        });
+        }
+        if (notCopied > 0) {
+          fellBack += notCopied;
+          log(`${notCopied} copied chunks could not be read from the active index${readError ? ` (${readError})` : ""}; embedding them.`);
+          await onEvent?.({
+            status: "running",
+            stage: "indexing",
+            code: "CHUNK_COPY_FALLBACK",
+            message: readError
+              ? `Could not read ${notCopied} stored chunks from the active index (${readError}); embedding them instead.`
+              : `${notCopied} stored chunks have no vector in the active index; embedding them instead.`,
+            details: { chunkCount: notCopied, ...(readError ? { error: readError } : {}) },
+          });
+        }
         if (signal?.aborted) throw new Error("Build aborted");
-        await reportProgress("CHUNKS_EMBEDDED", start + done);
+        await reportProgress("CHUNKS_REUSED", start + done);
       }
       // The rest (and any copied chunk whose vector was not found) is embedded.
       const toEmbed = slice.map((_, index) => index).filter((index) => !vectors[index]);
@@ -509,6 +574,7 @@ export async function buildPhysicalCollection(input: {
           vectors[index] = embedded[position];
         });
         done += group.length;
+        embeddedCount += group.length;
         if (signal?.aborted) throw new Error("Build aborted");
         await reportProgress("CHUNKS_EMBEDDED", start + done);
       }
@@ -518,6 +584,11 @@ export async function buildPhysicalCollection(input: {
       });
       // The slice is fully embedded, so the written count equals the embedded count (percent never goes back).
       await reportProgress("CHUNKS_WRITTEN", start + slice.length);
+    }
+    if (fellBack > 0) {
+      // Copies that were embedded instead do not count as reused.
+      reusedChunkCount -= fellBack;
+      await input.onPlan?.({ mode: decision.mode, fullReason: decision.fullReason, reusedFileCount, reusedChunkCount });
     }
     await onEvent?.({
       status: "running",

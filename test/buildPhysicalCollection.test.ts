@@ -87,7 +87,9 @@ describe("buildPhysicalCollection", () => {
 
     assert.equal(result.chunkCount, 1);
     assert.equal(createCalls.length, 1);
-    assert.equal(createCalls[0]?.distanceMetric, "cosine");
+    // The job's own Chroma configuration (fixed when the job was created) wins over a later edit of the metric.
+    assert.equal(createCalls[0]?.distanceMetric, "l2");
+    assert.equal(result.indexSettings.distanceMetric, "l2");
     assert.deepEqual(createCalls[0]?.chromaConfiguration, {
       hnsw: {
         space: "l2",

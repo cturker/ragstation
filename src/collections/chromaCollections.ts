@@ -42,6 +42,13 @@ export function normalizeChromaCollectionConfiguration(input: {
   };
 }
 
+/** The distance metric (hnsw space) of a Chroma collection configuration; null when it names none. */
+export function distanceMetricOf(chromaConfiguration: Record<string, unknown> | null | undefined): "l2" | "cosine" | "ip" | null {
+  const hnsw = isRecord(chromaConfiguration) && isRecord(chromaConfiguration.hnsw) ? chromaConfiguration.hnsw : null;
+  const space = hnsw?.space;
+  return space === "l2" || space === "cosine" || space === "ip" ? space : null;
+}
+
 export async function createPhysicalChromaCollection(input: {
   name: string;
   distanceMetric: "l2" | "cosine" | "ip";
@@ -152,29 +159,38 @@ export async function deleteSourceChunks(input: {
   return { chunkCount: existing.ids.length, documentCount: documentIds.size };
 }
 
-/** One stored chunk of an index (without its vector): what an incremental re-index copies. */
+/** One stored chunk of an index, as listed for an incremental re-index: id and metadata only (no text, no vector). */
 export type IndexedChunk = {
   id: string;
-  /** null when Chroma returned no text for it (such a file is not reused). */
-  document: string | null;
   metadata: Record<string, string | number | boolean | null>;
 };
 
+/** The stored text and vector of one chunk; null when Chroma has none for it. */
+export type StoredChunk = { document: string | null; embedding: number[] | null };
+
 /** Reads an existing (active) physical collection, for an incremental re-index. */
 export type ActiveIndexReader = {
-  /** Every chunk's id, text and metadata (no vectors), read in pages. */
+  /**
+   * Every chunk's id and metadata, read in pages. No texts and no vectors, so listing a large index stays small;
+   * those are read per write slice with getChunks.
+   */
   listChunks(signal?: AbortSignal): Promise<IndexedChunk[]>;
   /** How many chunks the index holds (Chroma count), to check that the listing is complete. */
   count?(signal?: AbortSignal): Promise<number>;
-  /** The stored vectors of these chunk ids; ids that are not stored are missing from the map. */
-  getEmbeddings(ids: string[], signal?: AbortSignal): Promise<Map<string, number[]>>;
+  /** The stored text and vector of these chunk ids; ids that are not stored are missing from the map. */
+  getChunks(ids: string[], signal?: AbortSignal): Promise<Map<string, StoredChunk>>;
 };
 
 /** Chunks read per Chroma `get` while listing an index. */
 const INDEX_READ_PAGE_SIZE = 1000;
 
-export function createChromaIndexReader(input: { name: string; runtimeConfig: ResolvedConfig }): ActiveIndexReader {
-  const client = new ChromaClient(chromaClientParams(input.runtimeConfig));
+export function createChromaIndexReader(input: {
+  name: string;
+  runtimeConfig: ResolvedConfig;
+  /** Tests pass a fake; defaults to a client for runtimeConfig. */
+  client?: Pick<ChromaClient, "getCollection">;
+}): ActiveIndexReader {
+  const client = input.client ?? new ChromaClient(chromaClientParams(input.runtimeConfig));
   const timeoutMs = input.runtimeConfig.readyTimeoutMs;
   let collectionPromise: ReturnType<ChromaClient["getCollection"]> | null = null;
   const getCollection = (signal?: AbortSignal) => {
@@ -193,17 +209,13 @@ export function createChromaIndexReader(input: { name: string; runtimeConfig: Re
       const chunks: IndexedChunk[] = [];
       for (let offset = 0; ; offset += INDEX_READ_PAGE_SIZE) {
         const page = await withTimeoutAndAbort({
-          promise: collection.get({ include: ["documents" as any, "metadatas" as any], limit: INDEX_READ_PAGE_SIZE, offset }),
+          promise: collection.get({ include: ["metadatas" as any], limit: INDEX_READ_PAGE_SIZE, offset }),
           timeoutMs,
           label: `Chroma get chunks of ${input.name}`,
           abortSignal: signal,
         });
         page.ids.forEach((id, index) => {
-          chunks.push({
-            id,
-            document: page.documents?.[index] ?? null,
-            metadata: (page.metadatas?.[index] ?? {}) as IndexedChunk["metadata"],
-          });
+          chunks.push({ id, metadata: (page.metadatas?.[index] ?? {}) as IndexedChunk["metadata"] });
         });
         if (page.ids.length < INDEX_READ_PAGE_SIZE) return chunks;
       }
@@ -217,21 +229,25 @@ export function createChromaIndexReader(input: { name: string; runtimeConfig: Re
         abortSignal: signal,
       });
     },
-    async getEmbeddings(ids, signal) {
-      const vectors = new Map<string, number[]>();
-      if (ids.length === 0) return vectors;
+    async getChunks(ids, signal) {
+      const stored = new Map<string, StoredChunk>();
+      if (ids.length === 0) return stored;
       const collection = await getCollection(signal);
       const page = await withTimeoutAndAbort({
-        promise: collection.get({ ids, include: ["embeddings" as any] }),
+        promise: collection.get({ ids, include: ["documents" as any, "embeddings" as any] }),
         timeoutMs,
-        label: `Chroma get vectors of ${input.name}`,
+        label: `Chroma get chunks by id of ${input.name}`,
         abortSignal: signal,
       });
       page.ids.forEach((id, index) => {
+        const document = page.documents?.[index];
         const vector = page.embeddings?.[index];
-        if (vector) vectors.set(id, Array.from(vector as ArrayLike<number>));
+        stored.set(id, {
+          document: typeof document === "string" ? document : null,
+          embedding: vector ? Array.from(vector as ArrayLike<number>) : null,
+        });
       });
-      return vectors;
+      return stored;
     },
   };
 }

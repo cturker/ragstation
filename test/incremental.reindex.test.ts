@@ -10,7 +10,7 @@ import { decideIndexMode, groupReusableFiles, normalizeEmbeddingEndpoint } from 
 import { inProcessParser } from "../src/ingestion/parsingWorkerHost.js";
 import { INDEX_FORMAT_VERSION, indexFormatFingerprint } from "../src/ingestion/chunking.js";
 import { config } from "../src/config.js";
-import type { ActiveIndexReader, IndexedChunk } from "../src/collections/chromaCollections.js";
+import { createChromaIndexReader, type ActiveIndexReader, type IndexedChunk } from "../src/collections/chromaCollections.js";
 import type { CollectionIndexSnapshot, CreateIndexJobEventInput, IndexJobPlan, RagCollection } from "../src/collections/types.js";
 
 const snapshot: CollectionIndexSnapshot = {
@@ -105,7 +105,7 @@ describe("decideIndexMode", () => {
 });
 
 describe("groupReusableFiles", () => {
-  const chunk = (id: string, metadata: IndexedChunk["metadata"]): IndexedChunk => ({ id, document: id, metadata });
+  const chunk = (id: string, metadata: IndexedChunk["metadata"]): IndexedChunk => ({ id, metadata });
 
   it("groups by file and document in chunkIndex order", () => {
     const files = groupReusableFiles([
@@ -131,11 +131,10 @@ describe("groupReusableFiles", () => {
     assert.equal(files.size, 0);
   });
 
-  it("skips a file with a gap in its chunk indexes or a chunk without text", () => {
+  it("skips a file with a gap in its chunk indexes", () => {
     const files = groupReusableFiles([
       chunk("a", { sourcePath: "/gap.txt", sourceHash: "h", documentId: "d", chunkIndex: 0 }),
       chunk("c", { sourcePath: "/gap.txt", sourceHash: "h", documentId: "d", chunkIndex: 2 }),
-      { id: "e", document: null, metadata: { sourcePath: "/empty.txt", sourceHash: "h", documentId: "d", chunkIndex: 3 } },
       chunk("f", { sourcePath: "/ok.txt", sourceHash: "h", documentId: "d", chunkIndex: 4 }),
       chunk("g", { sourcePath: "/ok.txt", sourceHash: "h", documentId: "d", chunkIndex: 5 }),
     ]);
@@ -163,19 +162,24 @@ function storedMetadata(metadata: Record<string, any>): Record<string, unknown> 
 
 /** An in-memory physical collection; also the active index reader of the next build. */
 function memoryStore(records: StoredRecord[] = []) {
-  const reads = { lists: 0, vectorIds: 0 };
+  const reads = { lists: 0, chunkIds: 0, largestRead: 0 };
   const reader: ActiveIndexReader = {
     async listChunks() {
       reads.lists += 1;
-      return records.map(({ id, document, metadata }) => ({ id, document, metadata: { ...metadata } as IndexedChunk["metadata"] }));
+      // Id and metadata only, as Chroma lists them for an incremental re-index.
+      return records.map(({ id, metadata }) => ({ id, metadata: { ...metadata } as IndexedChunk["metadata"] }));
     },
     async count() {
       return records.length;
     },
-    async getEmbeddings(ids) {
-      reads.vectorIds += ids.length;
-      const byId = new Map(records.map((record) => [record.id, record.vector]));
-      return new Map(ids.filter((id) => byId.has(id)).map((id) => [id, byId.get(id)!]));
+    async getChunks(ids) {
+      reads.chunkIds += ids.length;
+      reads.largestRead = Math.max(reads.largestRead, ids.length);
+      const byId = new Map(records.map((record) => [record.id, record]));
+      return new Map(ids.filter((id) => byId.has(id)).map((id) => {
+        const record = byId.get(id)!;
+        return [id, { document: record.document, embedding: record.vector }];
+      }));
     },
   };
   return { records, reads, reader };
@@ -331,7 +335,8 @@ describe("incremental re-index", () => {
     assert.equal(incremental.result.reusedChunkCount, unchangedChunks);
     // Only the changed and new files were embedded.
     assert.equal(incremental.embedded.length, incremental.result.chunkCount - unchangedChunks);
-    assert.equal(active.reads.vectorIds, unchangedChunks);
+    assert.equal(active.reads.chunkIds, unchangedChunks);
+    assert.ok(active.reads.largestRead <= 64, "texts and vectors are read per write slice");
 
     // Same counts, ids, texts, metadata and vectors as the full re-index, in the same order.
     for (const key of ["sourceDocumentCount", "parsedSourceDocumentCount", "indexedFileCount", "chunkCount"] as const) {
@@ -342,7 +347,11 @@ describe("incremental re-index", () => {
     assert.deepEqual(incremental.plans.at(-1), { mode: "incremental", fullReason: null, reusedFileCount: 2, reusedChunkCount: unchangedChunks });
     const codes = events.map((event) => event.code);
     assert.ok(codes.indexOf("INDEX_MODE_SELECTED") < codes.indexOf("SOURCE_ANALYSIS_STARTED"));
-    assert.ok(codes.includes("CHUNKS_REUSED"));
+    const chunked = events.find((event) => event.code === "CHUNKING_COMPLETED")!;
+    assert.deepEqual(
+      { files: chunked.details?.reusedFileCount, chunks: chunked.details?.reusedChunkCount },
+      { files: 2, chunks: unchangedChunks },
+    );
     assert.deepEqual(incremental.result.indexSettings, {
       chunkSize: 200,
       chunkOverlap: 20,
@@ -394,11 +403,11 @@ describe("incremental re-index", () => {
 
     const controller = new AbortController();
     const active = memoryStore(first.target.records);
-    const read = active.reader.getEmbeddings.bind(active.reader);
-    active.reader.getEmbeddings = async (ids, signal) => {
-      const vectors = await read(ids, signal);
+    const read = active.reader.getChunks.bind(active.reader);
+    active.reader.getChunks = async (ids, signal) => {
+      const stored = await read(ids, signal);
       controller.abort();
-      return vectors;
+      return stored;
     };
     const deleted: string[] = [];
     await assert.rejects(
@@ -432,10 +441,230 @@ describe("incremental re-index", () => {
     const collection = baseCollection(source);
     const first = await runBuild({ collection, version: "v1" });
     const active = memoryStore(first.target.records);
-    active.reader.getEmbeddings = async () => new Map();
+    const read = active.reader.getChunks.bind(active.reader);
+    active.reader.getChunks = async (ids, signal) => new Map(
+      [...(await read(ids, signal))].map(([id, stored]) => [id, { ...stored, embedding: null }]),
+    );
     const second = await runBuild({ collection: indexedCollection(collection, "v1"), version: "v2", active });
     assert.equal(second.result.mode, "incremental");
     assert.equal(second.embedded.length, first.result.chunkCount);
-    assert.deepEqual(second.target.records.map((record) => record.vector), first.target.records.map((record) => record.vector));
+    assert.equal(second.result.reusedChunkCount, 0, "chunks embedded instead do not count as reused");
+    assert.deepEqual(
+      second.target.records.map(({ id, document, vector }) => ({ id, document, vector })),
+      first.target.records.map(({ id, document, vector }) => ({ id, document, vector })),
+    );
+  });
+
+  it("embeds a slice from the file again when its stored chunks cannot be read", async () => {
+    const source = path.join(dir, "copy-read-failure");
+    await fs.mkdir(source);
+    await fs.writeFile(path.join(source, "a.txt"), paragraph("alpha", 300));
+    await fs.writeFile(path.join(source, "b.txt"), paragraph("beta", 3));
+    const collection = baseCollection(source);
+    const first = await runBuild({ collection, version: "v1" });
+    assert.ok(first.result.chunkCount > 64, "needs more than one write slice");
+
+    const active = memoryStore(first.target.records);
+    const read = active.reader.getChunks.bind(active.reader);
+    let calls = 0;
+    active.reader.getChunks = async (ids, signal) => {
+      calls += 1;
+      if (calls === 1) throw new Error("Chroma timed out");
+      return read(ids, signal);
+    };
+    const events: CreateIndexJobEventInput[] = [];
+    const second = await runBuild({
+      collection: indexedCollection(collection, "v1"),
+      version: "v2",
+      active,
+      onEvent: (event) => events.push(event),
+    });
+    const full = await runBuild({ collection: indexedCollection(collection, "v1"), version: "v2", active: memoryStore(first.target.records), mode: "full" });
+
+    assert.equal(second.result.mode, "incremental");
+    assert.equal(second.embedded.length, 64, "only the slice that could not be read was embedded");
+    assert.equal(second.result.reusedChunkCount, first.result.chunkCount - 64);
+    const fallback = events.find((event) => event.code === "CHUNK_COPY_FALLBACK");
+    assert.match(fallback?.message ?? "", /Could not read 64 stored chunks .*Chroma timed out/);
+    // The texts came from reading the file again: the result equals a full re-index.
+    assert.deepEqual(second.target.records, full.target.records);
+  });
+});
+
+/** A PDF with one page per entry (hand-written; pdf.js rebuilds the cross-reference table itself). */
+function multiPagePdf(pages: string[]): Buffer {
+  const objects: string[] = ["<< /Type /Catalog /Pages 2 0 R >>", "", "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"];
+  const pageIds: number[] = [];
+  for (const text of pages) {
+    const pageId = objects.length + 1;
+    pageIds.push(pageId);
+    const body = `BT /F1 10 Tf 40 760 Td (${text}) Tj ET`;
+    objects.push(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents ${pageId + 1} 0 R >>`);
+    objects.push(`<< /Length ${body.length} >>\nstream\n${body}\nendstream`);
+  }
+  objects[1] = `<< /Type /Pages /Kids [${pageIds.map((id) => `${id} 0 R`).join(" ")}] /Count ${pageIds.length} >>`;
+  let out = "%PDF-1.4\n";
+  const offsets: number[] = [];
+  objects.forEach((object, index) => {
+    offsets.push(out.length);
+    out += `${index + 1} 0 obj\n${object}\nendobj\n`;
+  });
+  const xref = out.length;
+  out += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n${offsets.map((offset) => `${String(offset).padStart(10, "0")} 00000 n \n`).join("")}`;
+  out += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
+  return Buffer.from(out, "latin1");
+}
+
+describe("incremental re-index: more cases", () => {
+  let dir: string;
+
+  before(async () => {
+    dir = await fs.mkdtemp(path.join(os.tmpdir(), "rag-incremental-more-"));
+  });
+
+  after(async () => {
+    await fs.rm(dir, { recursive: true, force: true });
+  });
+
+  /** Builds v1, applies `change`, then builds v2 incrementally and fully; returns both v2 runs. */
+  async function incrementalAndFull(source: string, change: (active: ReturnType<typeof memoryStore>) => Promise<void> | void = () => {}) {
+    const collection = baseCollection(source);
+    const first = await runBuild({ collection, version: "v1" });
+    const active = memoryStore([...first.target.records]);
+    await change(active);
+    const incremental = await runBuild({ collection: indexedCollection(collection, "v1"), version: "v2", active });
+    const full = await runBuild({ collection: indexedCollection(collection, "v1"), version: "v2", active: memoryStore([]), mode: "full" });
+    return { first, active, incremental, full };
+  }
+
+  it("copies a multi-page PDF page by page, in order", async () => {
+    const source = path.join(dir, "pdf");
+    await fs.mkdir(source);
+    await fs.writeFile(path.join(source, "book.pdf"), multiPagePdf(["First page text", "Second page text", "Third page text"]));
+    await fs.writeFile(path.join(source, "notes.txt"), paragraph("notes", 3));
+    const { first, incremental, full } = await incrementalAndFull(source, async () => {
+      await fs.writeFile(path.join(source, "notes.txt"), paragraph("notes-changed", 4));
+    });
+    assert.equal(first.result.parsedSourceDocumentCount, 4, "three PDF pages and one text file");
+    assert.equal(incremental.result.mode, "incremental");
+    assert.equal(incremental.result.reusedFileCount, 1);
+    assert.equal(incremental.result.parsedSourceDocumentCount, full.result.parsedSourceDocumentCount);
+    assert.deepEqual(incremental.target.records, full.target.records);
+  });
+
+  it("treats two files with the same content under different paths separately", async () => {
+    const source = path.join(dir, "duplicates");
+    await fs.mkdir(source);
+    await fs.writeFile(path.join(source, "one.txt"), paragraph("same", 4));
+    await fs.writeFile(path.join(source, "two.txt"), paragraph("same", 4));
+    const { incremental, full } = await incrementalAndFull(source);
+    assert.equal(incremental.result.reusedFileCount, 2);
+    assert.equal(incremental.embedded.length, 0);
+    assert.deepEqual(incremental.target.records, full.target.records);
+  });
+
+  it("copies the other files after a document was deleted from the active index", async () => {
+    const source = path.join(dir, "deleted-document");
+    await fs.mkdir(source);
+    await fs.writeFile(path.join(source, "a.txt"), paragraph("alpha", 4));
+    await fs.writeFile(path.join(source, "b.txt"), paragraph("beta", 4));
+    await fs.writeFile(path.join(source, "c.txt"), paragraph("gamma", 4));
+    const { incremental, full } = await incrementalAndFull(source, async (active) => {
+      // What DELETE .../files/b.txt does: the file goes, and its chunks leave the active index (deleteSourceChunks).
+      await fs.rm(path.join(source, "b.txt"));
+      const kept = active.records.filter((record) => !String(record.metadata.sourcePath).endsWith("b.txt"));
+      active.records.splice(0, active.records.length, ...kept);
+    });
+    assert.equal(incremental.result.mode, "incremental");
+    assert.equal(incremental.result.reusedFileCount, 2);
+    assert.equal(incremental.embedded.length, 0);
+    assert.deepEqual(incremental.target.records, full.target.records);
+  });
+
+  it("reads a copied chunk's text from its file again when the index has no text for it", async () => {
+    const source = path.join(dir, "missing-text");
+    await fs.mkdir(source);
+    await fs.writeFile(path.join(source, "a.txt"), paragraph("alpha", 5));
+    const { first, incremental, full } = await incrementalAndFull(source, (active) => {
+      const read = active.reader.getChunks.bind(active.reader);
+      active.reader.getChunks = async (ids, signal) => new Map(
+        [...(await read(ids, signal))].map(([id, stored]) => [id, { ...stored, document: null }]),
+      );
+    });
+    assert.equal(incremental.embedded.length, 0, "the stored vectors are still copied");
+    assert.equal(incremental.result.reusedChunkCount, first.result.chunkCount);
+    assert.deepEqual(incremental.target.records, full.target.records);
+  });
+
+  it("builds with the distance metric the job was created with", async () => {
+    const source = path.join(dir, "metric");
+    await fs.mkdir(source);
+    await fs.writeFile(path.join(source, "a.txt"), paragraph("alpha", 2));
+    // The collection says cosine now; the job's own configuration still says l2.
+    const collection = { ...baseCollection(source), distanceMetric: "cosine" as const, chromaCollectionConfiguration: { hnsw: { space: "l2" } } };
+    const run = await runBuild({ collection, version: "v1" });
+    assert.equal(run.result.indexSettings.distanceMetric, "l2");
+  });
+
+  it("reports copying as its own stage", async () => {
+    const source = path.join(dir, "copy-progress");
+    await fs.mkdir(source);
+    await fs.writeFile(path.join(source, "a.txt"), paragraph("alpha", 300));
+    await fs.writeFile(path.join(source, "b.txt"), paragraph("beta", 2));
+    const collection = baseCollection(source);
+    const first = await runBuild({ collection, version: "v1" });
+    await fs.writeFile(path.join(source, "b.txt"), paragraph("beta-changed", 2));
+    const events: CreateIndexJobEventInput[] = [];
+    await runBuild({
+      collection: indexedCollection(collection, "v1"),
+      version: "v2",
+      active: memoryStore(first.target.records),
+      onEvent: (event) => events.push(event),
+    });
+    const copying = events.filter((event) => event.code === "CHUNKS_REUSED");
+    assert.ok(copying.length > 0, "copy progress is reported");
+    assert.match(copying[0]!.message, /^Copying unchanged chunks \(\d+ of \d+\)\.$/);
+    assert.equal(typeof copying[0]!.details?.chunksCopied, "number");
+  });
+});
+
+describe("createChromaIndexReader", () => {
+  it("lists ids and metadata only, page by page, and reads texts and vectors by id", async () => {
+    const all = Array.from({ length: 2500 }, (_, index) => ({ id: `c${index}`, metadata: { chunkIndex: index } }));
+    const calls: Array<{ ids?: string[]; include?: string[]; limit?: number; offset?: number }> = [];
+    const collection = {
+      async get(query: { ids?: string[]; include?: string[]; limit?: number; offset?: number }) {
+        calls.push(query);
+        if (query.ids) {
+          return {
+            ids: query.ids,
+            documents: query.ids.map((id) => `text of ${id}`),
+            embeddings: query.ids.map(() => new Float32Array([0.5, 0.25])),
+            metadatas: [],
+          };
+        }
+        const page = all.slice(query.offset ?? 0, (query.offset ?? 0) + (query.limit ?? all.length));
+        return { ids: page.map((chunk) => chunk.id), metadatas: page.map((chunk) => chunk.metadata) };
+      },
+      async count() {
+        return all.length;
+      },
+    };
+    const reader = createChromaIndexReader({
+      name: "rag_test",
+      runtimeConfig: config,
+      client: { getCollection: async () => collection } as any,
+    });
+
+    const listed = await reader.listChunks();
+    assert.equal(listed.length, 2500);
+    assert.deepEqual(listed[1234], { id: "c1234", metadata: { chunkIndex: 1234 } });
+    const listCalls = calls.filter((call) => !call.ids);
+    assert.deepEqual(listCalls.map((call) => call.offset), [0, 1000, 2000]);
+    assert.ok(listCalls.every((call) => JSON.stringify(call.include) === JSON.stringify(["metadatas"])), "no texts or vectors in the listing");
+    assert.equal(await reader.count!(), 2500);
+
+    const stored = await reader.getChunks(["c1", "c2"]);
+    assert.deepEqual(stored.get("c2"), { document: "text of c2", embedding: [0.5, 0.25] });
   });
 });

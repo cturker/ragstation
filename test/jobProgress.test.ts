@@ -98,6 +98,16 @@ describe("summarizeJobProgress", () => {
       assert.equal(embedded.percent, 70);
     });
 
+    it("is in the copying stage while an incremental job copies unchanged chunks (CHUNKS_REUSED)", () => {
+      const copying = summarizeJobProgress([
+        step5("VECTOR_INDEXING_STARTED", 0, "2026-11-21T10:00:00.000Z"),
+        step5("CHUNKS_REUSED", 64, "2026-11-21T10:00:02.000Z", "Copying unchanged chunks (64 of 180)."),
+      ]);
+      assert.equal(copying.stage, "copying");
+      assert.equal(copying.itemsCompleted, 64);
+      assert.equal(copying.message, "Copying unchanged chunks (64 of 180).");
+    });
+
     it("is in the writing stage when the latest progress event is CHUNKS_WRITTEN", () => {
       const written = summarizeJobProgress([
         step5("CHUNKS_EMBEDDED", 64, "2026-11-21T10:00:30.000Z"),

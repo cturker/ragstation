@@ -81,8 +81,9 @@ export function normalizeEmbeddingEndpoint(baseUrl: string | null | undefined): 
 
 /**
  * Groups an index's chunks by source file. A file is reusable only when every one of its chunks carries the same
- * sourceHash, a documentId, a stored text and a numeric chunkIndex (the order to copy them in), and its chunk
- * indexes have no gap (a gap means chunks are missing from the listing); anything else is re-read.
+ * sourceHash, a documentId and a numeric chunkIndex (the order to copy them in), and its chunk indexes have no gap
+ * (a gap means chunks are missing from the listing); anything else is re-read. Texts and vectors are not listed;
+ * the build reads them per write slice (and re-reads the file when one of them is gone).
  */
 export function groupReusableFiles(chunks: readonly IndexedChunk[]): Map<string, ReusableFile> {
   const byPath = new Map<string, IndexedChunk[]>();
@@ -101,7 +102,6 @@ export function groupReusableFiles(chunks: readonly IndexedChunk[]): Map<string,
       chunk.metadata.sourceHash === sourceHash
       && typeof chunk.metadata.documentId === "string"
       && typeof chunk.metadata.chunkIndex === "number"
-      && typeof chunk.document === "string"
     ));
     if (!consistent) continue;
 

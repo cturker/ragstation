@@ -16,8 +16,8 @@ export type IndexJobProgressSummary = {
   indexedFileCount: number | null;
   /** Chunks produced so far; null until chunking has finished. */
   chunkCount: number | null;
-  /** Sub-stage inside step 5: "embedding" or "writing"; null in every other step. */
-  stage: "embedding" | "writing" | null;
+  /** Sub-stage inside step 5: "copying" (incremental), "embedding" or "writing"; null in every other step. */
+  stage: "copying" | "embedding" | "writing" | null;
   /** Items done / in total in the current step (from the latest event with progress); null when it has none. */
   itemsCompleted: number | null;
   itemsTotal: number | null;
@@ -58,7 +58,8 @@ export function summarizeJobProgress(events: readonly IndexJobEvent[]): IndexJob
     const fraction = Math.max(0, Math.min(1, (phase - 1 + within) / phaseCount));
     percent = Math.round(fraction * 100);
 
-    if (withProgress.code === "VECTOR_INDEXING_STARTED" || withProgress.code === "CHUNKS_EMBEDDED") stage = "embedding";
+    if (withProgress.code === "CHUNKS_REUSED") stage = "copying";
+    else if (withProgress.code === "VECTOR_INDEXING_STARTED" || withProgress.code === "CHUNKS_EMBEDDED") stage = "embedding";
     else if (withProgress.code === "CHUNKS_WRITTEN") stage = "writing";
     itemsCompleted = typeof done === "number" ? done : null;
     itemsTotal = typeof total === "number" ? total : null;

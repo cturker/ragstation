@@ -4133,9 +4133,10 @@ components:
           description: Chunks produced so far; null until chunking has finished.
         stage:
           type: [string, "null"]
-          enum: [embedding, writing, null]
+          enum: [copying, embedding, writing, null]
           description: >-
-            Sub-stage inside step 5: "embedding" while chunks are being turned into vectors (latest progress event is
+            Sub-stage inside step 5: "copying" while an incremental job copies unchanged chunks from the active index
+            (latest progress event is CHUNKS_REUSED), "embedding" while chunks are being turned into vectors (latest is
             VECTOR_INDEXING_STARTED or CHUNKS_EMBEDDED), "writing" after a slice was stored (latest is CHUNKS_WRITTEN);
             null in every other step.
         itemsCompleted:
@@ -4217,6 +4218,7 @@ components:
             - CHUNKING_COMPLETED
             - INDEX_MODE_SELECTED
             - CHUNKS_REUSED
+            - CHUNK_COPY_FALLBACK
             - VECTOR_INDEXING_STARTED
             - CHUNKS_EMBEDDED
             - CHUNKS_WRITTEN
