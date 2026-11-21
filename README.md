@@ -17,6 +17,8 @@ Who it is for:
 
 ![RAGStation features: multi-collection management, per-collection embedding models, web admin panel, built-in or external embeddings, REST API for apps and agents, and optional grounded answers](assets/brand/github-feature-highlights-1536x1024.png)
 
+**Many collections, many users, one server.** Each collection is isolated, with its own documents, index and embedding model. A re-index builds the new version next to the active one, so search keeps working, and an incremental re-index embeds only the files that changed. Searches go ahead of indexing work and are merged into shared model calls, index jobs wait in a queue, and tenants take turns for capacity. Every request reports where its time went (`timings`, and live stages with `Accept: text/event-stream`), and `GET /v1/admin/runtime` shows what the server is busy with. Details, measured numbers and limits: [docs/concurrency.md](docs/concurrency.md).
+
 The guide below goes from the quickest start to the more advanced setups. Stop at the level you need.
 
 - [Level 1 — Try it in 5 minutes](#level-1--try-it-in-5-minutes)
@@ -75,10 +77,10 @@ Each collection you create gets its own folder for documents. You add documents 
 
 1. Go to **Collections** → **New Collection**, enter a display name (keep **Upload files** selected) and click **Save Changes**.
 2. The **Documents** tab opens. Drop your files there, or click it to choose them. A file with the same name as an existing one replaces it.
-3. Click **Re-index now** and wait until the job is `succeeded` in the **Job Monitor**. If it fails, the error is shown there.
+3. Click **Re-index now**, confirm, and wait until the job is `succeeded` in the **Job Monitor**. The job shows how many chunks are embedded so far; if it fails, the error is shown there.
 4. Use the **Playground** tab to search.
 
-After you upload documents, the Documents tab asks you to re-index again. Re-indexing builds a new index in the background, and searches keep using the old one until it is ready. A deleted document leaves the search results right away; no re-index is needed.
+After you upload documents, the Documents tab asks you to re-index again. Re-indexing builds a new index in the background, and searches keep using the old one until it is ready. Only new and changed files are read and embedded again; unchanged ones are copied from the current index (tick **Rebuild everything** in the confirmation to redo them all). A deleted document leaves the search results right away; no re-index is needed.
 
 **The same over the API** (the admin panel uses exactly these endpoints):
 
@@ -153,7 +155,8 @@ const prompt = `Answer only from this context:\n\n${context}\n\nQuestion: ${ques
 ```
 
 - Check `GET /v1/rag/collections/<collection-id>/ready` before searching: it tells you whether the collection can serve retrieval (and answers) right now.
-- Optional headers: `x-request-id` (echoed in logs and errors), `x-tenant-id` and `x-user-id` (default `default` / `local-dev`). Requests are rate-limited; a `429 RATE_LIMIT_EXCEEDED` response carries a `Retry-After` header.
+- Optional headers: `x-request-id` (echoed in logs and errors), `x-tenant-id` and `x-user-id` (default `default` / `local-dev`). Requests are rate-limited; a `429 RATE_LIMIT_EXCEEDED` response carries a `Retry-After` header. When the server is busy and a request waits longer than `limits.queueTimeoutMs` (30 s), it gets `503 MODEL_BACKPRESSURE`, also with `Retry-After`.
+- Every retrieve and query response has `timings` (queue, embedding, search and, for query, generation in ms). Send `Accept: text/event-stream` to get the request's stage while it runs (`queued`, `embedding`, `searching`, …) followed by the normal result: [docs/user_api_endpoints.md](docs/user_api_endpoints.md#request-stages-and-timings).
 - A runnable browser example is at `http://localhost:3010/test-frontend/` (source in [test_frontend/](test_frontend/README.md)). The full API is in [docs/user_api_endpoints.md](docs/user_api_endpoints.md), [docs/http_workflows.md](docs/http_workflows.md) and [docs/openapi.yaml](docs/openapi.yaml).
 - Your app can also manage collections and their documents over the admin API: create a collection, upload or delete documents, re-index and follow the job, as shown in [Level 2](#level-2--search-your-own-documents). Every endpoint is in [docs/admin_api_endpoints.md](docs/admin_api_endpoints.md).
 - AI assistants: an MCP server that exposes retrieval as a tool is planned.
@@ -188,12 +191,12 @@ RAG_CHAT_MODEL=gemma3:4b
 # RAG_CHAT_API_KEY=...   only for providers that need one
 ```
 
-| Provider                     | Base URL                                 | Example model                        | API key            |
-| ---------------------------- | ---------------------------------------- | ------------------------------------ | ------------------ |
-| Ollama on your computer      | `http://host.docker.internal:11434/v1` | `gemma3:4b` (`ollama pull gemma3:4b`) | not needed         |
-| OpenAI                       | `https://api.openai.com/v1`            | `gpt-4o-mini`                        | required           |
-| OpenRouter                   | `https://openrouter.ai/api/v1`         | any model id listed by OpenRouter    | required           |
-| LM Studio, vLLM, llama.cpp   | the server's `/v1` URL                   | the model it serves                  | usually not needed |
+| Provider                   | Base URL                                 | Example model                             | API key            |
+| -------------------------- | ---------------------------------------- | ----------------------------------------- | ------------------ |
+| Ollama on your computer    | `http://host.docker.internal:11434/v1` | `gemma3:4b` (`ollama pull gemma3:4b`) | not needed         |
+| OpenAI                     | `https://api.openai.com/v1`            | `gpt-4o-mini`                           | required           |
+| OpenRouter                 | `https://openrouter.ai/api/v1`         | any model id listed by OpenRouter         | required           |
+| LM Studio, vLLM, llama.cpp | the server's `/v1` URL                 | the model it serves                       | usually not needed |
 
 - Inside Docker, `localhost` is the container itself; use `host.docker.internal` for services on your computer. Without Docker, use `http://localhost:11434/v1`.
 - The answer only uses the retrieved context; when the context does not contain the answer, the model says so instead of guessing. The response lists the sources it used.
@@ -206,9 +209,9 @@ RAG_CHAT_MODEL=gemma3:4b
 
 The embedding model turns text into vectors; indexing and retrieval need one. Two providers are available:
 
-| Provider            | What it is                                                                    | Setup |
-| ------------------- | ----------------------------------------------------------------------------- | ----- |
-| `builtin` (default) | `onnx-community/embeddinggemma-2-ONNX`, running inside the backend on the CPU | Nothing: downloaded (~350 MB) on the first indexing into `./models` |
+| Provider              | What it is                                                                      | Setup                                                                            |
+| --------------------- | ------------------------------------------------------------------------------- | -------------------------------------------------------------------------------- |
+| `builtin` (default) | `onnx-community/embeddinggemma-2-ONNX`, running inside the backend on the CPU | Nothing: downloaded (~350 MB) on the first indexing into `./models`            |
 | `openai-compatible` | Any OpenAI-compatible `/v1/embeddings` API: Ollama, OpenAI, LM Studio, vLLM   | An **embedding service** (base URL and, if needed, an API key) and a model |
 
 How it fits together:
@@ -260,7 +263,7 @@ Changing a service's URL or key (Embedding services → Edit) takes effect at on
 - **Check the distance threshold after switching models.** Chunks farther than the collection's `retrievalDistanceThreshold` (default 1.2, tuned for the built-in model) are dropped. Other models score on a different scale: in our test with `bge-m3`, relevant chunks scored 0.6 to 1.4, so short questions returned nothing at 1.2. If searches come back empty, raise the threshold in **Settings** (it takes effect at once, no re-index), look at each result's **Distance** in the **Playground**, and settle on a value that keeps the relevant chunks.
 - **Inside Docker, `localhost` is the container itself.** Reach services on your computer with `host.docker.internal`.
 - **Protect the panel before sharing the server.** Whoever can manage embedding services decides where your documents' text is sent. Only the `admin` role may do it once [admin auth](#level-6--protect-the-admin-panel) is on; while it is off (the default), anyone who can reach the server can, and the panel and API say so. API keys are stored in plain text in `data/registry.sqlite`; treat that file (and its backups) as secret.
-- **Speed:** `builtin` runs on the backend's CPU. It is fine for small and medium document sets, but indexes noticeably slower than a dedicated embedding server, and a large indexing job can slow down concurrent searches. For large document sets, use Ollama (with a GPU if available) or a cloud API.
+- **Speed:** `builtin` runs on the backend's CPU. It is fine for small and medium document sets, but indexes noticeably slower than a dedicated embedding server. Searches go ahead of indexing, but while a collection on the same model is indexed they still wait for the batch that is running: in our short load test on a 12-core development machine, searches on another collection took about 0.6 s at p50 and about 1 s at p95 during indexing (see [docs/concurrency.md](docs/concurrency.md)). For large document sets or many users, use Ollama (with a GPU if available) or a cloud API.
 - `/ready` checks the default embedding without running it. If an external default service is down, only indexing new collections is blocked; collections on another provider or service keep serving.
 
 ## Level 6 — Protect the admin panel
@@ -283,7 +286,6 @@ With Docker:
          role: admin
          tenantId: default
    ```
-
 3. Put `RAG_ADMIN_SESSION_SECRET=<a long random value>` in `.env`, then run `docker compose up -d`.
 4. Behind HTTPS, also set `NODE_ENV=production` in the backend's environment so the session cookie is marked Secure.
 
@@ -310,6 +312,8 @@ Answer generation (optional)
 ```
 
 - Each re-index builds a new Chroma collection and switches to it only when it succeeds (blue/green), so searches never see a half-built index: [src/indexing/](src/indexing/).
+- Re-indexing is incremental: unchanged files (same path and SHA-256) are copied from the active index, and only changed and new files are embedded.
+- One embedding scheduler per model or service: searches go first and are merged into one call, index jobs take turns, and at most `limits.maxConcurrentIndexJobs` jobs run at once. Document parsing and the built-in model run in worker threads, off the thread that answers HTTP requests: [src/embeddings/scheduler.ts](src/embeddings/scheduler.ts), [docs/concurrency.md](docs/concurrency.md).
 - Collections, jobs and logs live in a small SQLite registry with hand-written queries: [src/collections/sqliteRegistry.ts](src/collections/sqliteRegistry.ts).
 - HTTP routes: [src/http/ragRouter.ts](src/http/ragRouter.ts) (public) and [src/http/adminRouter.ts](src/http/adminRouter.ts) (admin), assembled in [src/app.ts](src/app.ts).
 - Design rationale: [ragstation_mimarisi.md](ragstation_mimarisi.md) (in Turkish). Contributor brief: [CLAUDE.md](CLAUDE.md).
@@ -337,24 +341,25 @@ All settings, environment variables and onboarding flags are described in [docs/
 
 ## Troubleshooting
 
-| Symptom | Cause | Fix |
-| ------- | ----- | --- |
-| `docker` is "not recognized" / "command not found" | Docker is not installed | Install Docker (see [Level 1](#level-1--try-it-in-5-minutes)), then open a new terminal |
-| Installing Docker Desktop on Windows shows "This app can't run on your PC" | The ARM64 installer was downloaded for an Intel/AMD PC | Download the AMD64 installer |
-| `docker compose up` fails with `open //./pipe/dockerDesktopLinuxEngine`, `open //./pipe/docker_engine` or `Cannot connect to the Docker daemon` | Docker Desktop (or the Docker service) is not running | Start Docker Desktop, wait for "Engine running", try again |
-| Docker Desktop says "Virtualization is disabled in firmware" | Hardware virtualization is off in the BIOS/UEFI | Turn on Intel Virtualization Technology (VT-x) or AMD-V/SVM in the BIOS/UEFI and restart; on a managed computer, ask your IT administrator |
-| `no configuration file provided: not found` | `docker compose` was run in a folder without `docker-compose.yml` | `cd` into the folder with the downloaded file (Level 1: `ragstation`) |
-| The first re-index takes minutes, or fails with `EMBEDDING_PROVIDER_UNREACHABLE` on the built-in model | The built-in model (~350 MB) downloads on the first indexing and needs internet access | Wait for the download (once), or check the network; the model is then kept in `./models` |
-| Creating a collection or re-indexing returns `422 UNAVAILABLE_MODEL` | The external embedding service does not offer that model | Pick a model from `details.availableModels`; for Ollama, `ollama pull <model>` first |
-| `503 EMBEDDING_PROVIDER_UNREACHABLE` or `422 EMBEDDING_PROVIDER_NOT_CONFIGURED` | The collection's embedding service is down, its URL or key is wrong, it was deleted, or there is none | Start it, then check it under **Embedding services** → **Test** (or `RAG_EMBEDDING_BASE_URL` for the .env / config one; in Docker use `host.docker.internal`, not `localhost`); or switch the collection to another service or to `builtin` |
-| Saving a new collection is blocked with `INDEXING_SOURCE_UNREADABLE` or `NO_INDEXABLE_DOCUMENTS` | The "folder on the server" option points to a folder that does not exist or has no supported files (a `C:\...` path never works with Docker) | Choose **Upload files** instead, or put the files in `./data/<folder>` and enter `data/<folder>` |
-| An upload returns `413 FILE_TOO_LARGE` or lists files under `rejected` | The file is larger than `uploads.maxFileSizeMb` (50 MB), or its type or name is not supported | Raise the limit in the config, or convert the file to `.txt`, `.md`, `.pdf`, `.doc` or `.docx` |
-| An upload or delete returns `409 COLLECTION_FILES_READ_ONLY` | The collection reads a folder on the server | Change the files in that folder and re-index, or create a collection without a source path |
-| `/retrieve` or `/query` returns `409 EMBEDDING_DIMENSION_MISMATCH` | The index was built with a different embedding model | Re-index the collection |
-| `/query` returns `503 CHAT_NOT_CONFIGURED`, or the Query button is disabled | No chat model is chosen (the default), or the chosen chat service no longer exists | Use `/retrieve`, or choose one under **Chat services** (see [Level 4](#level-4--get-written-answers-optional)) |
-| `/query` returns `503 CHAT_PROVIDER_UNREACHABLE` | The chat API is down or its URL is wrong | Start it; the URL must end in `/v1` (Ollama: `http://localhost:11434/v1`, from Docker `http://host.docker.internal:11434/v1`) |
-| `/query` returns `502 CHAT_PROVIDER_ERROR` | The chat API rejected the request: `details.upstreamStatus` 401/403 = wrong key, 404 = unknown model, 429 = provider rate limit | Fix the chat service's key (Chat services → Edit, or `RAG_CHAT_API_KEY` for the server one) or the model |
-| Onboarding prints `Chroma: fail` | The Chroma container is not running | `docker compose up -d chroma`; the config is already saved, no need to rerun onboarding |
+| Symptom                                                                                                                                                 | Cause                                                                                                                                          | Fix                                                                                                                                                                                                                                                              |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `docker` is "not recognized" / "command not found"                                                                                                    | Docker is not installed                                                                                                                        | Install Docker (see [Level 1](#level-1--try-it-in-5-minutes)), then open a new terminal                                                                                                                                                                           |
+| Installing Docker Desktop on Windows shows "This app can't run on your PC"                                                                              | The ARM64 installer was downloaded for an Intel/AMD PC                                                                                         | Download the AMD64 installer                                                                                                                                                                                                                                     |
+| `docker compose up` fails with `open //./pipe/dockerDesktopLinuxEngine`, `open //./pipe/docker_engine` or `Cannot connect to the Docker daemon` | Docker Desktop (or the Docker service) is not running                                                                                          | Start Docker Desktop, wait for "Engine running", try again                                                                                                                                                                                                       |
+| Docker Desktop says "Virtualization is disabled in firmware"                                                                                            | Hardware virtualization is off in the BIOS/UEFI                                                                                                | Turn on Intel Virtualization Technology (VT-x) or AMD-V/SVM in the BIOS/UEFI and restart; on a managed computer, ask your IT administrator                                                                                                                       |
+| `no configuration file provided: not found`                                                                                                           | `docker compose` was run in a folder without `docker-compose.yml`                                                                          | `cd` into the folder with the downloaded file (Level 1: `ragstation`)                                                                                                                                                                                        |
+| The first re-index takes minutes, or fails with `EMBEDDING_PROVIDER_UNREACHABLE` on the built-in model                                                | The built-in model (~350 MB) downloads on the first indexing and needs internet access                                                         | Wait for the download (once), or check the network; the model is then kept in `./models`                                                                                                                                                                       |
+| Creating a collection or re-indexing returns `422 UNAVAILABLE_MODEL`                                                                                  | The external embedding service does not offer that model                                                                                       | Pick a model from `details.availableModels`; for Ollama, `ollama pull <model>` first                                                                                                                                                                         |
+| `503 EMBEDDING_PROVIDER_UNREACHABLE` or `422 EMBEDDING_PROVIDER_NOT_CONFIGURED`                                                                     | The collection's embedding service is down, its URL or key is wrong, it was deleted, or there is none                                          | Start it, then check it under **Embedding services** → **Test** (or `RAG_EMBEDDING_BASE_URL` for the .env / config one; in Docker use `host.docker.internal`, not `localhost`); or switch the collection to another service or to `builtin` |
+| Saving a new collection is blocked with `INDEXING_SOURCE_UNREADABLE` or `NO_INDEXABLE_DOCUMENTS`                                                    | The "folder on the server" option points to a folder that does not exist or has no supported files (a `C:\...` path never works with Docker) | Choose **Upload files** instead, or put the files in `./data/<folder>` and enter `data/<folder>`                                                                                                                                                       |
+| An upload returns `413 FILE_TOO_LARGE` or lists files under `rejected`                                                                              | The file is larger than `uploads.maxFileSizeMb` (50 MB), or its type or name is not supported                                                | Raise the limit in the config, or convert the file to `.txt`, `.md`, `.pdf`, `.doc` or `.docx`                                                                                                                                                         |
+| An upload or delete returns `409 COLLECTION_FILES_READ_ONLY`                                                                                          | The collection reads a folder on the server                                                                                                    | Change the files in that folder and re-index, or create a collection without a source path                                                                                                                                                                       |
+| `/retrieve` or `/query` returns `409 EMBEDDING_DIMENSION_MISMATCH`                                                                                | The index was built with a different embedding model                                                                                           | Re-index the collection                                                                                                                                                                                                                                          |
+| `/query` returns `503 CHAT_NOT_CONFIGURED`, or the Query button is disabled                                                                         | No chat model is chosen (the default), or the chosen chat service no longer exists                                                             | Use `/retrieve`, or choose one under **Chat services** (see [Level 4](#level-4--get-written-answers-optional))                                                                                                                                            |
+| `/query` returns `503 CHAT_PROVIDER_UNREACHABLE`                                                                                                    | The chat API is down or its URL is wrong                                                                                                       | Start it; the URL must end in `/v1` (Ollama: `http://localhost:11434/v1`, from Docker `http://host.docker.internal:11434/v1`)                                                                                                                              |
+| `/query` returns `502 CHAT_PROVIDER_ERROR`                                                                                                          | The chat API rejected the request: `details.upstreamStatus` 401/403 = wrong key, 404 = unknown model, 429 = provider rate limit              | Fix the chat service's key (Chat services → Edit, or `RAG_CHAT_API_KEY` for the server one) or the model                                                                                                                                                      |
+| `/retrieve` or `/query` returns `503 MODEL_BACKPRESSURE` | The embedding model or chat service is busy (for example a large index job on the same model) and the request waited longer than `limits.queueTimeoutMs` | Retry after the `Retry-After` seconds; `GET /v1/admin/runtime` (or the **Health** view) shows what the server is busy with. For steady load, use an external embedding service or raise the limits in [docs/configuration.md](docs/configuration.md) |
+| Onboarding prints `Chroma: fail`                                                                                                                      | The Chroma container is not running                                                                                                            | `docker compose up -d chroma`; the config is already saved, no need to rerun onboarding                                                                                                                                                                        |
 
 `GET http://localhost:3010/ready?details=true` reports Chroma, embedding, chat model and data source status with blockers and recommended actions.
 
