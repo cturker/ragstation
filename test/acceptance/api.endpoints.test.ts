@@ -2163,6 +2163,55 @@ describe("v1 admin and rag api endpoints", () => {
     assert.equal(otherTenantBody.jobs.some((entry: any) => entry.job.collectionId === queuedDefault.collectionId), false);
   });
 
+  it("GET /v1/admin/jobs(/:jobId) say whether the collection exists and whether the job is its latest", async () => {
+    const ctx = { tenantId: "default", userId: "local-dev", requestId: "job-context-flags" };
+    const input = {
+      displayName: "Job Flags",
+      sourcePath: "data",
+      embeddingModel: "embed",
+      distanceMetric: "l2" as const,
+      chunkSize: 500,
+      chunkOverlap: 50,
+      retrievalK: 5,
+      retrievalDistanceThreshold: 1,
+    };
+    const collection = await registry.createCollection(ctx, input);
+    const older = await registry.beginIndexJob(ctx, collection.id);
+    await registry.failIndexJob(older.id, "first attempt failed");
+    // createdAt has millisecond precision; keep the two jobs apart so "latest" does not depend on the id tie-break.
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    const latest = await registry.beginIndexJob(ctx, collection.id);
+    await registry.failIndexJob(latest.id, "second attempt failed");
+
+    const gone = await registry.createCollection(ctx, { ...input, displayName: "Job Flags Gone" });
+    const goneJob = await registry.beginIndexJob(ctx, gone.id);
+    await registry.failIndexJob(goneJob.id, "failed before the collection was deleted");
+    await registry.deleteCollection(ctx, gone.id);
+
+    const flagsOf = async (jobId: string) => {
+      const single = await (await request(`/v1/admin/jobs/${jobId}`)).json() as any;
+      const list = await (await request("/v1/admin/jobs?limit=100")).json() as any;
+      const listed = list.jobs.find((entry: any) => entry.job.id === jobId);
+      assert.ok(listed, "the job is on the first page of the list");
+      const pick = ({ collectionExists, isLatestForCollection }: any) => ({ collectionExists, isLatestForCollection });
+      // The list and the single job agree.
+      assert.deepEqual(pick(listed.job), pick(single.job));
+      return pick(single.job);
+    };
+
+    assert.deepEqual(await flagsOf(latest.id), { collectionExists: true, isLatestForCollection: true });
+    assert.deepEqual(await flagsOf(older.id), { collectionExists: true, isLatestForCollection: false });
+    assert.deepEqual(await flagsOf(goneJob.id), { collectionExists: false, isLatestForCollection: true });
+
+    // A page that is filtered to hide the newest job still tells the truth about the older one.
+    const failedOnly = await (await request(`/v1/admin/jobs?collectionId=${collection.id}&status=failed`)).json() as any;
+    assert.equal(failedOnly.jobs.find((entry: any) => entry.job.id === older.id).job.isLatestForCollection, false);
+
+    // Another tenant cannot see the flags (or the job) at all.
+    const otherTenant = await request(`/v1/admin/jobs/${latest.id}`, { headers: { "x-tenant-id": "other-tenant" } });
+    assert.equal(otherTenant.status, 404);
+  });
+
   it("duplicate reindex -> 409", async () => {
 
     const res2 = await request(`/v1/admin/collections/${createdCollection.id}/reindex`, {

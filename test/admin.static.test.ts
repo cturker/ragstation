@@ -244,7 +244,7 @@ describe("admin panel static contract", () => {
     assert.ok(js.includes("return apiRequest(url, {"));
     assert.ok(js.includes("await adminMutationRequest(`${API.admin}/collections`, { method: \"POST\", body: JSON.stringify(payload) });"));
     assert.ok(js.includes("await adminMutationRequest(adminCollectionUrl(id), { method: \"PATCH\", body: JSON.stringify(payload) });"));
-    assert.ok(js.includes("await adminMutationRequest(`${API.admin}/collections/${state.selectedCollection.id}/reindex`, { method: \"POST\" });"));
+    assert.ok(js.includes("await adminMutationRequest(`${API.admin}/collections/${collection.id}/reindex`, { method: \"POST\" });"));
   });
 
   it("keeps admin DOM id references aligned with index.html", async () => {
@@ -415,6 +415,22 @@ describe("admin panel static contract", () => {
     assert.ok(js.includes('findReadinessIssue("EMBEDDING_MODEL_NOT_DOWNLOADED")'));
     // Load errors offer to try again.
     assert.ok(js.includes('{ onRetry: () => loadCollections() }'));
+  });
+
+  it("offers re-index on a failed job from the server's flags and has no per-row Refresh", async () => {
+    const js = await readAdminScripts();
+    assert.ok(!js.includes("Refresh this job"), "the per-row Refresh button is gone");
+    assert.ok(!js.includes("refreshJob("), "its handler is gone too");
+    // The decision comes from the server's collectionExists and isLatestForCollection, not from the panel.
+    assert.ok(js.includes("job.collectionExists === true"));
+    assert.ok(js.includes("job.isLatestForCollection === true"));
+    assert.ok(js.includes('canAdminAction("reindexCollection")'));
+    assert.ok(js.includes("Re-index this collection with its current settings (does not repeat the old job)"));
+    // It reuses the inspector's reindex call, which carries the action token (adminMutationRequest).
+    assert.ok(js.includes("await startCollectionReindex({"));
+    assert.ok(js.includes('`${API.admin}/collections/${collection.id}/reindex`, { method: "POST" }'));
+    // The definition, the row and the detail view use the same check.
+    assert.equal(js.split("canReindexFromJob(job)").length - 1, 3);
   });
 
   it("loads each collection independently and says when the server is slow", async () => {

@@ -178,6 +178,14 @@ export type IndexJobListItem = {
   collection: IndexJobCollectionSnapshot | null;
 };
 
+/** What the server knows about a job in relation to its collection; clients show it, they do not recompute it. */
+export type IndexJobContext = {
+  /** The job's collection still exists for the tenant (not deleted). */
+  collectionExists: boolean;
+  /** No newer job (by createdAt, ties by id) exists for the same collection. */
+  isLatestForCollection: boolean;
+};
+
 export type ListJobsInput = {
   collectionId?: string;
   statuses?: IndexJobStatus[];
@@ -385,6 +393,8 @@ export interface CollectionRegistry {
   listJobs(context: RequestContext, filters?: ListJobsInput): Promise<ListJobsResult>;
   getSystemOperationsSummary(nowIso: string): Promise<SystemOperationsAggregateSummary>;
   getJob(jobId: string): Promise<IndexJob | null>;
+  /** Collection-relative facts for the given jobs (keyed by job id), in two queries however many jobs there are. */
+  getJobContexts(context: RequestContext, jobs: Array<Pick<IndexJob, "id" | "collectionId">>): Promise<Map<string, IndexJobContext>>;
   listJobEvents(context: RequestContext, jobId: string): Promise<IndexJobEvent[]>;
   appendJobEvent(jobId: string, input: CreateIndexJobEventInput): Promise<IndexJobEvent>;
   appendOperationalLog?(event: OperationalLogEvent): Promise<void>;

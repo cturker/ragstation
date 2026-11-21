@@ -36,6 +36,7 @@ import type {
   IndexJobEventLevel,
   IndexJobEventProgress,
   IndexJobEventStage,
+  IndexJobContext,
   IndexJobListItem,
   IndexJobStatus,
   ListJobsInput,
@@ -888,6 +889,43 @@ class SqliteCollectionRegistry implements CollectionRegistry {
   async getJob(jobId: string): Promise<IndexJob | null> {
     const row = this.getJobRow(jobId);
     return row ? mapIndexJobRow(row) : null;
+  }
+
+  async getJobContexts(
+    context: RequestContext,
+    jobs: Array<Pick<IndexJob, "id" | "collectionId">>,
+  ): Promise<Map<string, IndexJobContext>> {
+    const result = new Map<string, IndexJobContext>();
+    const collectionIds = [...new Set(jobs.map((job) => job.collectionId))];
+    if (collectionIds.length === 0) return result;
+
+    const placeholders = collectionIds.map(() => "?").join(", ");
+    const existing = new Set(
+      (this.db.prepare(`
+        SELECT id FROM collections
+        WHERE tenant_id = ? AND status != 'archived' AND id IN (${placeholders})
+      `).all(context.tenantId, ...collectionIds) as Array<{ id: string }>).map((row) => row.id),
+    );
+    // The newest job of each collection: createdAt, ties broken by id (the same order as "latest" everywhere).
+    const latestByCollection = new Map(
+      (this.db.prepare(`
+        SELECT collection_id, id FROM (
+          SELECT collection_id, id,
+                 ROW_NUMBER() OVER (PARTITION BY collection_id ORDER BY created_at DESC, id DESC) AS rank
+          FROM index_jobs
+          WHERE tenant_id = ? AND collection_id IN (${placeholders})
+        ) WHERE rank = 1
+      `).all(context.tenantId, ...collectionIds) as Array<{ collection_id: string; id: string }>)
+        .map((row) => [row.collection_id, row.id] as const),
+    );
+
+    for (const job of jobs) {
+      result.set(job.id, {
+        collectionExists: existing.has(job.collectionId),
+        isLatestForCollection: latestByCollection.get(job.collectionId) === job.id,
+      });
+    }
+    return result;
   }
 
   async listJobEvents(context: RequestContext, jobId: string): Promise<IndexJobEvent[]> {

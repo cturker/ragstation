@@ -969,6 +969,7 @@ Notes:
 - `nextCursor` is opaque and may be `null`.
 - `collection` can be `null` for a job row if the collection snapshot is no longer available.
 - Queued and running jobs carry `progress` (see `GET /v1/admin/jobs/:jobId`); finished jobs do not.
+- Every job carries `collectionExists` and `isLatestForCollection` (see `GET /v1/admin/jobs/:jobId`).
 
 Example response:
 
@@ -990,6 +991,8 @@ Example response:
             "space": "cosine"
           }
         },
+        "collectionExists": true,
+        "isLatestForCollection": true,
         "progress": {
           "step": 5,
           "stepCount": 6,
@@ -1027,6 +1030,7 @@ Notes:
 - A different tenant receives `404 ROUTE_NOT_FOUND`, not `403`.
 - Response includes the `targetPhysicalCollection`, which is useful for operational troubleshooting.
 - A queued or running job has `progress`, summarized by the server from its events: `step` and `stepCount` (build step, or `null` before the first one), `percent` (0-100 or `null`), `message` (the last step reported), `indexedFileCount` (files with indexable content, once the source is read) and `chunkCount` (once chunking is done). Clients show it as is; finished jobs have no `progress`. It also has `stage` (inside step 5: `"embedding"` or `"writing"`, otherwise `null`), `itemsCompleted`, `itemsTotal` and `unit` (taken from the latest event that reports progress) and `updatedAt` (when that event was recorded; shows that a slow job is still alive). All of these are always present and `null` when not known.
+- Every job (here and in the list) has two server-computed booleans: `collectionExists` (the job's collection still exists for the tenant; `false` once it was deleted) and `isLatestForCollection` (no newer job, by `createdAt` and then `id`, exists for the same collection, whatever its status). A client offers "re-index" on a `failed` job only when both are `true`: re-indexing starts a new job from the collection's current settings (`POST /v1/admin/collections/:collectionId/reindex`); it does not repeat the old job.
 - A succeeded job has `indexedFileCount` (files indexed), `documentCount` (loaded document parts: a PDF gives one per page, so this is not the number of files) and `chunkCount`.
 
 ### `GET /v1/admin/jobs/:jobId/events`

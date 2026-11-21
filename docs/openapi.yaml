@@ -3884,6 +3884,8 @@ components:
         - targetEmbeddingProvider
         - targetEmbeddingModel
         - targetChromaConfiguration
+        - collectionExists
+        - isLatestForCollection
         - createdAt
         - updatedAt
       properties:
@@ -3891,6 +3893,12 @@ components:
           type: string
         collectionId:
           type: string
+        collectionExists:
+          type: boolean
+          description: Computed by the server. The job's collection still exists for the caller's tenant (false once it was deleted).
+        isLatestForCollection:
+          type: boolean
+          description: Computed by the server. No newer job (by createdAt, ties by id) exists for the same collection. A client offers "re-index" on a failed job only when this and collectionExists are both true.
         tenantId:
           type: string
         status:

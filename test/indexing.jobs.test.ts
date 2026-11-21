@@ -257,6 +257,7 @@ describe("indexing jobs", () => {
         },
       }),
       getJob: async () => ({ ...job, status: currentStatus }),
+      getJobContexts: async () => new Map(),
       listJobEvents: async () => [],
       appendJobEvent: async () => ({
         id: `${job.id}:evt:1`,

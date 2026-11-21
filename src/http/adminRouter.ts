@@ -13,6 +13,7 @@ import type { RequestContext } from "./requestContext.js";
 import type {
   CreateCollectionInput,
   IndexJob,
+  IndexJobContext,
   IndexJobStatus,
   ListAuditLogInput,
   ListJobsInput,
@@ -69,11 +70,12 @@ type UploadRequest = Request & { uploadFolder?: string; rejectedUploads?: Reject
 
 export const JOB_STATUS_VALUES = ["queued", "running", "succeeded", "failed", "cancelled"] as const satisfies readonly IndexJobStatus[];
 
-type SerializedJob = Omit<IndexJob, "lockToken"> & { progress?: IndexJobProgressSummary };
+type SerializedJob = Omit<IndexJob, "lockToken"> & IndexJobContext & { progress?: IndexJobProgressSummary };
 
 // Strip the internal concurrency lock token before serializing a job to any API response.
-function serializeJob({ lockToken, ...job }: IndexJob, progress?: IndexJobProgressSummary): SerializedJob {
-  return progress ? { ...job, progress } : job;
+function serializeJob({ lockToken, ...job }: IndexJob, jobContext: IndexJobContext, progress?: IndexJobProgressSummary): SerializedJob {
+  const serialized = { ...job, ...jobContext };
+  return progress ? { ...serialized, progress } : serialized;
 }
 
 export function createAdminRouter(deps: AppDependencies, runtimeConfig: ResolvedConfig = deps.runtimeConfig ?? config) {
@@ -1165,11 +1167,12 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
       const context = res.locals.requestContext as RequestContext;
       const filters = parseJobListQuery(req.query as Record<string, unknown>);
       const result = await deps.registry!.listJobs(context, filters);
+      const jobContexts = await deps.registry!.getJobContexts(context, result.jobs.map((item) => item.job));
       res.setHeader("Cache-Control", "no-store");
       res.json({
         jobs: await Promise.all(result.jobs.map(async (item) => ({
           ...item,
-          job: serializeJob(item.job, await loadActiveJobProgress(context, item.job)),
+          job: serializeJob(item.job, jobContexts.get(item.job.id)!, await loadActiveJobProgress(context, item.job)),
         }))),
         nextCursor: result.nextCursor,
       });
@@ -1193,7 +1196,8 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
       res.locals.collectionId = job.collectionId;
       res.locals.jobId = job.id;
       res.locals.physicalCollection = job.targetPhysicalCollection;
-      res.json({ job: serializeJob(job, await loadActiveJobProgress(context, job)) });
+      const jobContext = (await deps.registry!.getJobContexts(context, [job])).get(job.id)!;
+      res.json({ job: serializeJob(job, jobContext, await loadActiveJobProgress(context, job)) });
     } catch (error) {
       next(error);
     }

@@ -7,7 +7,7 @@ import { recordRoute } from "../router.js";
 import { API, JOB_LIST_LIMIT, elements, state } from "../state.js";
 import { collectionNameById, loadCollections } from "./collections.js";
 import { providerName } from "./editor.js";
-import { updateReadinessTab } from "./inspector.js";
+import { startCollectionReindex, updateReadinessTab } from "./inspector.js";
 
 /** A row of the jobs table: the job as the server returned it, plus the collection's display name. */
 export function toJobRow(job, collection) {
@@ -18,21 +18,29 @@ export function toJobRow(job, collection) {
     };
 }
 
-export async function refreshJob(jobId) {
-    try {
-        const data = await apiRequest(adminJobUrl(jobId));
-        const row = toJobRow(data?.job);
-        const index = state.jobList.findIndex((job) => job.id === jobId);
-        if (row && index >= 0) state.jobList[index] = row;
-        renderJobs();
-    } catch (error) {
-        if (normalizeError(error).status === 404) {
-            showToast(normalizeError(error).message, "info");
-            await loadJobs();
-            return;
+/** A finished-badly job whose collection can be re-indexed from here: the server says the collection exists and this is its newest job. */
+export function canReindexFromJob(job) {
+    return (job?.status === "failed" || job?.status === "interrupted")
+        && job.collectionExists === true
+        && job.isLatestForCollection === true
+        && canAdminAction("reindexCollection");
+}
+
+const REINDEX_FROM_JOB_TITLE = "Re-index this collection with its current settings (does not repeat the old job)";
+
+function createReindexFromJobButton(job, className) {
+    const button = createButton("Re-index collection", className, async () => {
+        setButtonLoading(button, true, "Starting...");
+        try {
+            await startCollectionReindex({
+                id: job.collectionId,
+                displayName: job.collectionDisplayName || collectionNameById(job.collectionId) || job.collectionId,
+            });
+        } finally {
+            setButtonLoading(button, false);
         }
-        throw error;
-    }
+    }, { title: REINDEX_FROM_JOB_TITLE });
+    return button;
 }
 
 export async function deleteJob(jobId) {
@@ -414,10 +422,9 @@ export function renderJobs() {
 
         const actions = createEl("div", "flex flex-wrap justify-end gap-2");
         actions.appendChild(createButton("Details", "text-xs font-medium text-indigo-600 hover:text-indigo-800", () => openJobDetail(job.id), { title: "Show this job's steps" }));
-        actions.appendChild(createButton("Refresh", "text-xs font-medium text-indigo-600 hover:text-indigo-800", () => refreshJob(job.id).catch((error) => {
-            showErrorToast(error, "Refresh failed");
-            renderJobs();
-        }), { title: "Refresh this job" }));
+        if (canReindexFromJob(job)) {
+            actions.appendChild(createReindexFromJobButton(job, "text-xs font-medium text-indigo-600 hover:text-indigo-800"));
+        }
         if ((job.status === "queued" || job.status === "running") && canCancelJob) {
             actions.appendChild(createButton("Cancel", "text-xs font-medium text-rose-600 hover:text-rose-800", () => cancelJob(job.id), { title: "Cancel this job" }));
         }
@@ -496,6 +503,11 @@ export function renderJobDetail() {
         job.progress?.updatedAt ? `Last update ${formatTime(job.progress.updatedAt)}` : null,
     ].filter(Boolean).join(" \u00b7 ");
     if (job.error) elements.jobDetailBody.appendChild(createEl("p", "mb-3 rounded-lg border border-rose-100 bg-rose-50 p-2 text-xs text-rose-700", job.error));
+    if (canReindexFromJob(job)) {
+        const reindexRow = createEl("div", "mb-3");
+        reindexRow.appendChild(createReindexFromJobButton(job, "text-xs font-medium text-indigo-600 hover:text-indigo-800"));
+        elements.jobDetailBody.appendChild(reindexRow);
+    }
 
     const list = createEl("ol", "space-y-1 text-xs");
     if (detail.events.length === 0) list.appendChild(createEl("li", "text-slate-500 italic", "No events yet."));

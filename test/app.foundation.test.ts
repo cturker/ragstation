@@ -76,6 +76,7 @@ function createHealthyRegistryStub(): CollectionRegistry {
       },
     }),
     getJob: async () => null,
+    getJobContexts: async () => new Map(),
     listJobEvents: async () => [],
     appendJobEvent: async () => {
       throw new Error("Not implemented in foundation test");

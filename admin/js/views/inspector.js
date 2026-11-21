@@ -948,6 +948,35 @@ export function updatePlaygroundCapabilityState(fallbackReason) {
     else elements.btnPgRun.title = fallbackReason || current.reason;
 }
 
+/**
+ * Starts a re-index of a collection with its current settings and follows the new job. Shared by the inspector
+ * button and the jobs list; the server decides (409 while a job is active). Errors become toasts, never throws.
+ */
+export async function startCollectionReindex(collection) {
+    try {
+        const data = await adminMutationRequest(`${API.admin}/collections/${collection.id}/reindex`, { method: "POST" });
+        watchJob(data?.job, collection.displayName);
+        showToast("Re-indexing started. You can keep working; a message appears when it finishes.", "success", data?.job?.id
+            ? { action: { label: "View progress", onClick: () => { location.hash = jobRoute(data.job.id); } } }
+            : {});
+        await Promise.all([loadCollections(), loadJobs(), updateReadinessTab()]);
+        return true;
+    } catch (error) {
+        const normalized = normalizeError(error);
+        if (normalized.code === "COLLECTION_INDEX_ALREADY_RUNNING") {
+            const runningJobId = normalized.details?.jobId;
+            if (runningJobId) watchJob({ id: runningJobId, status: normalized.details?.status, collectionId: collection.id }, collection.displayName);
+            showToast(normalized.message, "info", runningJobId
+                ? { action: { label: "View job", onClick: () => { location.hash = jobRoute(runningJobId); } } }
+                : {});
+            await Promise.allSettled([updateReadinessTab(), loadJobs()]);
+        } else {
+            showErrorToast(error, "Re-index failed");
+        }
+        return false;
+    }
+}
+
 export async function reindexCollection() {
     if (!state.selectedCollection) return;
     if (!canAdminAction("reindexCollection")) {
@@ -958,9 +987,16 @@ export async function reindexCollection() {
         showToast("Save the collection changes before re-indexing.", "error");
         return;
     }
+    const collection = state.selectedCollection;
     try {
         setButtonLoading(elements.btnReindex, true, "Starting...");
-        const validation = await validateCollectionOnServer("update", state.selectedCollection.id, {});
+        let validation;
+        try {
+            validation = await validateCollectionOnServer("update", collection.id, {});
+        } catch (error) {
+            showErrorToast(error, "Re-index failed");
+            return;
+        }
         if (hasValidationBlockers(validation)) {
             renderCollectionValidation(validation, "Re-index validation");
             showToast("Validation blocked the re-index.", "error", {
@@ -973,25 +1009,7 @@ export async function reindexCollection() {
         } else {
             clearCollectionValidation();
         }
-
-        const data = await adminMutationRequest(`${API.admin}/collections/${state.selectedCollection.id}/reindex`, { method: "POST" });
-        watchJob(data?.job, state.selectedCollection.displayName);
-        showToast("Re-indexing started. You can keep working; a message appears when it finishes.", "success", data?.job?.id
-            ? { action: { label: "View progress", onClick: () => { location.hash = jobRoute(data.job.id); } } }
-            : {});
-        await Promise.all([loadCollections(), loadJobs(), updateReadinessTab()]);
-    } catch (error) {
-        const normalized = normalizeError(error);
-        if (normalized.code === "COLLECTION_INDEX_ALREADY_RUNNING") {
-            const runningJobId = normalized.details?.jobId;
-            if (runningJobId) watchJob({ id: runningJobId, status: normalized.details?.status, collectionId: state.selectedCollection?.id }, state.selectedCollection?.displayName);
-            showToast(normalized.message, "info", runningJobId
-                ? { action: { label: "View job", onClick: () => { location.hash = jobRoute(runningJobId); } } }
-                : {});
-            await Promise.allSettled([updateReadinessTab(), loadJobs()]);
-        } else {
-            showErrorToast(error, "Re-index failed");
-        }
+        await startCollectionReindex(collection);
     } finally {
         setButtonLoading(elements.btnReindex, false);
     }
