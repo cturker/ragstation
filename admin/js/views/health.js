@@ -245,8 +245,8 @@ export function renderOperationsDetail(container, operations) {
         ["Rate limit enabled", formatBoolean(operations.runtime?.rateLimit?.enabled)],
         ["Rate limit window", operations.runtime?.rateLimit?.windowMs !== undefined ? `${operations.runtime.rateLimit.windowMs} ms` : "-"],
         ["Max requests / window", formatCount(operations.runtime?.rateLimit?.maxRequestsPerWindow)],
-        ["Max concurrent embeddings", formatCount(operations.runtime?.concurrency?.maxConcurrentEmbeddings)],
-        ["Max concurrent generations", formatCount(operations.runtime?.concurrency?.maxConcurrentGenerations)],
+        ["Queue timeout", operations.runtime?.concurrency?.queueTimeoutMs !== undefined ? `${operations.runtime.concurrency.queueTimeoutMs} ms` : "-"],
+        ["Index jobs at once", formatCount(operations.runtime?.concurrency?.maxConcurrentIndexJobs)],
         ["Readiness timeout", operations.runtime?.timeouts?.readinessMs !== undefined ? `${operations.runtime.timeouts.readinessMs} ms` : "-"],
         ["Query timeout", operations.runtime?.timeouts?.ragMs !== undefined ? `${operations.runtime.timeouts.ragMs} ms` : "-"],
     ]);
@@ -321,12 +321,47 @@ export function renderHealthSummary(health, ready, details, options = {}) {
 
     renderOperationsSummaryCards(grid, getOperationsSnapshot(ready, details));
     renderRuntimeCard(grid, state.runtime);
+    renderSettingsCard(grid, state.serverInfo?.limits);
+}
+
+/** Readable names of the server-wide settings in GET /v1/admin/server-info -> limits. */
+const SETTING_LABELS = {
+    queueTimeoutMs: ["Longest wait in a queue", (value) => `${formatCount(value)} ms`],
+    maxConcurrentIndexJobs: ["Index jobs at once", formatCount],
+    builtinThreads: ["Built-in model CPU threads", formatCount],
+    rateLimitPerMinute: ["Requests per minute (per user, collection, operation)", (value) => (value === 0 ? "off" : formatCount(value))],
+    serverEmbeddingMaxParallelRequests: ["Server embedding service: index calls at once", formatCount],
+    serverChatMaxParallelRequests: ["Server chat service: answers at once", formatCount],
+};
+const SOURCE_LABELS = { default: "default", config: "config file", env: ".env" };
+
+/**
+ * GET /v1/admin/server-info -> limits, read-only: these settings affect every tenant, so they are changed by whoever
+ * runs the server (.env, then restart), not here. Shows the value, where it comes from and the env variable.
+ */
+export function renderSettingsCard(grid, limits) {
+    if (!limits) return;
+    const card = createEl("div", "rounded-lg border border-slate-200 bg-white p-6 shadow-sm md:col-span-3");
+    card.id = "healthSettings";
+    card.appendChild(createEl("h3", "mb-1 text-sm font-bold uppercase text-slate-500", "Settings"));
+    card.appendChild(createEl("p", "mb-3 text-xs text-slate-500", "Server-wide: they apply to every tenant. Change them in .env (the variable shown) and restart the server."));
+    const list = createEl("div", "space-y-2");
+    Object.entries(SETTING_LABELS).forEach(([key, [label, format]]) => {
+        const setting = limits[key];
+        if (!setting) return;
+        const row = createEl("div", "flex items-center justify-between gap-3 rounded border border-slate-100 bg-slate-50 px-3 py-2 text-xs");
+        row.appendChild(createEl("span", "font-semibold text-slate-600 break-all-words", label));
+        row.appendChild(createEl("span", "text-right text-slate-700", `${format(setting.value)} · ${SOURCE_LABELS[setting.source] ?? setting.source} · ${setting.env}`));
+        list.appendChild(row);
+    });
+    card.appendChild(list);
+    grid.appendChild(card);
 }
 
 /** Readable names for what an embedding queue is doing; an unknown value is shown as it is. */
 const BUSY_LABELS = { query: "a search", document: "indexing" };
 
-/** GET /v1/admin/runtime as the server reports it: embedding queues, index jobs and limits. */
+/** GET /v1/admin/runtime as the server reports it: embedding queues, index jobs and generation per chat service. */
 export function renderRuntimeCard(grid, runtime) {
     if (!runtime) return;
     const card = createEl("div", "rounded-lg border border-slate-200 bg-white p-6 shadow-sm md:col-span-3");
@@ -350,7 +385,11 @@ export function renderRuntimeCard(grid, runtime) {
         const service = queue.target?.serviceId ? ` (${queue.target.serviceId})` : "";
         const jobs = queue.waitingJobs ? `, from ${formatCount(queue.waitingJobs)} index job${queue.waitingJobs === 1 ? "" : "s"}` : "";
         const threads = queue.threads ? `, ${formatCount(queue.threads)} CPU threads` : "";
-        addRow(`Embedding ${queue.target?.model ?? "-"}${service}`, `${queue.state}${threads}, ${busy}; ${waiting}${jobs}`);
+        // External services: index calls in flight of the service's maxParallelRequests (the search call goes beside).
+        const parallel = queue.maxParallelRequests
+            ? `, ${formatCount(queue.inFlight?.document)} of ${formatCount(queue.maxParallelRequests)} index calls in flight`
+            : "";
+        addRow(`Embedding ${queue.target?.model ?? "-"}${service}`, `${queue.state}${threads}${parallel}, ${busy}; ${waiting}${jobs}`);
     });
 
     const jobs = runtime.indexJobs;
@@ -359,12 +398,12 @@ export function renderRuntimeCard(grid, runtime) {
         addRow("Index jobs", `${formatCount(jobs.running)} running, ${formatCount(jobs.queued)} waiting (${limit})`);
     }
 
-    (Array.isArray(runtime.limits) ? runtime.limits : []).forEach((limit) => {
-        const kind = limit.kind === "generation" ? "Answer generation slots" : limit.kind === "embedding" ? "Query embedding slots" : `${limit.kind} slots`;
-        // Limits are per target (model, and the service it runs on).
-        const target = limit.target ? [limit.target.model, limit.target.serviceId].filter(Boolean).join(" @ ") : "";
-        const label = target ? `${kind}, ${target}` : kind;
-        addRow(label, `${formatCount(limit.inUse)} of ${formatCount(limit.limit)} in use, ${formatCount(limit.waiting)} waiting`);
+    const generation = Array.isArray(runtime.generation) ? runtime.generation : [];
+    generation.forEach((entry) => {
+        addRow(
+            `Answer generation, chat service ${entry.target?.serviceId ?? "-"}`,
+            `${formatCount(entry.inFlight)} of ${formatCount(entry.maxParallelRequests)} at once, ${formatCount(entry.waiting)} waiting`,
+        );
     });
 
     const proc = runtime.process;
@@ -374,6 +413,9 @@ export function renderRuntimeCard(grid, runtime) {
     }
 
     card.appendChild(list);
+    // The LLM runs outside RAGStation: the server's own statement of that limit (server-info limits.generation.note).
+    const note = state.serverInfo?.limits?.generation?.note;
+    if (note) card.appendChild(createEl("p", "mt-3 text-xs text-slate-500", note));
     grid.appendChild(card);
 }
 

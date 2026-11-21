@@ -35,6 +35,8 @@ export type EmbeddingConnection = {
   serviceId: string;
   baseUrl: string;
   apiKey?: string;
+  /** Index calls in flight at once on this service (its operator's setting); default 1. */
+  maxParallelRequests?: number;
   /** Changes whenever the URL or key changes, so cached clients and checks are never reused for a new setting. */
   version: string;
 };
@@ -103,6 +105,7 @@ export function serverEmbeddingConnection(runtimeConfig: ResolvedConfig): Embedd
     serviceId: SERVER_EMBEDDING_SERVICE_ID,
     baseUrl: embedding.baseUrl,
     apiKey: embedding.apiKey,
+    maxParallelRequests: embedding.maxParallelRequests,
     version: `config:${embedding.apiKeySource}`,
   };
 }
@@ -136,10 +139,8 @@ function createOpenAICompatibleEmbeddings(
     timeoutMs: runtimeConfig.ragTimeoutMs,
     fetch: fetchImpl,
   });
-  const createScheduler = () => new EmbeddingScheduler(backend, {
-    exclusive: false,
-    maxConcurrentDocumentBatches: runtimeConfig.maxConcurrentDocumentBatches,
-  });
+  const maxParallelRequests = connection.maxParallelRequests ?? 1;
+  const createScheduler = () => new EmbeddingScheduler(backend, { exclusive: false, maxDocumentCalls: maxParallelRequests });
   // One scheduler per service and model, shared by every collection that uses them (tests with their own fetch get
   // a private one). Its key has no URL or key version: an edited service keeps its queue and limits, and the
   // scheduler sends the next calls with the new connection.
@@ -150,7 +151,9 @@ function createOpenAICompatibleEmbeddings(
       { provider: "openai-compatible", model: target.model, serviceId: connection.serviceId },
       createScheduler,
     );
+    // The service's URL, key or maxParallelRequests changed: the next calls use the new ones, the queue stays.
     scheduler.setBackend(backend);
+    scheduler.setMaxDocumentCalls(maxParallelRequests);
   } else {
     scheduler = createScheduler();
   }
@@ -207,6 +210,8 @@ export async function embedDocumentBatch(
 export type ExternalEmbeddingQueueState = {
   target: { provider: "openai-compatible"; model: string; serviceId: string | null };
   status: EmbeddingSchedulerStatus;
+  /** Index calls allowed in flight at once: the service's maxParallelRequests. */
+  maxParallelRequests: number;
 };
 
 /** The schedulers of external embedding services (GET /v1/admin/runtime); built-in models are listed separately. */
@@ -216,6 +221,7 @@ export function externalEmbeddingQueueStates(): ExternalEmbeddingQueueState[] {
     .map((entry) => ({
       target: { provider: "openai-compatible" as const, model: entry.target.model, serviceId: entry.target.serviceId },
       status: entry.scheduler.status(),
+      maxParallelRequests: entry.scheduler.maxDocumentCalls,
     }));
 }
 

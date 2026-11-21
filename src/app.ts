@@ -108,9 +108,8 @@ type ReadyOperationsSummary = SystemOperationsAggregateSummary & {
       maxRequestsPerWindow: number;
     };
     concurrency: {
-      maxConcurrentEmbeddings: number;
-      maxConcurrentGenerations: number;
       queueTimeoutMs: number;
+      maxConcurrentIndexJobs: number;
     };
     timeouts: {
       readinessMs: number;
@@ -212,9 +211,8 @@ function buildReadyOperationsSummary(
         maxRequestsPerWindow: runtimeConfig.rateLimitMaxRequestsPerWindow,
       },
       concurrency: {
-        maxConcurrentEmbeddings: runtimeConfig.maxConcurrentEmbeddings,
-        maxConcurrentGenerations: runtimeConfig.maxConcurrentGenerations,
         queueTimeoutMs: runtimeConfig.queueTimeoutMs,
+        maxConcurrentIndexJobs: runtimeConfig.maxConcurrentIndexJobs,
       },
       timeouts: {
         readinessMs: runtimeConfig.readyTimeoutMs,

@@ -66,6 +66,36 @@ describe("EmbeddingScheduler", () => {
     await Promise.all([blocker, ...queries]);
   });
 
+  it("merges up to 16 waiting searches into one call by default (no other limit in front of the queue)", async () => {
+    const { calls, backend } = manualBackend();
+    const scheduler = new EmbeddingScheduler(backend, { exclusive: true });
+    const blocker = scheduler.embedDocuments(["d"]);
+    const queries = Array.from({ length: 20 }, (_value, index) => scheduler.embedQuery(`q${index}`));
+    calls[0].finish();
+    await tick();
+    assert.equal(calls[1].texts.length, 16);
+    calls[1].finish();
+    await tick();
+    assert.equal(calls[2].texts.length, 4);
+    calls[2].finish();
+    await Promise.all([blocker, ...queries]);
+  });
+
+  it("setMaxDocumentCalls changes the document calls in flight of an external target at run time", async () => {
+    const { calls, backend } = manualBackend();
+    const scheduler = new EmbeddingScheduler(backend, { exclusive: false, maxDocumentCalls: 1 });
+    const docs = ["d1", "d2", "d3"].map((text) => scheduler.embedDocuments([text]));
+    assert.equal(calls.length, 1);
+    scheduler.setMaxDocumentCalls(3);
+    assert.equal(calls.length, 3, "the waiting batches start at once");
+    assert.equal(scheduler.maxDocumentCalls, 3);
+    calls.forEach((call) => call.finish());
+    await Promise.all(docs);
+    const exclusive = new EmbeddingScheduler(backend, { exclusive: true });
+    exclusive.setMaxDocumentCalls(4);
+    assert.equal(exclusive.maxDocumentCalls, 1, "the built-in model stays at one call");
+  });
+
   it("takes document batches from the jobs in turn (round-robin), not in arrival order", async () => {
     const { calls, backend } = manualBackend();
     const scheduler = new EmbeddingScheduler(backend, { exclusive: true });
@@ -170,9 +200,9 @@ describe("EmbeddingScheduler", () => {
     assert.equal(calls.length, 1);
   });
 
-  it("an external target runs queries beside document batches, with maxConcurrentDocumentBatches document calls", async () => {
+  it("an external target runs queries beside document batches, with maxParallelRequests document calls", async () => {
     const { calls, backend } = manualBackend();
-    const scheduler = new EmbeddingScheduler(backend, { exclusive: false, maxConcurrentDocumentBatches: 2 });
+    const scheduler = new EmbeddingScheduler(backend, { exclusive: false, maxDocumentCalls: 2 });
     const docs = ["d1", "d2", "d3"].map((text, index) => scheduler.embedDocuments([text], { jobId: `job-${index}` }));
     assert.equal(calls.length, 2, "two document calls at once");
     const waits: string[] = [];

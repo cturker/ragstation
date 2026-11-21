@@ -425,13 +425,22 @@ export type ServiceConnection = {
   baseUrl: string;
   /** Stored as plain text in the registry; never returned by the API. */
   apiKey?: string;
+  /**
+   * How many requests the service really handles at once (its operator's setting; RAGStation cannot check it).
+   * Embedding: index calls in flight (the merged search call goes beside them). Chat: answers generated at once.
+   */
+  maxParallelRequests: number;
   createdBy: string;
   createdAt: string;
   updatedAt: string;
 };
 
-export type CreateServiceConnectionInput = { displayName: string; baseUrl: string; apiKey?: string };
-export type UpdateServiceConnectionPatch = { displayName?: string; baseUrl?: string; apiKey?: string | null };
+export type CreateServiceConnectionInput = { displayName: string; baseUrl: string; apiKey?: string; maxParallelRequests?: number };
+export type UpdateServiceConnectionPatch = { displayName?: string; baseUrl?: string; apiKey?: string | null; maxParallelRequests?: number };
+
+/** Default and upper bound of a service's maxParallelRequests. 1: extra requests wait in RAGStation's visible queue. */
+export const DEFAULT_MAX_PARALLEL_REQUESTS = 1;
+export const MAX_PARALLEL_REQUESTS_LIMIT = 64;
 
 export type EmbeddingService = ServiceConnection;
 export type CreateEmbeddingServiceInput = CreateServiceConnectionInput;

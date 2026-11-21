@@ -52,7 +52,7 @@ describe("query embedding queue limits", () => {
   it("answers 503 MODEL_BACKPRESSURE when a search waits in the model's queue longer than queueTimeoutMs", async (t) => {
     const fake = hangingFetch();
     t.mock.method(globalThis, "fetch", fake.fetchImpl);
-    const runtimeConfig: ResolvedConfig = { ...config, queueTimeoutMs: 100, ragTimeoutMs: 10_000, maxConcurrentEmbeddings: 16 };
+    const runtimeConfig: ResolvedConfig = { ...config, queueTimeoutMs: 100, ragTimeoutMs: 10_000 };
     const embeddingTarget = target("svc-queue-timeout");
     try {
       // The first search holds the service's query lane; the second waits in the scheduler's queue.
@@ -81,7 +81,7 @@ describe("query embedding queue limits", () => {
   it("takes a search that hit ragTimeoutMs out of the model's queue", async (t) => {
     const fake = hangingFetch();
     t.mock.method(globalThis, "fetch", fake.fetchImpl);
-    const runtimeConfig: ResolvedConfig = { ...config, queueTimeoutMs: 10_000, ragTimeoutMs: 150, maxConcurrentEmbeddings: 16 };
+    const runtimeConfig: ResolvedConfig = { ...config, queueTimeoutMs: 10_000, ragTimeoutMs: 150 };
     const embeddingTarget = target("svc-rag-timeout");
     try {
       // A search without a timeout holds the service's query lane until released.

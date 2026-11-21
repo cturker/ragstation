@@ -182,6 +182,12 @@ export async function runPlayground() {
     const onStage = (event) => {
         stageSeen = true;
         processing.textContent = describeStage(event);
+        // While an answer waits for the chat LLM, the server's own statement of that limit (the LLM runs outside
+        // RAGStation; only RAGStation's queue is visible): GET /v1/admin/server-info -> limits.generation.note.
+        const note = state.serverInfo?.limits?.generation?.note;
+        if (event?.stage === "generation_queued" && note && !processing.nextSibling) {
+            processing.after(createEl("p", "mt-1 text-xs text-slate-500", note));
+        }
     };
     const stopSlowNotice = startSlowNotice(() => {
         if (!stageSeen) processing.textContent = `Processing... ${SLOW_SERVER_TEXT}`;

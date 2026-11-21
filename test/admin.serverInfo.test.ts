@@ -96,15 +96,18 @@ describe("server facts for API clients", () => {
     assert.deepEqual(body.embeddingProviders, ["builtin", "openai-compatible"]);
     assert.deepEqual(body.distanceMetrics, ["l2", "cosine", "ip"]);
     // Request limits come from the server, so clients never keep their own copy.
-    assert.deepEqual(body.limits, {
-      queueTimeoutMs: runtimeConfig.queueTimeoutMs,
-      maxConcurrentEmbeddings: runtimeConfig.maxConcurrentEmbeddings,
-      maxConcurrentGenerations: runtimeConfig.maxConcurrentGenerations,
-      maxConcurrentIndexJobs: runtimeConfig.maxConcurrentIndexJobs,
-      maxConcurrentDocumentBatches: runtimeConfig.maxConcurrentDocumentBatches,
-    });
-    assert.equal(body.limits.maxConcurrentIndexJobs, 2, "default: two index jobs at once");
-    assert.equal(body.limits.maxConcurrentDocumentBatches, 1);
+    // Server-wide settings: value, where it comes from and the env variable that changes it (read-only here).
+    const sources = runtimeConfig.settingSources;
+    assert.deepEqual(body.limits.queueTimeoutMs, { value: runtimeConfig.queueTimeoutMs, source: sources.queueTimeoutMs, env: "RAG_QUEUE_TIMEOUT_MS" });
+    assert.deepEqual(body.limits.maxConcurrentIndexJobs, { value: runtimeConfig.maxConcurrentIndexJobs, source: sources.maxConcurrentIndexJobs, env: "RAG_MAX_CONCURRENT_INDEX_JOBS" });
+    assert.deepEqual(body.limits.builtinThreads, { value: runtimeConfig.embedding.builtinThreads, source: sources.builtinThreads, env: "RAG_EMBEDDING_BUILTIN_THREADS" });
+    assert.deepEqual(body.limits.rateLimitPerMinute, { value: runtimeConfig.rateLimitEnabled ? runtimeConfig.rateLimitMaxRequestsPerWindow : 0, source: sources.rateLimitPerMinute, env: "RAG_RATE_LIMIT_PER_MINUTE" });
+    assert.deepEqual(body.limits.serverEmbeddingMaxParallelRequests, { value: runtimeConfig.embedding.maxParallelRequests, source: sources.serverEmbeddingMaxParallelRequests, env: "RAG_EMBEDDING_MAX_PARALLEL_REQUESTS" });
+    assert.deepEqual(body.limits.serverChatMaxParallelRequests, { value: runtimeConfig.chat.maxParallelRequests, source: sources.serverChatMaxParallelRequests, env: "RAG_CHAT_MAX_PARALLEL_REQUESTS" });
+    assert.equal(body.limits.maxConcurrentIndexJobs.value, 2, "default: two index jobs at once");
+    // The limit of answer generation, stated by the server (the LLM runs outside RAGStation).
+    assert.match(body.limits.generation.note, /LLM server/);
+    assert.match(body.limits.generation.note, /maxParallelRequests/);
     const ollama = body.servicePresets.find((preset: any) => preset.id === "ollama");
     assert.deepEqual(ollama.kinds, ["embedding", "chat"]);
     assert.equal(ollama.apiKeyRequired, false);

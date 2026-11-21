@@ -418,7 +418,7 @@ describe("admin auth routes", () => {
     assert.equal(anonymousRuntime.status, 401);
     const viewerRuntime = await fetch(`${baseUrl}/v1/admin/runtime`, { headers: { cookie: viewerCookie! } });
     assert.equal(viewerRuntime.status, 200);
-    assert.ok(Array.isArray((await viewerRuntime.json() as any).limits));
+    assert.ok(Array.isArray((await viewerRuntime.json() as any).generation));
 
     const viewerActionTokenResponse = await fetch(`${baseUrl}/v1/admin/auth/action-token`, {
       method: "POST",

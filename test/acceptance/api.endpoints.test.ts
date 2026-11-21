@@ -45,6 +45,7 @@ const config = {
     model: "gemma3:4b-cloud",
     apiKey: TEST_CHAT_API_KEY,
     apiKeySource: "env" as const,
+    maxParallelRequests: 1,
     temperature: undefined,
     maxTokens: undefined,
     maxContextTokens: undefined,

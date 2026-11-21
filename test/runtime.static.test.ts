@@ -62,9 +62,10 @@ describe("runtime static contract", () => {
     const onboard = await fs.readFile(path.resolve(process.cwd(), "src/admin/onboard.ts"), "utf8");
     const adminAuth = await fs.readFile(path.resolve(process.cwd(), "src/http/adminAuth.ts"), "utf8");
 
-    assert.match(onboard, /rateLimit\.enabled/);
-    assert.match(onboard, /rateLimit\.windowMs/);
-    assert.match(onboard, /rateLimit\.maxRequestsPerWindow/);
+    assert.match(onboard, /rateLimit\.maxRequestsPerMinute/);
+    assert.doesNotMatch(onboard, /maxConcurrentEmbeddings|maxConcurrentGenerations|maxConcurrentDocumentBatches/);
+    // Onboarding states the LLM limit with the same text as the API.
+    assert.match(onboard, /LLM_CONCURRENCY_NOTE/);
     assert.doesNotMatch(onboard, /includeDebugTimings/);
     assert.match(onboard, /adminAuth\.enabled/);
     assert.match(onboard, /adminAuth\.sessionSecretValue/);

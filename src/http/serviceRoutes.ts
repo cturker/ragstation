@@ -1,9 +1,10 @@
 import type { RequestHandler, Router } from "express";
 import { z } from "zod";
-import type {
-  CreateServiceConnectionInput,
-  ServiceConnection,
-  UpdateServiceConnectionPatch,
+import {
+  MAX_PARALLEL_REQUESTS_LIMIT,
+  type CreateServiceConnectionInput,
+  type ServiceConnection,
+  type UpdateServiceConnectionPatch,
 } from "../collections/types.js";
 import { HttpError, type ApiErrorCode } from "./errors.js";
 import type { RequestContext } from "./requestContext.js";
@@ -31,11 +32,14 @@ export const httpUrlSchema = z.string().trim().url().refine(
 ).transform((value) => value.replace(/\/+$/, ""));
 
 const apiKeySchema = z.string().trim().min(1).max(1000);
+/** How many requests the service handles at once: set by whoever runs it; RAGStation cannot check it. */
+const maxParallelRequestsSchema = z.number().int().min(1).max(MAX_PARALLEL_REQUESTS_LIMIT);
 
 const createSchema = z.object({
   name: z.string().trim().min(1).max(100),
   baseUrl: httpUrlSchema,
   apiKey: apiKeySchema.optional(),
+  maxParallelRequests: maxParallelRequestsSchema.optional(),
 }).strict();
 
 const updateSchema = z.object({
@@ -43,6 +47,8 @@ const updateSchema = z.object({
   baseUrl: httpUrlSchema.optional(),
   /** A new key; null removes it; omitted keeps it. */
   apiKey: apiKeySchema.nullable().optional(),
+  /** Applies to the next request, without a restart. */
+  maxParallelRequests: maxParallelRequestsSchema.optional(),
 }).strict();
 
 const testSchema = z.union([
@@ -206,6 +212,7 @@ export function registerServiceConnectionRoutes(
         displayName: parsed.data.name,
         baseUrl: parsed.data.baseUrl,
         apiKey: parsed.data.apiKey,
+        maxParallelRequests: parsed.data.maxParallelRequests,
       });
       res.status(201).json({ service: await serializedOne(ctx, service.id), warnings: [...helpers.managementWarnings(), ...duplicates] });
     } catch (error) {
@@ -228,6 +235,7 @@ export function registerServiceConnectionRoutes(
         displayName: parsed.data.name,
         baseUrl: parsed.data.baseUrl,
         apiKey: parsed.data.apiKey,
+        maxParallelRequests: parsed.data.maxParallelRequests,
       });
       res.json({ service: await serializedOne(ctx, serviceId), warnings: [...helpers.managementWarnings(), ...duplicates] });
     } catch (error) {

@@ -29,7 +29,26 @@ export class Semaphore {
   private readonly queues = new Map<string, Array<() => void>>();
   private waitingCount = 0;
 
-  constructor(readonly limit: number) {}
+  constructor(private maxSlots: number) {}
+
+  /** Slots available. */
+  get limit(): number {
+    return this.maxSlots;
+  }
+
+  /**
+   * Changes the number of slots (a service's maxParallelRequests was edited). More slots go to waiting callers at
+   * once; with fewer, callers already holding a slot finish and no new one starts until the count is below the limit.
+   */
+  setLimit(value: number): void {
+    this.maxSlots = Math.max(1, value);
+    while (this.count < this.maxSlots) {
+      const next = this.takeNext();
+      if (!next) break;
+      this.count++;
+      next();
+    }
+  }
 
   /** Slots in use right now. */
   get inUse(): number {
@@ -51,7 +70,7 @@ export class Semaphore {
     if (abortSignal?.aborted) {
       throw abortError("Request aborted while waiting for semaphore");
     }
-    if (this.count < this.limit) {
+    if (this.count < this.maxSlots) {
       this.count++;
       return;
     }
@@ -109,6 +128,11 @@ export class Semaphore {
   }
 
   release(): void {
+    // Over the limit (it was lowered): this slot is gone, nobody gets it.
+    if (this.count > this.maxSlots) {
+      this.count--;
+      return;
+    }
     const next = this.takeNext();
     if (next) next(); // the slot goes straight to the next caller
     else this.count--;

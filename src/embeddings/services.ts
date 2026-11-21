@@ -15,6 +15,7 @@ export function serviceConnection(service: EmbeddingService): EmbeddingConnectio
     serviceId: service.id,
     baseUrl: service.baseUrl,
     apiKey: service.apiKey,
+    maxParallelRequests: service.maxParallelRequests,
     version: service.updatedAt,
   };
 }

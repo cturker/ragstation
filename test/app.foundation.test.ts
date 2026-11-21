@@ -381,7 +381,7 @@ describe("app foundation", () => {
     assert.ok(Array.isArray(body.warnings));
     assert.equal((body.dependencies as any)?.registry?.ok, true);
     assert.equal(typeof (body.operations as any)?.runtime?.rateLimit?.enabled, "boolean");
-    assert.equal(typeof (body.operations as any)?.runtime?.concurrency?.maxConcurrentEmbeddings, "number");
+    assert.equal(typeof (body.operations as any)?.runtime?.concurrency?.maxConcurrentIndexJobs, "number");
     assert.equal(typeof (body.operations as any)?.runtime?.timeouts?.readinessMs, "number");
     assert.ok(Array.isArray(body.operationalAlerts));
   });

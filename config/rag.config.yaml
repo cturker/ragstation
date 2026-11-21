@@ -22,8 +22,12 @@ embedding:
   baseUrl: ""
   # Folder where built-in models are downloaded on first use.
   cacheDir: models
-  # onnxruntime threads of the built-in model; 0 = automatic (half of the logical cores, 1 to 8).
+  # onnxruntime threads of the built-in model; 0 = automatic (half of the CPUs available to the server, 1 to 8).
+  # Server-wide (env RAG_EMBEDDING_BUILTIN_THREADS); a change needs a restart.
   builtinThreads: 0
+  # Index calls the baseUrl service handles at once (env RAG_EMBEDDING_MAX_PARALLEL_REQUESTS). Services added in the
+  # admin panel have their own value. A search call always goes beside them.
+  maxParallelRequests: 1
 
 # Optional chat LLM for /query (OpenAI-compatible); empty baseUrl or model = retrieve-only. API key comes from env or .local/.
 chat:
@@ -31,6 +35,10 @@ chat:
   baseUrl: ""
   # Chat model name.
   model: ""
+  # Answers this LLM server generates at once (env RAG_CHAT_MAX_PARALLEL_REQUESTS; Ollama: OLLAMA_NUM_PARALLEL).
+  # The LLM runs outside RAGStation: RAGStation sends at most this many requests and queues the rest; waiting
+  # inside the LLM server is not visible to it. Chat services added in the admin panel have their own value.
+  maxParallelRequests: 1
 
 # Defaults for new collections.
 collectionDefaults:
@@ -62,25 +70,17 @@ cleanup:
   # How long retired physical collections are kept after a re-index swap, in ms.
   retentionMs: 3600000
 
+# Server-wide limits: they apply to every tenant (shown read-only in GET /v1/admin/server-info and the panel).
 limits:
-  # Embedding calls in flight at once per target.
-  maxConcurrentEmbeddings: 16
-  # Chat generations in flight at once per target.
-  maxConcurrentGenerations: 2
-  # How long a request may wait for a free slot before 503 MODEL_BACKPRESSURE, in ms.
+  # Longest wait of a retrieve/query in a queue (embedding model or chat service) before 503 MODEL_BACKPRESSURE
+  # with Retry-After, in ms (env RAG_QUEUE_TIMEOUT_MS).
   queueTimeoutMs: 30000
-  # Index jobs that run at once; more wait queued.
+  # Index jobs that run at once; more wait queued (env RAG_MAX_CONCURRENT_INDEX_JOBS).
   maxConcurrentIndexJobs: 2
-  # Document embedding calls in flight at once per external embedding service and model (built-in: always 1).
-  maxConcurrentDocumentBatches: 1
 
 rateLimit:
-  # In-memory per-client request limiter (429 RATE_LIMIT_EXCEEDED).
-  enabled: true
-  # Length of the rate-limit window, in ms.
-  windowMs: 60000
-  # Requests allowed per client in one window.
-  maxRequestsPerWindow: 60
+  # Requests per minute per tenant, user, collection and operation; 0 = off (env RAG_RATE_LIMIT_PER_MINUTE).
+  maxRequestsPerMinute: 60
 
 adminAuth:
   # Require login for /v1/admin and the admin panel.

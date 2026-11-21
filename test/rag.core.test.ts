@@ -28,6 +28,7 @@ const chatEnabledConfig: ResolvedConfig = {
     model: "test-model",
     apiKey: "secret-key-123",
     apiKeySource: "env",
+    maxParallelRequests: 1,
     temperature: undefined,
     maxTokens: undefined,
     maxContextTokens: undefined,

@@ -99,7 +99,7 @@ describe("index job queue through the API", () => {
     assert.deepEqual(runtime.indexJobs, { running: 1, queued: 2, maxConcurrent: 1 });
 
     const info = await (await fetch(`${baseUrl}/v1/admin/server-info`)).json() as any;
-    assert.equal(info.limits.maxConcurrentIndexJobs, 1);
+    assert.equal(info.limits.maxConcurrentIndexJobs.value, 1);
 
     // A search on a collection whose first index job still waits says so.
     const search = await fetch(`${baseUrl}/v1/rag/collections/${third.id}/retrieve`, {

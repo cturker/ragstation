@@ -33,6 +33,7 @@ function runtimeWithChat(chat: Partial<ResolvedConfig["chat"]> = {}): ResolvedCo
       model: "server-model",
       apiKey: "server-secret",
       apiKeySource: "env",
+      maxParallelRequests: 1,
       temperature: undefined,
       maxTokens: undefined,
       maxContextTokens: undefined,
@@ -411,6 +412,20 @@ describe("chat services API", () => {
     assert.equal(created.body.service.baseUrl, "https://cloud.test/v1");
     assert.equal(created.body.service.apiKeyConfigured, true);
     assert.equal(created.body.service.inUse, false);
+    // How many answers the LLM server generates at once: 1 unless the admin says more (RAGStation cannot check it).
+    assert.equal(created.body.service.maxParallelRequests, 1);
+    assert.equal(initial.body.services[0].maxParallelRequests, 1, "the server service: chat.maxParallelRequests");
+    assert.equal(initial.body.services[0].maxParallelRequestsEnv, "RAG_CHAT_MAX_PARALLEL_REQUESTS");
+    for (const bad of [0, 65, 1.5, "2"]) {
+      const rejected = await call("PATCH", `/v1/admin/chat-services/${id}`, { maxParallelRequests: bad });
+      assert.equal(rejected.status, 400, `maxParallelRequests ${JSON.stringify(bad)}`);
+    }
+    const raised = await call("PATCH", `/v1/admin/chat-services/${id}`, { maxParallelRequests: 4 });
+    assert.equal(raised.status, 200);
+    assert.equal(raised.body.service.maxParallelRequests, 4);
+    const createdWithLimit = await call("POST", "/v1/admin/chat-services", { name: "Parallel", baseUrl: "https://parallel.test/v1", maxParallelRequests: 8 });
+    assert.equal(createdWithLimit.body.service.maxParallelRequests, 8);
+    assert.equal((await call("DELETE", `/v1/admin/chat-services/${createdWithLimit.body.service.id}`)).status, 204);
 
     assert.equal((await call("POST", "/v1/admin/chat-services", { name: "cloud", baseUrl: "http://x.test" })).status, 400, "names are unique per tenant");
     assert.equal((await call("POST", "/v1/admin/chat-services", { name: "Bad", baseUrl: "ftp://x.test" })).status, 400);

@@ -3,8 +3,7 @@
  * document embedding for that target goes through it, so the order is decided in one place:
  *
  * - Queries go first. Queries that wait together are sent as ONE call (up to MAX_MERGED_QUERIES texts): ten
- *   searches that arrive while the model is busy cost one more model round, not ten. How many searches can wait
- *   here at once is capped by limits.maxConcurrentEmbeddings (the semaphore in front of the scheduler).
+ *   searches that arrive while the model is busy cost one more model round, not ten.
  * - Document batches (indexing) are taken from the jobs in turn (round-robin by job), not in arrival order, so a
  *   small job is never stuck behind every batch of a big one.
  * - Starvation guard: when document batches wait, queries may keep the target busy for at most
@@ -13,15 +12,15 @@
  * - A request whose caller gave up (abort signal) leaves the queue at once and is never sent. In a merged query
  *   call the others still get their vectors; the call itself is aborted only when every caller in it gave up.
  *
- * - Queue timeout: a query may carry a wait budget (limits.queueTimeoutMs, shared with the semaphore wait before
- *   it); if it is still queued when the budget runs out, it leaves the queue with a QueueTimeoutError.
+ * - Queue timeout: a query may carry a wait budget (limits.queueTimeoutMs); if it is still queued when the budget
+ *   runs out, it leaves the queue with a QueueTimeoutError.
  *
  * A call already sent cannot be taken back, so a query waits for the call that is running (one document batch on
  * the built-in model, or a merged query call) plus the merged query calls ahead of it.
  *
  * `exclusive` targets (the built-in model: one worker thread) run one call at a time of any kind. Other targets
- * (external services) have a query lane (one merged call in flight) and a document lane
- * (limits.maxConcurrentDocumentBatches calls in flight).
+ * (external services) have a query lane (one merged call in flight) and a document lane (the service's
+ * maxParallelRequests calls in flight; changeable at run time with setMaxDocumentCalls).
  */
 
 import { QueueTimeoutError } from "../http/semaphore.js";
@@ -41,8 +40,8 @@ export const DOCUMENT_STARVATION_MS = 1000;
 
 export type EmbeddingSchedulerOptions = {
   exclusive: boolean;
-  /** Document calls in flight at once (non-exclusive targets only). */
-  maxConcurrentDocumentBatches?: number;
+  /** Document calls in flight at once (non-exclusive targets only): the service's maxParallelRequests. */
+  maxDocumentCalls?: number;
   maxMergedQueries?: number;
   documentStarvationMs?: number;
   now?: () => number;
@@ -56,7 +55,7 @@ export type QueryRequestOptions = {
   onStart?: () => void;
   /**
    * Wait budget: if the query is still queued at `startedAt + timeoutMs`, it leaves the queue and is rejected with a
-   * QueueTimeoutError (waitedMs counted from `startedAt`, so an earlier wait, e.g. for a semaphore slot, counts too).
+   * QueueTimeoutError (waitedMs counted from `startedAt`).
    */
   queueTimeout?: { startedAt: number; timeoutMs: number };
 };
@@ -115,14 +114,14 @@ export class EmbeddingScheduler {
   /** Set while document batches wait: since when they have been passed over (starvation guard). */
   private documentsWaitingSince: number | null = null;
   private readonly exclusive: boolean;
-  private readonly maxDocuments: number;
+  private maxDocuments: number;
   private readonly maxMerged: number;
   private readonly starvationMs: number;
   private readonly now: () => number;
 
   constructor(private backend: EmbeddingBackend, options: EmbeddingSchedulerOptions) {
     this.exclusive = options.exclusive;
-    this.maxDocuments = options.exclusive ? 1 : Math.max(1, options.maxConcurrentDocumentBatches ?? 1);
+    this.maxDocuments = options.exclusive ? 1 : Math.max(1, options.maxDocumentCalls ?? 1);
     this.maxMerged = Math.max(1, options.maxMergedQueries ?? MAX_MERGED_QUERIES);
     this.starvationMs = options.documentStarvationMs ?? DOCUMENT_STARVATION_MS;
     this.now = options.now ?? Date.now;
@@ -134,6 +133,21 @@ export class EmbeddingScheduler {
    */
   setBackend(backend: EmbeddingBackend): void {
     this.backend = backend;
+  }
+
+  /**
+   * Changes how many document calls may be in flight (the service's maxParallelRequests was edited). A lower value
+   * lets the calls already sent finish; an exclusive target always stays at 1.
+   */
+  setMaxDocumentCalls(value: number): void {
+    if (this.exclusive) return;
+    this.maxDocuments = Math.max(1, value);
+    this.pump();
+  }
+
+  /** Document calls allowed in flight at once. */
+  get maxDocumentCalls(): number {
+    return this.maxDocuments;
   }
 
   embedQuery(text: string, options: QueryRequestOptions = {}): Promise<number[]> {

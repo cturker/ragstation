@@ -87,6 +87,9 @@ export function registerChatRoutes(
           name: SERVER_CHAT_SERVICE_NAME,
           baseUrl: server?.baseUrl ?? null,
           apiKeyConfigured: Boolean(server?.apiKey),
+          // Answers the LLM server generates at once (RAG_CHAT_MAX_PARALLEL_REQUESTS); RAGStation cannot check it.
+          maxParallelRequests: runtimeConfig.chat.maxParallelRequests,
+          maxParallelRequestsEnv: "RAG_CHAT_MAX_PARALLEL_REQUESTS",
           source: "server" as const,
           readOnly: true,
           configured: Boolean(server),
@@ -99,6 +102,7 @@ export function registerChatRoutes(
           name: service.displayName,
           baseUrl: service.baseUrl,
           apiKeyConfigured: Boolean(service.apiKey),
+          maxParallelRequests: service.maxParallelRequests,
           source: "panel" as const,
           readOnly: false,
           configured: true,

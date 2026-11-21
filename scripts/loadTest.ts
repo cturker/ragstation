@@ -492,7 +492,7 @@ async function setupEnvironment(): Promise<void> {
     "embedding:", "  provider: builtin", `  cacheDir: ${MODEL_CACHE_DIR}`,
     "collectionDefaults:", `  chunkSize: ${CHUNK_SIZE}`, `  chunkOverlap: ${CHUNK_OVERLAP}`,
     "cleanup:", "  retentionMs: 60000",
-    "rateLimit:", "  enabled: false",
+    "rateLimit:", "  maxRequestsPerMinute: 0",
     "adminAuth:", "  enabled: false",
     "sampleCollection:", "  enabled: false",
     "",
@@ -601,7 +601,9 @@ function startSampler(): { stop: () => Promise<void> } {
       last = now;
       const rt = res.status === 200 ? res.body : null;
       const queues: any[] = rt?.embeddingQueues ?? [];
-      const embLimit = (rt?.limits ?? []).find((l: any) => l.kind === "embedding");
+      // Searches in flight and waiting, summed over the embedding queues (there is no embedding semaphore).
+      const searchInFlight = queues.reduce((s: number, q: any) => s + (q.inFlight?.query ?? (q.busyWith === "query" ? 1 : 0)), 0);
+      const searchWaiting = queues.reduce((s: number, q: any) => s + (q.queued?.query ?? 0), 0);
       samples.push({
         t,
         runtimeMs: res.status === 200 ? round(res.ms) : null,
@@ -614,8 +616,8 @@ function startSampler(): { stop: () => Promise<void> } {
         cores: rt?.process?.cores ?? null,
         queuedQuery: queues.reduce((s, q) => s + (q.queued?.query ?? 0), 0),
         queuedDocument: queues.reduce((s, q) => s + (q.queued?.document ?? 0), 0),
-        embeddingInUse: embLimit?.inUse ?? null,
-        embeddingWaiting: embLimit?.waiting ?? null,
+        embeddingInUse: rt ? searchInFlight : null,
+        embeddingWaiting: rt ? searchWaiting : null,
         jobsRunning: rt?.indexJobs?.running ?? null,
         freeMemMb: round(os.freemem() / 1048576, 0),
         sysCpuPercent: sysCpu === null ? null : round(sysCpu),
@@ -1170,11 +1172,11 @@ async function scenario6(ctx: Ctx, shared: Shared) {
     const rt = await api("GET", "/v1/admin/runtime");
     last = rt.body;
     const queued = (last?.embeddingQueues ?? []).reduce((s: number, q: any) => s + (q.queued?.query ?? 0), 0);
-    const busy = (last?.limits ?? []).reduce((s: number, l: any) => s + (l.inUse ?? 0) + (l.waiting ?? 0), 0);
+    const busy = (last?.generation ?? []).reduce((s: number, l: any) => s + (l.inFlight ?? 0) + (l.waiting ?? 0), 0);
     if (rt.status === 200 && queued === 0 && busy === 0) { drained = true; break; }
     await sleep(250);
   }
-  ctx.extra.drain = { drained, drainMs: round(nowMs() - stoppedAt), queryQueueAfter: (last?.embeddingQueues ?? []).map((q: any) => q.queued), limitsAfter: last?.limits };
+  ctx.extra.drain = { drained, drainMs: round(nowMs() - stoppedAt), queryQueueAfter: (last?.embeddingQueues ?? []).map((q: any) => q.queued), generationAfter: last?.generation };
   const healthAfter = await api("GET", "/health");
   ctx.extra.healthAfter = healthAfter.status;
   const peakQueued = Math.max(0, ...samples.filter((s) => s.t >= ctx.window.from && s.t <= stoppedAt).map((s) => s.queuedQuery));

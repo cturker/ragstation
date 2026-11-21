@@ -17,7 +17,7 @@ import {
 } from "../config.js";
 import { defaultAdminSessionSecretFilePath, validateAdminAuthConfig } from "../http/adminAuth.js";
 import { analyzeIndexingSource } from "../index.js";
-import { checkChatGeneration, checkChatProvider } from "../chat.js";
+import { checkChatGeneration, checkChatProvider, LLM_CONCURRENCY_NOTE } from "../chat.js";
 import {
   defaultChatApiKeyFilePath,
   defaultEmbeddingApiKeyFilePath,
@@ -204,6 +204,7 @@ async function promptChat(
     ...(current?.temperature !== undefined ? { temperature: current.temperature } : {}),
     ...(current?.maxTokens !== undefined ? { maxTokens: current.maxTokens } : {}),
     ...(current?.maxContextTokens !== undefined ? { maxContextTokens: current.maxContextTokens } : {}),
+    maxParallelRequests: current?.maxParallelRequests ?? 1,
   };
 
   const currentlyEnabled = Boolean(current?.baseUrl && current?.model);
@@ -241,13 +242,22 @@ async function promptChat(
   const keyAnswer = (await rl.question(
     `chat API key [${describeStoredChatApiKey(process.env)}] (Enter = keep, - = remove; not needed for a local Ollama): `,
   )).trim();
+
+  // The LLM runs outside RAGStation: only its operator knows how many answers it generates at once.
+  console.log(LLM_CONCURRENCY_NOTE);
+  const maxParallelRequests = await promptNumber(
+    rl,
+    "chat.maxParallelRequests (answers this LLM server generates at once, e.g. OLLAMA_NUM_PARALLEL)",
+    advanced.maxParallelRequests,
+    (value) => (Number.isInteger(value) && value >= 1 && value <= 64 ? null : "Enter a whole number from 1 to 64."),
+  );
   if (keyAnswer === "-") {
     onApiKey({ kind: "remove" });
   } else if (keyAnswer.length > 0) {
     onApiKey({ kind: "set", value: keyAnswer });
   }
 
-  return { ...advanced, baseUrl, model };
+  return { ...advanced, maxParallelRequests, baseUrl, model };
 }
 
 async function promptNumber(
@@ -521,18 +531,6 @@ async function promptAdvancedConfig(rawConfig: RawConfig): Promise<PromptedConfi
           ),
         },
         limits: {
-          maxConcurrentEmbeddings: await promptNumber(
-            rl,
-            "limits.maxConcurrentEmbeddings",
-            rawConfig.limits?.maxConcurrentEmbeddings ?? 16,
-            positiveInteger,
-          ),
-          maxConcurrentGenerations: await promptNumber(
-            rl,
-            "limits.maxConcurrentGenerations",
-            rawConfig.limits?.maxConcurrentGenerations ?? 2,
-            positiveInteger,
-          ),
           queueTimeoutMs: await promptNumber(
             rl,
             "limits.queueTimeoutMs",
@@ -545,30 +543,13 @@ async function promptAdvancedConfig(rawConfig: RawConfig): Promise<PromptedConfi
             rawConfig.limits?.maxConcurrentIndexJobs ?? 2,
             positiveInteger,
           ),
-          maxConcurrentDocumentBatches: await promptNumber(
-            rl,
-            "limits.maxConcurrentDocumentBatches",
-            rawConfig.limits?.maxConcurrentDocumentBatches ?? 1,
-            positiveInteger,
-          ),
         },
         rateLimit: {
-          enabled: await promptBoolean(
+          maxRequestsPerMinute: await promptNumber(
             rl,
-            "rateLimit.enabled",
-            rawConfig.rateLimit?.enabled ?? true,
-          ),
-          windowMs: await promptNumber(
-            rl,
-            "rateLimit.windowMs",
-            rawConfig.rateLimit?.windowMs ?? 60000,
-            positiveInteger,
-          ),
-          maxRequestsPerWindow: await promptNumber(
-            rl,
-            "rateLimit.maxRequestsPerWindow",
-            rawConfig.rateLimit?.maxRequestsPerWindow ?? 60,
-            positiveInteger,
+            "rateLimit.maxRequestsPerMinute (0 = off)",
+            rawConfig.rateLimit?.maxRequestsPerMinute ?? 60,
+            nonNegativeInteger,
           ),
         },
         adminAuth: adminAuthResult.adminAuth,
@@ -649,11 +630,10 @@ async function printConfigSummary(runtimeConfig: ResolvedConfig, env: NodeJS.Pro
   console.log(`- collectionDefaults.retrievalK: ${runtimeConfig.retrievalK}`);
   console.log(`- collectionDefaults.retrievalDistanceThreshold: ${runtimeConfig.retrievalDistanceThreshold}`);
   console.log(`- cleanup.retentionMs: ${runtimeConfig.cleanupRetentionMs}`);
-  console.log(`- limits.maxConcurrentEmbeddings: ${runtimeConfig.maxConcurrentEmbeddings}`);
-  console.log(`- limits.maxConcurrentGenerations: ${runtimeConfig.maxConcurrentGenerations}`);
   console.log(`- limits.queueTimeoutMs: ${runtimeConfig.queueTimeoutMs}`);
-  console.log(`- rateLimit.enabled: ${runtimeConfig.rateLimitEnabled}`);
-  console.log(`- rateLimit.windowMs/maxRequestsPerWindow: ${runtimeConfig.rateLimitWindowMs}/${runtimeConfig.rateLimitMaxRequestsPerWindow}`);
+  console.log(`- limits.maxConcurrentIndexJobs: ${runtimeConfig.maxConcurrentIndexJobs}`);
+  console.log(`- rateLimit.maxRequestsPerMinute: ${runtimeConfig.rateLimitEnabled ? runtimeConfig.rateLimitMaxRequestsPerWindow : "0 (off)"}`);
+  if (runtimeConfig.chat.enabled) console.log(`- chat.maxParallelRequests: ${runtimeConfig.chat.maxParallelRequests}`);
   console.log(`- adminAuth.enabled: ${runtimeConfig.adminAuth.enabled}`);
   console.log(`- adminAuth.sessionSecretEnvVar: ${runtimeConfig.adminAuth.sessionSecretEnvVar}`);
   console.log(`- adminAuth.sessionSecretConfigured: ${sessionSecretConfigured}`);

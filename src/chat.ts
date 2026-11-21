@@ -29,10 +29,22 @@ export const SERVER_CHAT_SERVICE_ID = "server";
 export const SERVER_CHAT_SERVICE_NAME = "Server (.env / config)";
 
 /** A resolved connection to an OpenAI-compatible chat API. */
+/**
+ * The limit of answer generation, stated the same way in the API (server-info), the docs, .env.example, onboarding
+ * and the admin panel: the LLM is outside RAGStation, so RAGStation can promise its own queue, not the LLM's speed.
+ */
+export const LLM_CONCURRENCY_NOTE = "RAGStation manages retrieval for many collections, users and jobs itself. "
+  + "Answer generation (query) runs on the LLM server you connect; that server decides how many answers are generated "
+  + "at once and how fast. RAGStation sends up to the chat service's maxParallelRequests requests at once, keeps the "
+  + "rest in its own queue and reports the wait (generation_queued, generationQueueMs). Waiting inside the LLM server "
+  + "is not visible to RAGStation and counts as generationMs.";
+
 export type ChatConnection = {
   serviceId: string;
   baseUrl: string;
   apiKey?: string;
+  /** Answers generated at once on this service (its operator's setting); default 1. */
+  maxParallelRequests?: number;
   /** Changes whenever the URL or key changes, so cached checks are never reused for a new setting. */
   version: string;
 };
@@ -63,6 +75,7 @@ export function serverChatConnection(runtimeConfig: ResolvedConfig): ChatConnect
     serviceId: SERVER_CHAT_SERVICE_ID,
     baseUrl: chat.baseUrl,
     apiKey: chat.apiKey,
+    maxParallelRequests: chat.maxParallelRequests,
     version: `config:${chat.apiKeySource}`,
   };
 }

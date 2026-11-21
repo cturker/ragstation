@@ -57,6 +57,11 @@ const chatSchema = z.object({
   temperature: z.number().min(0).max(2).optional(),
   maxTokens: z.number().int().positive().optional(),
   maxContextTokens: z.number().int().positive().optional(),
+  /**
+   * How many answers the server chat LLM generates at once (RAG_CHAT_MAX_PARALLEL_REQUESTS). Set it to what that LLM
+   * server really handles; RAGStation cannot check it. More requests wait in RAGStation's queue.
+   */
+  maxParallelRequests: z.number().int().min(1).max(64).default(1),
 }).strict();
 
 function isEmptyOrUrl(value: string): boolean {
@@ -78,6 +83,8 @@ const embeddingSchema = z.object({
   cacheDir: z.string().trim().min(1).default("models"),
   /** onnxruntime threads of the built-in model; 0 = automatic (half of the logical cores, 1 to 8). */
   builtinThreads: z.number().int().min(0).max(256).default(0),
+  /** Index calls the server embedding service (baseUrl) handles at once (RAG_EMBEDDING_MAX_PARALLEL_REQUESTS). */
+  maxParallelRequests: z.number().int().min(1).max(64).default(1),
 }).strict().superRefine((value, ctx) => {
   if (value.provider === "openai-compatible" && value.baseUrl === "") {
     ctx.addIssue({
@@ -129,19 +136,14 @@ export const configSchema = z.object({
     retentionMs: z.number().int().nonnegative().default(3600000),
   }).strict().optional(),
   limits: z.object({
-    maxConcurrentEmbeddings: z.number().int().positive().default(16),
-    maxConcurrentGenerations: z.number().int().positive().default(2),
-    /** How long a request may wait for a free embedding or generation slot before 503 MODEL_BACKPRESSURE. */
+    /** How long a request may wait in a queue (embedding model or chat service) before 503 MODEL_BACKPRESSURE. */
     queueTimeoutMs: z.number().int().positive().default(30000),
     /** Index jobs that run at once; more wait in a queue (queued, with a queuePosition). */
     maxConcurrentIndexJobs: z.number().int().positive().default(2),
-    /** Document embedding calls in flight at once per external embedding service + model (built-in: always 1). */
-    maxConcurrentDocumentBatches: z.number().int().positive().default(1),
   }).strict().optional(),
   rateLimit: z.object({
-    enabled: z.boolean().default(true),
-    windowMs: z.number().int().positive().default(60000),
-    maxRequestsPerWindow: z.number().int().positive().default(60),
+    /** Requests per minute per tenant, user, collection and operation (query, retrieve, reindex); 0 turns it off. */
+    maxRequestsPerMinute: z.number().int().nonnegative().default(60),
   }).strict().optional(),
   adminAuth: adminAuthSchema.default(defaultAdminAuthConfig),
   observability: z.object({
@@ -208,6 +210,8 @@ export interface ResolveConfigOptions {
    */
   chatApiKeyOverride?: string | null;
   embeddingApiKeyOverride?: string | null;
+  /** The config file as read (before env overrides), to tell "config" from "default" in settingSources. */
+  fileConfig?: unknown;
 }
 
 /**
@@ -257,6 +261,8 @@ function resolveChatConfig(rawChat: RawConfig["chat"], cwd: string, options: Res
     model,
     apiKey,
     apiKeySource,
+    /** Answers the server chat LLM generates at once; more wait in RAGStation's queue. */
+    maxParallelRequests: rawChat?.maxParallelRequests ?? 1,
     temperature: rawChat?.temperature,
     maxTokens: rawChat?.maxTokens,
     maxContextTokens: rawChat?.maxContextTokens,
@@ -290,6 +296,8 @@ function resolveEmbeddingConfig(rawEmbedding: RawConfig["embedding"], cwd: strin
     cacheDir: path.resolve(cwd, rawEmbedding.cacheDir),
     /** onnxruntime intra-op threads of the built-in model, resolved (embedding.builtinThreads 0 = automatic). */
     builtinThreads: resolveBuiltinThreads(rawEmbedding.builtinThreads, os.availableParallelism()),
+    /** Index calls in flight at once on the server embedding service. */
+    maxParallelRequests: rawEmbedding.maxParallelRequests,
   };
 }
 
@@ -332,15 +340,18 @@ export function resolveConfig(
     readyChatProbeText: rawConfig.readiness.chatProbeText,
     ragTimeoutMs: collectionDefaults.timeoutMs,
     cleanupRetentionMs: rawConfig.cleanup?.retentionMs ?? 3600000,
-    maxConcurrentEmbeddings: rawConfig.limits?.maxConcurrentEmbeddings ?? 16,
-    maxConcurrentGenerations: rawConfig.limits?.maxConcurrentGenerations ?? 2,
-    /** Whole wait of a retrieve/query: a slot, then the embedding model's queue (not a first model load); ragTimeoutMs bounds the work itself. */
+    /**
+     * Longest wait of a retrieve/query in a queue: the embedding model's (not a first model load) or a chat service's;
+     * ragTimeoutMs bounds the work itself.
+     */
     queueTimeoutMs: rawConfig.limits?.queueTimeoutMs ?? 30000,
     maxConcurrentIndexJobs: rawConfig.limits?.maxConcurrentIndexJobs ?? 2,
-    maxConcurrentDocumentBatches: rawConfig.limits?.maxConcurrentDocumentBatches ?? 1,
-    rateLimitEnabled: rawConfig.rateLimit?.enabled ?? true,
-    rateLimitWindowMs: rawConfig.rateLimit?.windowMs ?? 60000,
-    rateLimitMaxRequestsPerWindow: rawConfig.rateLimit?.maxRequestsPerWindow ?? 60,
+    /** rateLimit.maxRequestsPerMinute: 0 turns the limiter off; the window is always one minute. */
+    rateLimitEnabled: (rawConfig.rateLimit?.maxRequestsPerMinute ?? 60) > 0,
+    rateLimitWindowMs: 60000,
+    rateLimitMaxRequestsPerWindow: rawConfig.rateLimit?.maxRequestsPerMinute ?? 60,
+    /** Where each server-wide setting comes from (GET /v1/admin/server-info). */
+    settingSources: resolveSettingSources(options.fileConfig, options.env ?? process.env),
     adminAuth: rawConfig.adminAuth ?? defaultAdminAuthConfig,
     /** null: operational logs (and the audit log) are kept forever. */
     logRetentionDays: rawConfig.observability?.logRetentionDays ?? null,
@@ -369,8 +380,13 @@ export const CONFIG_ENV_OVERRIDES = [
   { env: "RAG_EMBEDDING_BASE_URL", path: ["embedding", "baseUrl"], type: "string" },
   { env: "RAG_EMBEDDING_CACHE_DIR", path: ["embedding", "cacheDir"], type: "string" },
   { env: "RAG_EMBEDDING_BUILTIN_THREADS", path: ["embedding", "builtinThreads"], type: "integer" },
+  { env: "RAG_EMBEDDING_MAX_PARALLEL_REQUESTS", path: ["embedding", "maxParallelRequests"], type: "integer" },
   { env: "RAG_CHAT_BASE_URL", path: ["chat", "baseUrl"], type: "string" },
   { env: "RAG_CHAT_MODEL", path: ["chat", "model"], type: "string" },
+  { env: "RAG_CHAT_MAX_PARALLEL_REQUESTS", path: ["chat", "maxParallelRequests"], type: "integer" },
+  { env: "RAG_QUEUE_TIMEOUT_MS", path: ["limits", "queueTimeoutMs"], type: "integer" },
+  { env: "RAG_MAX_CONCURRENT_INDEX_JOBS", path: ["limits", "maxConcurrentIndexJobs"], type: "integer" },
+  { env: "RAG_RATE_LIMIT_PER_MINUTE", path: ["rateLimit", "maxRequestsPerMinute"], type: "integer" },
   { env: "RAG_SOURCE_PATH", path: ["collectionDefaults", "sourcePath"], type: "string" },
   { env: "RAG_SAMPLE_COLLECTION", path: ["sampleCollection", "enabled"], type: "boolean" },
 ] as const;
@@ -415,8 +431,37 @@ export function loadConfig(configPath = defaultConfigPath, env: NodeJS.ProcessEn
     parseConfig(applyConfigEnvOverrides(rawConfig, env), configPath),
     path.resolve(configPath),
     process.cwd(),
-    { env },
+    { env, fileConfig: rawConfig },
   );
+}
+
+/**
+ * Settings that shape concurrency for every tenant. They are set by whoever runs the server (.env or the config
+ * file) and shown read-only in the API and the admin panel; a tenant admin cannot change them. The two
+ * maxParallelRequests are those of the read-only "server" embedding and chat services.
+ */
+export const SERVER_WIDE_SETTINGS = [
+  { key: "queueTimeoutMs", path: ["limits", "queueTimeoutMs"], env: "RAG_QUEUE_TIMEOUT_MS" },
+  { key: "maxConcurrentIndexJobs", path: ["limits", "maxConcurrentIndexJobs"], env: "RAG_MAX_CONCURRENT_INDEX_JOBS" },
+  { key: "builtinThreads", path: ["embedding", "builtinThreads"], env: "RAG_EMBEDDING_BUILTIN_THREADS" },
+  { key: "rateLimitPerMinute", path: ["rateLimit", "maxRequestsPerMinute"], env: "RAG_RATE_LIMIT_PER_MINUTE" },
+  { key: "serverEmbeddingMaxParallelRequests", path: ["embedding", "maxParallelRequests"], env: "RAG_EMBEDDING_MAX_PARALLEL_REQUESTS" },
+  { key: "serverChatMaxParallelRequests", path: ["chat", "maxParallelRequests"], env: "RAG_CHAT_MAX_PARALLEL_REQUESTS" },
+] as const;
+
+export type ServerWideSettingKey = (typeof SERVER_WIDE_SETTINGS)[number]["key"];
+export type SettingSource = "default" | "config" | "env";
+
+/** env when the variable is set (non-empty), else config when the file has the key, else default. */
+export function resolveSettingSources(fileConfig: unknown, env: NodeJS.ProcessEnv): Record<ServerWideSettingKey, SettingSource> {
+  const sources = {} as Record<ServerWideSettingKey, SettingSource>;
+  for (const setting of SERVER_WIDE_SETTINGS) {
+    const [section, key] = setting.path;
+    const sectionValue = fileConfig && typeof fileConfig === "object" ? (fileConfig as Record<string, unknown>)[section] : undefined;
+    const inFile = Boolean(sectionValue && typeof sectionValue === "object" && key in (sectionValue as Record<string, unknown>));
+    sources[setting.key] = env[setting.env]?.trim() ? "env" : inFile ? "config" : "default";
+  }
+  return sources;
 }
 
 export async function writeConfigFile(

@@ -14,6 +14,7 @@ export function chatServiceConnection(service: ChatService): ChatConnection {
     serviceId: service.id,
     baseUrl: service.baseUrl,
     apiKey: service.apiKey,
+    maxParallelRequests: service.maxParallelRequests,
     version: service.updatedAt,
   };
 }

@@ -235,6 +235,11 @@
                             <p id="esApiKeyHint" class="mt-1 text-xs text-slate-500">Optional; a local Ollama needs none. Stored on the server and never shown again.</p>
                             <label id="esClearKeyRow" class="hidden mt-2 flex items-center gap-2 text-xs text-slate-600"><input type="checkbox" id="esClearKey"> Remove the stored API key</label>
                         </div>
+                        <div>
+                            <label class="block text-xs font-bold text-slate-500 uppercase mb-1" for="esMaxParallel">Requests at once</label>
+                            <input type="number" id="esMaxParallel" min="1" max="64" step="1" value="1" class="w-full p-2 border border-slate-200 rounded-lg text-sm">
+                        </div>
+                        <p id="esMaxParallelHint" class="text-xs text-slate-500 md:self-end">How many indexing calls this service handles at once (cloud APIs: often more than 1). RAGStation cannot check it; a search call always goes beside them. Applies at once, no restart.</p>
                     </div>
                     <div id="esTestResult" class="hidden rounded-lg border p-3 text-xs"></div>
                     <div class="flex justify-end gap-3">
@@ -252,6 +257,7 @@
                                     <th class="px-4 py-3 text-left font-semibold">Base URL</th>
                                     <th class="px-4 py-3 text-left font-semibold">API key</th>
                                     <th class="px-4 py-3 text-left font-semibold">Source</th>
+                                    <th class="px-4 py-3 text-left font-semibold">At once</th>
                                     <th class="px-4 py-3 text-left font-semibold">Collections</th>
                                     <th class="px-4 py-3 text-right font-semibold"></th>
                                 </tr>
@@ -320,6 +326,11 @@
                             <p id="csApiKeyHint" class="mt-1 text-xs text-slate-500">Optional; a local Ollama needs none. Stored on the server and never shown again.</p>
                             <label id="csClearKeyRow" class="hidden mt-2 flex items-center gap-2 text-xs text-slate-600"><input type="checkbox" id="csClearKey"> Remove the stored API key</label>
                         </div>
+                        <div>
+                            <label class="block text-xs font-bold text-slate-500 uppercase mb-1" for="csMaxParallel">Requests at once</label>
+                            <input type="number" id="csMaxParallel" min="1" max="64" step="1" value="1" class="w-full p-2 border border-slate-200 rounded-lg text-sm">
+                        </div>
+                        <p id="csMaxParallelHint" class="text-xs text-slate-500 md:self-end">How many answers this LLM server generates at once (Ollama: OLLAMA_NUM_PARALLEL). RAGStation cannot check it: it sends at most this many and queues the rest, and the wait inside the LLM server is not visible to it. Applies at once, no restart.</p>
                     </div>
                     <div id="csTestResult" class="hidden rounded-lg border p-3 text-xs"></div>
                     <div class="flex justify-end gap-3">
@@ -337,6 +348,7 @@
                                     <th class="px-4 py-3 text-left font-semibold">Base URL</th>
                                     <th class="px-4 py-3 text-left font-semibold">API key</th>
                                     <th class="px-4 py-3 text-left font-semibold">Source</th>
+                                    <th class="px-4 py-3 text-left font-semibold">At once</th>
                                     <th class="px-4 py-3 text-left font-semibold">Used for</th>
                                     <th class="px-4 py-3 text-right font-semibold"></th>
                                 </tr>

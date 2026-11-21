@@ -118,7 +118,7 @@ export function renderServices(view) {
     if (services.loading && services.items.length === 0) {
         const row = createEl("tr");
         const cell = createEl("td", "px-4 py-6 text-center text-slate-500 italic", `Loading ${view.noun}s...`);
-        cell.colSpan = 6;
+        cell.colSpan = 7;
         row.appendChild(cell);
         tableBody.appendChild(row);
         return;
@@ -136,6 +136,11 @@ export function renderServices(view) {
         row.appendChild(createEl("td", "px-4 py-3 text-slate-600", isBuiltin ? "Not needed" : service.apiKeyConfigured ? "Set" : "Not set"));
         const sourceText = { builtin: "Built-in (read-only)", server: ".env / config (read-only)" }[service.source] || "Admin panel / API";
         row.appendChild(createEl("td", "px-4 py-3 text-slate-500", sourceText));
+        // The service's maxParallelRequests as the server reports it (the built-in model: one call at a time).
+        const atOnce = isBuiltin ? "1 (one call at a time)" : service.maxParallelRequests ?? "-";
+        const atOnceCell = createEl("td", "px-4 py-3 text-slate-600", String(atOnce));
+        if (service.maxParallelRequestsEnv) atOnceCell.title = `Set with ${service.maxParallelRequestsEnv} in .env`;
+        row.appendChild(atOnceCell);
         row.appendChild(createEl("td", "px-4 py-3 text-slate-600", view.usageText(service)));
         const actions = createEl("td", "px-4 py-3 text-right whitespace-nowrap space-x-3");
         if (!isBuiltin && service.configured !== false && canManage) {
@@ -167,6 +172,7 @@ export function openServiceForm(view, service = null) {
         : "Optional; a local Ollama needs none. Stored on the server and never shown again.";
     serviceEl(view, "ClearKey").checked = false;
     serviceEl(view, "ClearKeyRow").classList.toggle("hidden", !service?.apiKeyConfigured);
+    serviceEl(view, "MaxParallel").value = String(service?.maxParallelRequests ?? 1);
     setServiceTestResult(view, null);
     serviceEl(view, "Name").focus();
 }
@@ -241,6 +247,9 @@ export async function saveService(view) {
     const apiKey = serviceEl(view, "ApiKey").value.trim();
     if (apiKey) body.apiKey = apiKey;
     else if (id && serviceEl(view, "ClearKey").checked) body.apiKey = null;
+    // The server validates it (a whole number from 1 to 64) and says what is wrong.
+    const maxParallel = serviceEl(view, "MaxParallel").value.trim();
+    if (maxParallel) body.maxParallelRequests = Number(maxParallel);
     if (!body.name || !body.baseUrl) {
         showToast("Name and base URL are required.", "error");
         return;

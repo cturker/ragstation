@@ -52,6 +52,7 @@ import type {
   SystemOperationsAggregateSummary,
   UpdateCollectionPatch,
 } from "./types.js";
+import { DEFAULT_MAX_PARALLEL_REQUESTS } from "./types.js";
 
 type SqliteRegistryOptions = {
   dbPath: string;
@@ -132,6 +133,7 @@ type ServiceConnectionRow = {
   display_name: string;
   base_url: string;
   api_key: string | null;
+  max_parallel_requests: number;
   created_by: string;
   created_at: string;
   updated_at: string;
@@ -330,6 +332,7 @@ function initializeSchema(db: SqliteDatabase): void {
       display_name TEXT NOT NULL,
       base_url TEXT NOT NULL,
       api_key TEXT,
+      max_parallel_requests INTEGER NOT NULL DEFAULT 1,
       created_by TEXT NOT NULL,
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL
@@ -344,6 +347,7 @@ function initializeSchema(db: SqliteDatabase): void {
       display_name TEXT NOT NULL,
       base_url TEXT NOT NULL,
       api_key TEXT,
+      max_parallel_requests INTEGER NOT NULL DEFAULT 1,
       created_by TEXT NOT NULL,
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL
@@ -403,8 +407,9 @@ function initializeSchema(db: SqliteDatabase): void {
  * Columns added after a release go here as ensureColumn calls, so existing registries open. Every current column is
  * in CREATE TABLE above; registries from before this version are not upgraded (recreate data/registry.sqlite).
  */
-function migrateSchema(_db: SqliteDatabase): void {
-  // No columns added since this version.
+function migrateSchema(db: SqliteDatabase): void {
+  ensureColumn(db, "embedding_services", "max_parallel_requests", "INTEGER NOT NULL DEFAULT 1");
+  ensureColumn(db, "chat_services", "max_parallel_requests", "INTEGER NOT NULL DEFAULT 1");
 }
 
 function ensureColumn(db: SqliteDatabase, tableName: string, columnName: string, definition: string): void {
@@ -543,14 +548,15 @@ class SqliteCollectionRegistry implements CollectionRegistry {
     if (!id) throw new Error("Could not generate a unique service id.");
 
     this.db.prepare(`
-      INSERT INTO ${table} (id, tenant_id, display_name, base_url, api_key, created_by, created_at, updated_at)
-      VALUES (@id, @tenantId, @displayName, @baseUrl, @apiKey, @createdBy, @createdAt, @updatedAt)
+      INSERT INTO ${table} (id, tenant_id, display_name, base_url, api_key, max_parallel_requests, created_by, created_at, updated_at)
+      VALUES (@id, @tenantId, @displayName, @baseUrl, @apiKey, @maxParallelRequests, @createdBy, @createdAt, @updatedAt)
     `).run({
       id,
       tenantId: context.tenantId,
       displayName: input.displayName,
       baseUrl: input.baseUrl,
       apiKey: input.apiKey || null,
+      maxParallelRequests: input.maxParallelRequests ?? DEFAULT_MAX_PARALLEL_REQUESTS,
       createdBy: context.userId,
       createdAt: now,
       updatedAt: now,
@@ -571,8 +577,12 @@ class SqliteCollectionRegistry implements CollectionRegistry {
     if (patch.displayName !== undefined) { updates.push("display_name = @displayName"); values.displayName = patch.displayName; }
     if (patch.baseUrl !== undefined) { updates.push("base_url = @baseUrl"); values.baseUrl = patch.baseUrl; }
     if (patch.apiKey !== undefined) { updates.push("api_key = @apiKey"); values.apiKey = patch.apiKey || null; }
+    if (patch.maxParallelRequests !== undefined) {
+      updates.push("max_parallel_requests = @maxParallelRequests");
+      values.maxParallelRequests = patch.maxParallelRequests;
+    }
     if (updates.length > 0) {
-      // updated_at is part of the connection's cache key: a changed URL or key takes effect at once.
+      // updated_at is part of the connection's cache key: a changed URL, key or limit takes effect at once.
       updates.push("updated_at = @updatedAt");
       values.updatedAt = new Date().toISOString();
       this.db.prepare(`UPDATE ${table} SET ${updates.join(", ")} WHERE tenant_id = @tenantId AND id = @id`).run(values);
@@ -2323,6 +2333,7 @@ function mapServiceConnectionRow(row: ServiceConnectionRow): ServiceConnection {
     displayName: row.display_name,
     baseUrl: row.base_url,
     apiKey: row.api_key ?? undefined,
+    maxParallelRequests: row.max_parallel_requests,
     createdBy: row.created_by,
     createdAt: row.created_at,
     updatedAt: row.updated_at,

@@ -10,9 +10,10 @@ import { createSqliteCollectionRegistry } from "../../src/collections/sqliteRegi
 import type { CollectionRegistry, RagCollection } from "../../src/collections/types.js";
 import { config as loadedConfig, type ResolvedConfig } from "../../src/config.js";
 import { BuiltinEmbeddings, type QueryEmbeddingHooks } from "../../src/embeddings/builtin.js";
+import { EmbeddingScheduler } from "../../src/embeddings/scheduler.js";
 import { HttpError } from "../../src/http/errors.js";
 import type { OperationalLogEvent } from "../../src/observability/logger.js";
-import { retrieveSources } from "../../src/rag.js";
+import { answerQuestion, retrieveSources } from "../../src/rag.js";
 
 // The real retrieveSources / answerQuestion run here; only the edges are stubbed: Chroma, the built-in query
 // embedding and the chat LLM. Nothing touches the network or downloads a model.
@@ -25,6 +26,7 @@ const baseConfig: ResolvedConfig = {
     model: "test-chat-model",
     apiKey: "test-key",
     apiKeySource: "env",
+    maxParallelRequests: 1,
     temperature: undefined,
     maxTokens: undefined,
     maxContextTokens: undefined,
@@ -232,19 +234,28 @@ describe("retrieve and query report their stages and timings", () => {
   });
 });
 
-describe("a request that waits too long for a slot gets 503 with Retry-After", () => {
-  it("queueTimeoutMs bounds the wait, in JSON and stream mode; /runtime shows the slots", async () => {
+describe("a request that waits too long in the model's queue gets 503 with Retry-After", () => {
+  it("queueTimeoutMs bounds the wait in the embedding queue, in JSON and stream mode; /runtime shows the state", async () => {
+    // A real scheduler with one slot (like the built-in model): the first search holds it, the next ones queue.
     let releaseFirst!: () => void;
-    const firstStarted = new Promise<void>((started) => {
-      embedQuery = async (_text, hooks) => {
-        hooks.onStart?.();
-        started();
+    let firstCall = true;
+    const scheduler = new EmbeddingScheduler(async (texts) => {
+      if (firstCall) {
+        firstCall = false;
         await new Promise<void>((resolve) => { releaseFirst = resolve; });
-        embedQuery = defaultEmbedQuery;
-        return [0.1, 0.2, 0.3];
-      };
+      }
+      return texts.map(() => [0.1, 0.2, 0.3]);
+    }, { exclusive: true });
+    let firstStartedResolve!: () => void;
+    const firstStarted = new Promise<void>((resolve) => { firstStartedResolve = resolve; });
+    embedQuery = (text, hooks) => scheduler.embedQuery(text, {
+      ...hooks,
+      onStart: () => {
+        hooks.onStart?.();
+        firstStartedResolve();
+      },
     });
-    const busy = await startApp({ maxConcurrentEmbeddings: 1, queueTimeoutMs: 100 }, {
+    const busy = await startApp({ queueTimeoutMs: 100 }, {
       jobRunner: {
         start: () => {},
         abort: async () => {},
@@ -268,15 +279,10 @@ describe("a request that waits too long for a slot gets 503 with Retry-After", (
       const runtime = await (await fetch(`${busy.baseUrl}/v1/admin/runtime`)).json() as any;
       const builtinQueue = runtime.embeddingQueues.find((queue: any) => queue.target.provider === "builtin");
       assert.equal(builtinQueue?.threads, 3, JSON.stringify(runtime.embeddingQueues));
-      assert.deepEqual(Object.keys(runtime).sort(), ["embeddingQueues", "indexJobs", "limits", "process", "uptimeSec"]);
+      assert.deepEqual(Object.keys(runtime).sort(), ["embeddingQueues", "generation", "indexJobs", "process", "uptimeSec"]);
       assert.ok(Array.isArray(runtime.embeddingQueues));
+      assert.ok(Array.isArray(runtime.generation));
       assert.deepEqual(runtime.indexJobs, { running: 1, queued: 0, maxConcurrent: 2 });
-      // One limit per embedding target (model + service), not one shared by all.
-      const embeddingLimit = runtime.limits.find((limit: any) => limit.kind === "embedding" && limit.inUse === 1);
-      assert.ok(embeddingLimit, JSON.stringify(runtime.limits));
-      assert.deepEqual(Object.keys(embeddingLimit.target).sort(), ["model", "provider", "serviceId"]);
-      assert.equal(embeddingLimit.waiting, 0);
-      assert.equal(embeddingLimit.limit, 1);
       assert.ok(Number.isInteger(runtime.uptimeSec));
       assert.deepEqual(Object.keys(runtime.process).sort(), ["cores", "cpuPercent", "eventLoopLagMs", "heapUsedMb", "rssMb"]);
       assert.ok(runtime.process.rssMb > 0 && runtime.process.heapUsedMb > 0 && runtime.process.cores >= 1);
@@ -302,6 +308,7 @@ describe("a request that waits too long for a slot gets 503 with Retry-After", (
       assert.equal((await first).status, 200, "the request holding the slot still finishes");
     } finally {
       releaseFirst?.();
+      embedQuery = defaultEmbedQuery;
       await new Promise<void>((resolve) => busy.server.close(() => resolve()));
     }
   });
@@ -318,7 +325,8 @@ describe("waiting for the chat LLM", () => {
         return { content: "Alpha." };
       };
     });
-    const busy = await startApp({ maxConcurrentGenerations: 1, queueTimeoutMs: 100 });
+    // The chat service's maxParallelRequests is 1 (baseConfig.chat), so the second answer waits in RAGStation's queue.
+    const busy = await startApp({ queueTimeoutMs: 100 });
     try {
       const first = post(busy.baseUrl, "/v1/rag/collections/docs/query", { question: "holds the chat slot" });
       await firstGenerating;
@@ -353,7 +361,15 @@ describe("GET /v1/admin/runtime", () => {
       { tenantId: "tenant-b", userId: "admin", requestId: "r" },
       { displayName: "Tenant B private service", baseUrl: "http://b.test/v1" },
     );
-    // Use both services once, so each has a queue (scheduler) and a limit (semaphore) in this process.
+    const chatA = await registry.createChatService(
+      { tenantId: "tenant-a", userId: "admin", requestId: "r" },
+      { displayName: "Tenant A chat", baseUrl: "http://chat-a.test/v1", maxParallelRequests: 3 },
+    );
+    const chatB = await registry.createChatService(
+      { tenantId: "tenant-b", userId: "admin", requestId: "r" },
+      { displayName: "Tenant B private chat", baseUrl: "http://chat-b.test/v1", maxParallelRequests: 2 },
+    );
+    // Use every service once, so each has an embedding queue (scheduler) or generation slots in this process.
     const realFetch = globalThis.fetch;
     t.mock.method(globalThis, "fetch", async (url: string | URL | Request, init?: RequestInit) => {
       if (!String(url).includes(".test/v1/embeddings")) return realFetch(url, init);
@@ -369,11 +385,26 @@ describe("GET /v1/admin/runtime", () => {
           provider: "openai-compatible",
           model: "scope-model",
           serviceId: service.id,
-          connection: { serviceId: service.id, baseUrl: service.baseUrl, version: "v1" },
+          connection: { serviceId: service.id, baseUrl: service.baseUrl, version: "v1", maxParallelRequests: 4 },
         },
         runtimeConfig: baseConfig,
         collectionVerified: true,
       }).catch(() => undefined); // only the embedding matters here
+    }
+    for (const chat of [chatA, chatB]) {
+      await answerQuestion("warm up", {
+        collectionName: "tenant-scope",
+        embeddingProvider: "builtin",
+        embeddingModel: MODEL,
+        runtimeConfig: baseConfig,
+        collectionVerified: true,
+        chatTarget: {
+          source: "tenant",
+          serviceId: chat.id,
+          model: "scope-chat",
+          connection: { serviceId: chat.id, baseUrl: chat.baseUrl, version: chat.updatedAt, maxParallelRequests: chat.maxParallelRequests },
+        },
+      });
     }
     const runtimeFor = async (tenantId: string) => {
       const response = await fetch(`${main.baseUrl}/v1/admin/runtime`, { headers: { "x-tenant-id": tenantId } });
@@ -382,23 +413,27 @@ describe("GET /v1/admin/runtime", () => {
     };
     const forB = JSON.parse(await runtimeFor("tenant-b"));
     assert.ok(forB.embeddingQueues.some((queue: any) => queue.target.serviceId === serviceB.id), "tenant B sees its queue");
-    assert.ok(forB.limits.some((limit: any) => limit.target.serviceId === serviceB.id), "tenant B sees its limit");
+    assert.equal(forB.embeddingQueues.find((queue: any) => queue.target.serviceId === serviceB.id).maxParallelRequests, 4);
+    assert.deepEqual(forB.generation.find((entry: any) => entry.target.serviceId === chatB.id), {
+      target: { serviceId: chatB.id },
+      maxParallelRequests: 2,
+      inFlight: 0,
+      waiting: 0,
+    });
     assert.ok(!JSON.stringify(forB).includes(serviceA.id));
+    assert.ok(!JSON.stringify(forB).includes(chatA.id));
 
     const text = await runtimeFor("tenant-a");
     assert.ok(!text.includes(serviceB.id), "tenant A never sees tenant B's service");
     assert.ok(!text.includes("Tenant B private service"));
     assert.ok(!text.includes("b.test"));
+    assert.ok(!text.includes(chatB.id), "tenant A never sees tenant B's chat service");
     const body = JSON.parse(text);
     assert.ok(body.embeddingQueues.some((queue: any) => queue.target.serviceId === serviceA.id), "tenant A sees its own queue");
-    assert.ok(body.limits.some((limit: any) => limit.target.serviceId === serviceA.id), "tenant A sees its own limit");
-    // Without a job runner nothing is running; limits are listed per target once a target has been used.
+    assert.equal(body.generation.find((entry: any) => entry.target.serviceId === chatA.id)?.maxParallelRequests, 3);
+    // Without a job runner nothing is running.
     assert.equal(body.indexJobs.running, 0);
     assert.equal(body.indexJobs.queued, 0);
     assert.ok(Number.isInteger(body.indexJobs.maxConcurrent) && body.indexJobs.maxConcurrent >= 1);
-    for (const limit of body.limits) {
-      assert.ok(["embedding", "generation"].includes(limit.kind));
-      assert.equal(typeof limit.target, "object");
-    }
   });
 });

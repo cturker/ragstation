@@ -24,6 +24,7 @@ import {
 } from "./embeddings/index.js";
 import { classifyProviderError } from "./providers/openaiCompatible.js";
 import { QueueTimeoutError, Semaphore } from "./http/semaphore.js";
+import { abortError } from "./embeddings/scheduler.js";
 import { toPortablePath } from "./paths.js";
 import type { RequestContext } from "./http/requestContext.js";
 import {
@@ -219,75 +220,48 @@ async function withTimeout<T>(promise: Promise<T>, timeoutMs: number, label: str
   return withTimeoutAndAbort({ promise, timeoutMs, label, abortSignal });
 }
 
-/** Embedding limit target: the model, and for external services the service it runs on. */
-export type EmbeddingLimitTarget = { provider: EmbeddingProvider; model: string; serviceId: string | null };
-/** Generation limit target: the chat service ("server" for the one from config) and model. */
-export type GenerationLimitTarget = { serviceId: string | null; model: string | null };
-
-type LimitEntry<T> = { semaphore: Semaphore; target: T };
+/** Generation limit target: the chat service ("server" for the one from .env / config). */
+export type GenerationLimitTarget = { serviceId: string | null };
 
 /**
- * One semaphore per target (limits.maxConcurrentEmbeddings per embedding model/service, maxConcurrentGenerations
- * per chat service/model): a slow or busy service never takes slots from another one. Keyed by the limit too, so a
- * test (or a config) with another limit gets its own.
+ * One semaphore per chat service: at most its maxParallelRequests answers are generated at once (what the LLM server
+ * really handles is its operator's setting; RAGStation cannot check it). Requests beyond it wait here, visibly
+ * (generation_queued, generationQueueMs) and bounded by limits.queueTimeoutMs; waiting tenants take turns. A changed
+ * maxParallelRequests applies to the next request, without a restart.
+ *
+ * Query embeddings have no semaphore: the embedding scheduler queues and merges them, bounded by queueTimeoutMs.
  */
-const embeddingSemaphores = new Map<string, LimitEntry<EmbeddingLimitTarget>>();
-const generationSemaphores = new Map<string, LimitEntry<GenerationLimitTarget>>();
+const generationSemaphores = new Map<string, { semaphore: Semaphore; target: GenerationLimitTarget }>();
 
-function embeddingLimitTarget(target: EmbeddingTarget): EmbeddingLimitTarget {
-  return {
-    provider: target.provider,
-    model: target.model,
-    serviceId: target.provider === "builtin" ? null : target.serviceId ?? null,
-  };
-}
-
-function getEmbeddingSemaphore(runtimeConfig: ResolvedConfig, target: EmbeddingTarget): Semaphore {
-  const limitTarget = embeddingLimitTarget(target);
-  const key = `${runtimeConfig.maxConcurrentEmbeddings}|${limitTarget.provider}|${limitTarget.serviceId ?? ""}|${limitTarget.model}`;
-  let entry = embeddingSemaphores.get(key);
-  if (!entry) {
-    entry = { semaphore: new Semaphore(runtimeConfig.maxConcurrentEmbeddings), target: limitTarget };
-    embeddingSemaphores.set(key, entry);
-  }
-  return entry.semaphore;
-}
-
-function getGenerationSemaphore(runtimeConfig: ResolvedConfig, chatTarget: ChatTarget): Semaphore {
-  const target: GenerationLimitTarget = { serviceId: chatTarget.serviceId, model: chatTarget.model };
-  const key = `${runtimeConfig.maxConcurrentGenerations}|${target.serviceId ?? ""}|${target.model ?? ""}`;
+function getGenerationSemaphore(chatTarget: ChatTarget): Semaphore {
+  const target: GenerationLimitTarget = { serviceId: chatTarget.serviceId };
+  const limit = Math.max(1, chatTarget.connection?.maxParallelRequests ?? 1);
+  const key = target.serviceId ?? "";
   let entry = generationSemaphores.get(key);
   if (!entry) {
-    entry = { semaphore: new Semaphore(runtimeConfig.maxConcurrentGenerations), target };
+    entry = { semaphore: new Semaphore(limit), target };
     generationSemaphores.set(key, entry);
+  } else if (entry.semaphore.limit !== limit) {
+    entry.semaphore.setLimit(limit);
   }
   return entry.semaphore;
 }
 
-export type ConcurrencyLimitState =
-  | { kind: "embedding"; target: EmbeddingLimitTarget; inUse: number; waiting: number; limit: number }
-  | { kind: "generation"; target: GenerationLimitTarget; inUse: number; waiting: number; limit: number };
+export type ConcurrencyLimitState = { kind: "generation"; target: GenerationLimitTarget; inUse: number; waiting: number; limit: number };
 
-/**
- * The live state of every embedding and generation limit used since the server started (GET /v1/admin/runtime);
- * read, never copied. Only the limits of the current config are listed.
- */
-export function concurrencyLimitStates(runtimeConfig: ResolvedConfig): ConcurrencyLimitState[] {
-  const states: ConcurrencyLimitState[] = [];
-  for (const entry of embeddingSemaphores.values()) {
-    if (entry.semaphore.limit !== runtimeConfig.maxConcurrentEmbeddings) continue;
-    states.push({ kind: "embedding", target: entry.target, inUse: entry.semaphore.inUse, waiting: entry.semaphore.waiting, limit: entry.semaphore.limit });
-  }
-  for (const entry of generationSemaphores.values()) {
-    if (entry.semaphore.limit !== runtimeConfig.maxConcurrentGenerations) continue;
-    states.push({ kind: "generation", target: entry.target, inUse: entry.semaphore.inUse, waiting: entry.semaphore.waiting, limit: entry.semaphore.limit });
-  }
-  return states;
+/** The live state of every chat service's generation limit used since the server started (GET /v1/admin/runtime). */
+export function concurrencyLimitStates(): ConcurrencyLimitState[] {
+  return [...generationSemaphores.values()].map((entry) => ({
+    kind: "generation" as const,
+    target: entry.target,
+    inUse: entry.semaphore.inUse,
+    waiting: entry.semaphore.waiting,
+    limit: entry.semaphore.limit,
+  }));
 }
 
 /** Forgets every limit (tests). */
 export function clearConcurrencyLimits(): void {
-  embeddingSemaphores.clear();
   generationSemaphores.clear();
 }
 
@@ -686,7 +660,6 @@ export async function retrieveSources(
       });
     }
 
-    const semaphore = getEmbeddingSemaphore(runtimeConfig, queryTarget);
     const retrievalStartedAt = Date.now();
     let embeddingStartedAt: number | null = null;
     const markEmbeddingStarted = () => {
@@ -698,42 +671,33 @@ export async function retrieveSources(
     let queryVector: number[];
     try {
       const embeddings = getEmbeddings(runtimeConfig, queryTarget);
-      // limits.queueTimeoutMs bounds the whole wait (a semaphore slot, then the model's queue; not a first model
-      // load); ragTimeoutMs bounds the embedding.
+      // limits.queueTimeoutMs bounds the wait in the model's queue (not a first model load); ragTimeoutMs bounds
+      // the embedding. The scheduler queues and merges searches; there is no other limit in front of it.
       const queueTimeout = { startedAt: Date.now(), timeoutMs: runtimeConfig.queueTimeoutMs };
-      queryVector = await semaphore.run(
-        async () => {
-          // Aborted on client disconnect AND on timeout, so a query that gave up leaves the model's queue and is
-          // never embedded.
-          const controller = new AbortController();
-          const forwardAbort = () => controller.abort();
-          options.abortSignal?.addEventListener("abort", forwardAbort, { once: true });
-          try {
-            return await withTimeout(
-              embedQueryWithStages(embeddings, question, {
-                onWaiting: (reason) => reportStage({ stage: "queued", waitingFor: reason }),
-                onStart: markEmbeddingStarted,
-                signal: controller.signal,
-                queueTimeout,
-              }),
-              runtimeConfig.ragTimeoutMs,
-              "Query embedding",
-              options.abortSignal,
-            );
-          } catch (error) {
-            controller.abort();
-            throw error;
-          } finally {
-            options.abortSignal?.removeEventListener("abort", forwardAbort);
-          }
-        },
-        runtimeConfig.queueTimeoutMs,
-        {
-          abortSignal: options.abortSignal,
-          onQueued: () => reportStage({ stage: "queued", waitingFor: "other_requests" }),
-          fairnessKey: options.context?.tenantId,
-        },
-      );
+      if (options.abortSignal?.aborted) throw abortError("Request aborted before the query embedding.");
+      // Aborted on client disconnect AND on timeout, so a query that gave up leaves the model's queue and is never
+      // embedded.
+      const controller = new AbortController();
+      const forwardAbort = () => controller.abort();
+      options.abortSignal?.addEventListener("abort", forwardAbort, { once: true });
+      try {
+        queryVector = await withTimeout(
+          embedQueryWithStages(embeddings, question, {
+            onWaiting: (reason) => reportStage({ stage: "queued", waitingFor: reason }),
+            onStart: markEmbeddingStarted,
+            signal: controller.signal,
+            queueTimeout,
+          }),
+          runtimeConfig.ragTimeoutMs,
+          "Query embedding",
+          options.abortSignal,
+        );
+      } catch (error) {
+        controller.abort();
+        throw error;
+      } finally {
+        options.abortSignal?.removeEventListener("abort", forwardAbort);
+      }
     } catch (error) {
       if (error instanceof QueueTimeoutError) throw queueTimeoutRagError("queued", error, embeddingDetails);
       throw toEmbeddingError(error, runtimeConfig, embeddingDetails, queryTarget);
@@ -975,7 +939,7 @@ export async function answerQuestion(question: string, options: {
   try {
     logStep(`chat generation started; timeoutMs=${runtimeConfig.ragTimeoutMs}; reqId=${options.context?.requestId || "-"}`);
     
-    const semaphore = getGenerationSemaphore(runtimeConfig, chatTarget);
+    const semaphore = getGenerationSemaphore(chatTarget);
     const generationQueuedAt = Date.now();
     let generationStartedAt: number | null = null;
     let response;

@@ -7,7 +7,7 @@ import multer from "multer";
 import { z } from "zod";
 import type { AppDependencies } from "../app.js";
 import { HttpError } from "./errors.js";
-import { DISTANCE_METRICS, config, type ResolvedConfig } from "../config.js";
+import { DISTANCE_METRICS, SERVER_WIDE_SETTINGS, config, type ResolvedConfig, type ServerWideSettingKey } from "../config.js";
 import { startReindexJob } from "../indexing/jobs.js";
 import type { RequestContext } from "./requestContext.js";
 import type {
@@ -63,7 +63,7 @@ import { concurrencyLimitStates } from "../rag.js";
 import { builtinModelRuntimeStates } from "../embeddings/builtin.js";
 import { externalEmbeddingQueueStates } from "../embeddings/index.js";
 import { waitingForSlotMessage } from "../indexing/jobRunner.js";
-import { SERVER_CHAT_SERVICE_ID } from "../chat.js";
+import { LLM_CONCURRENCY_NOTE, SERVER_CHAT_SERVICE_ID } from "../chat.js";
 import { EMBEDDING_PROVIDERS } from "../embeddings/models.js";
 import { SERVICE_PRESETS } from "../providers/presets.js";
 import { appVersion } from "../version.js";
@@ -84,6 +84,27 @@ type SerializedJob = Omit<IndexJob, "lockToken"> & IndexJobContext & {
 type JobQueueInfo = { queuePosition: number | null; jobsAhead: number | null; maxConcurrent: number | null };
 
 // Strip the internal concurrency lock token before serializing a job to any API response.
+/**
+ * GET /v1/admin/server-info -> limits: the settings that shape concurrency for every tenant, each with its value,
+ * where it comes from (default, config file or env) and the env variable that changes it (then restart). Read-only
+ * through the API: they are the server operator's, not a tenant admin's. Plus the limit of answer generation.
+ */
+function serverWideLimits(runtimeConfig: ResolvedConfig) {
+  const values: Record<ServerWideSettingKey, number> = {
+    queueTimeoutMs: runtimeConfig.queueTimeoutMs,
+    maxConcurrentIndexJobs: runtimeConfig.maxConcurrentIndexJobs,
+    builtinThreads: runtimeConfig.embedding.builtinThreads,
+    rateLimitPerMinute: runtimeConfig.rateLimitEnabled ? runtimeConfig.rateLimitMaxRequestsPerWindow : 0,
+    serverEmbeddingMaxParallelRequests: runtimeConfig.embedding.maxParallelRequests,
+    serverChatMaxParallelRequests: runtimeConfig.chat.maxParallelRequests,
+  };
+  const settings = Object.fromEntries(SERVER_WIDE_SETTINGS.map((setting) => [
+    setting.key,
+    { value: values[setting.key], source: runtimeConfig.settingSources[setting.key], env: setting.env },
+  ])) as Record<ServerWideSettingKey, { value: number; source: string; env: string }>;
+  return { ...settings, generation: { note: LLM_CONCURRENCY_NOTE } };
+}
+
 function serializeJob(
   { lockToken, ...job }: IndexJob,
   jobContext: IndexJobContext,
@@ -516,6 +537,8 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
       name: service.displayName,
       baseUrl: service.baseUrl,
       apiKeyConfigured: Boolean(service.apiKey),
+      // Index calls the service handles at once (set by the admin; RAGStation cannot check it).
+      maxParallelRequests: service.maxParallelRequests,
       source: "panel" as const,
       readOnly: false,
       configured: true,
@@ -542,6 +565,8 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
         name: SERVER_EMBEDDING_SERVICE_NAME,
         baseUrl: server?.baseUrl ?? null,
         apiKeyConfigured: Boolean(server?.apiKey),
+        maxParallelRequests: runtimeConfig.embedding.maxParallelRequests,
+        maxParallelRequestsEnv: "RAG_EMBEDDING_MAX_PARALLEL_REQUESTS",
         source: "server" as const,
         readOnly: true,
         configured: Boolean(server),
@@ -696,13 +721,7 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
         embeddingProviders: [...EMBEDDING_PROVIDERS],
         distanceMetrics: [...DISTANCE_METRICS],
         servicePresets: SERVICE_PRESETS,
-        limits: {
-          queueTimeoutMs: runtimeConfig.queueTimeoutMs,
-          maxConcurrentEmbeddings: runtimeConfig.maxConcurrentEmbeddings,
-          maxConcurrentGenerations: runtimeConfig.maxConcurrentGenerations,
-          maxConcurrentIndexJobs: runtimeConfig.maxConcurrentIndexJobs,
-          maxConcurrentDocumentBatches: runtimeConfig.maxConcurrentDocumentBatches,
-        },
+        limits: serverWideLimits(runtimeConfig),
       });
     } catch (error) {
       next(error);
@@ -710,7 +729,7 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
   });
 
   // What the server is busy with right now: the embedding queues (one per model / service), index jobs and the
-  // embedding / generation limits. Read from the live schedulers, semaphores and job runner (no copy). Shared
+  // chat services' generation slots. Read from the live schedulers, semaphores and job runner (no copy). Shared
   // resources (built-in models, the "server" services from config) are listed with counts only; another tenant's
   // services are not listed at all, and nothing names another tenant's collections or jobs.
   router.get("/runtime", async (_req, res, next) => {
@@ -747,13 +766,23 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
               state: "ready",
               busyWith: queue.status.busyWith,
               queued: queue.status.queued,
+              inFlight: queue.status.inFlight,
+              // Index calls this service handles at once (its maxParallelRequests); the search call goes beside them.
+              maxParallelRequests: queue.maxParallelRequests,
               waitingJobs: queue.status.waitingJobs,
             })),
         ],
         indexJobs: jobs,
-        limits: concurrencyLimitStates(runtimeConfig).filter((limit) => (
-          limit.kind === "embedding" ? visibleEmbeddingService(limit.target.serviceId) : visibleChatService(limit.target.serviceId)
-        )),
+        // One entry per chat service used since the start: answers being generated and waiting, and its
+        // maxParallelRequests. Waiting inside the LLM server itself is not visible here.
+        generation: concurrencyLimitStates()
+          .filter((limit) => visibleChatService(limit.target.serviceId))
+          .map((limit) => ({
+            target: limit.target,
+            maxParallelRequests: limit.limit,
+            inFlight: limit.inUse,
+            waiting: limit.waiting,
+          })),
         process: processStats.read(),
         uptimeSec: Math.floor(process.uptime()),
       });
