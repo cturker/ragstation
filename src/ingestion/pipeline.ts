@@ -216,10 +216,14 @@ export function sourceTypeForExtension(extension: string): string | null {
   }
 }
 
+/** SHA-256 (hex) of a file's bytes: the `sourceHash` its chunks carry. */
+export async function hashSourceFile(filePath: string): Promise<string> {
+  return createHash("sha256").update(await fs.readFile(filePath)).digest("hex");
+}
+
 /** Reads one file: its text parts as documents (metadata, document ids and the SHA-256 of the file included). */
 export async function loadFileDocuments({ filePath, extension, sourceType }: SourceFileToLoad): Promise<Document[]> {
-  const content = await fs.readFile(filePath);
-  const hash = createHash("sha256").update(content).digest("hex");
+  const hash = await hashSourceFile(filePath);
   const loader = createLoader(filePath, extension);
   const rawDocuments = await loader.load();
 

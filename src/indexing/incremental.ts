@@ -1,0 +1,93 @@
+import type { DistanceMetric } from "../config.js";
+import type { CollectionIndexSnapshot, FullReindexReason, IndexJobMode, IndexJobRequestedMode } from "../collections/types.js";
+import type { IndexedChunk } from "../collections/chromaCollections.js";
+import { normalizeEmbeddingServiceId } from "../collections/indexState.js";
+import type { EmbeddingProvider } from "../embeddings/models.js";
+import { INDEX_FORMAT_VERSION } from "../ingestion/chunking.js";
+
+/**
+ * Incremental re-index: files whose bytes did not change (same path, same SHA-256) are not read, chunked or
+ * embedded again; their chunks and vectors are copied from the active index into the new physical collection.
+ * Only safe when everything that turns a file into chunks and vectors is unchanged, which decideIndexMode checks.
+ */
+
+export type IndexModeDecision = { mode: IndexJobMode; fullReason: FullReindexReason | null };
+
+/** Decides whether a job may copy unchanged files from the active index, or why it must rebuild everything. */
+export function decideIndexMode(input: {
+  requestedMode: IndexJobRequestedMode;
+  activePhysicalCollection: string | null | undefined;
+  activeSnapshot: CollectionIndexSnapshot | null | undefined;
+  target: { provider: EmbeddingProvider; model: string; serviceId?: string | null };
+  chunkSize: number;
+  chunkOverlap: number;
+  distanceMetric: DistanceMetric;
+  formatVersion?: number;
+}): IndexModeDecision {
+  const full = (fullReason: FullReindexReason): IndexModeDecision => ({ mode: "full", fullReason });
+  if (input.requestedMode === "full") return full("requested");
+  if (!input.activePhysicalCollection) return full("no_active_index");
+  const snapshot = input.activeSnapshot;
+  if (!snapshot) return full("snapshot_missing");
+  if (snapshot.formatVersion !== (input.formatVersion ?? INDEX_FORMAT_VERSION)) return full("format_version_changed");
+  if (
+    snapshot.embeddingProvider !== input.target.provider
+    || snapshot.embeddingModel !== input.target.model
+    || snapshot.embeddingServiceId !== normalizeEmbeddingServiceId(input.target.provider, input.target.serviceId)
+  ) {
+    return full("embedding_changed");
+  }
+  if (snapshot.chunkSize !== input.chunkSize || snapshot.chunkOverlap !== input.chunkOverlap) return full("chunk_settings_changed");
+  if (snapshot.distanceMetric !== input.distanceMetric) return full("distance_metric_changed");
+  return { mode: "incremental", fullReason: null };
+}
+
+/** The chunks of one indexed file, grouped by loaded document (a PDF page...) in their original order. */
+export type ReusableFile = {
+  sourceHash: string;
+  /** Loaded documents in order; each with its chunks in order. */
+  documents: Array<{ documentId: string; chunks: IndexedChunk[] }>;
+  chunkCount: number;
+};
+
+/**
+ * Groups an index's chunks by source file. A file is reusable only when every one of its chunks carries the same
+ * sourceHash, a documentId and a numeric chunkIndex (the order to copy them in); anything else is re-read.
+ */
+export function groupReusableFiles(chunks: readonly IndexedChunk[]): Map<string, ReusableFile> {
+  const byPath = new Map<string, IndexedChunk[]>();
+  for (const chunk of chunks) {
+    const sourcePath = chunk.metadata.sourcePath;
+    if (typeof sourcePath !== "string") continue;
+    const list = byPath.get(sourcePath);
+    if (list) list.push(chunk);
+    else byPath.set(sourcePath, [chunk]);
+  }
+
+  const files = new Map<string, ReusableFile>();
+  for (const [sourcePath, fileChunks] of byPath) {
+    const sourceHash = fileChunks[0]!.metadata.sourceHash;
+    const consistent = typeof sourceHash === "string" && fileChunks.every((chunk) => (
+      chunk.metadata.sourceHash === sourceHash
+      && typeof chunk.metadata.documentId === "string"
+      && typeof chunk.metadata.chunkIndex === "number"
+    ));
+    if (!consistent) continue;
+
+    const ordered = [...fileChunks].sort((left, right) => (left.metadata.chunkIndex as number) - (right.metadata.chunkIndex as number));
+    const documents: ReusableFile["documents"] = [];
+    const byDocument = new Map<string, IndexedChunk[]>();
+    for (const chunk of ordered) {
+      const documentId = chunk.metadata.documentId as string;
+      let list = byDocument.get(documentId);
+      if (!list) {
+        list = [];
+        byDocument.set(documentId, list);
+        documents.push({ documentId, chunks: list });
+      }
+      list.push(chunk);
+    }
+    files.set(sourcePath, { sourceHash, documents, chunkCount: ordered.length });
+  }
+  return files;
+}

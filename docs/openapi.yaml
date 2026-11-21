@@ -829,6 +829,17 @@ paths:
         - $ref: "#/components/parameters/XRequestId"
         - $ref: "#/components/parameters/CollectionId"
         - $ref: "#/components/parameters/XAdminActionToken"
+      requestBody:
+        required: false
+        description: >-
+          Optional. Without a body (or with {}) the mode is "auto": files whose bytes did not change since the
+          active index (same path and SHA-256) are copied from it with their vectors instead of being read and
+          embedded again, when the embedding, chunk settings, distance metric and index format are unchanged;
+          otherwise everything is rebuilt and the job's fullReason says why. "full" always rebuilds everything.
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ReindexRequest"
       responses:
         "202":
           description: Reindex accepted
@@ -2619,6 +2630,11 @@ components:
           $ref: "#/components/schemas/EmbeddingProvider"
         embeddingModel:
           type: string
+        formatVersion:
+          type: integer
+          description: >-
+            Version of the loaders and chunker the active index was built with. Only on indexes built since
+            incremental re-index; an index without it (or with another version) is rebuilt fully once.
     CollectionIndexState:
       type: object
       required: [status, reindexRequired, activeSnapshot, desiredSnapshot, changedFields, note]
@@ -3925,7 +3941,7 @@ components:
       properties:
         job:
           type: object
-          required: [id, collectionId, status, targetPhysicalCollection]
+          required: [id, collectionId, status, targetPhysicalCollection, requestedMode]
           properties:
             id:
               type: string
@@ -3935,6 +3951,18 @@ components:
               $ref: "#/components/schemas/IndexJobStatus"
             targetPhysicalCollection:
               type: string
+            requestedMode:
+              type: string
+              enum: [auto, full]
+    ReindexRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        mode:
+          type: string
+          enum: [auto, full]
+          default: auto
+          description: '"auto": incremental when possible (see the job''s mode and fullReason); "full": rebuild everything.'
     IndexJob:
       type: object
       required:
@@ -3950,6 +3978,11 @@ components:
         - collectionExists
         - isLatestForCollection
         - queuePosition
+        - requestedMode
+        - mode
+        - fullReason
+        - reusedFileCount
+        - reusedChunkCount
         - createdAt
         - updatedAt
       properties:
@@ -4006,6 +4039,35 @@ components:
           description: Number of loaded document parts (a PDF gives one per page); set when the job succeeds. Not the number of files.
         chunkCount:
           type: integer
+        requestedMode:
+          type: string
+          enum: [auto, full]
+          description: What the re-index request asked for ("auto" for jobs created before incremental re-index).
+        mode:
+          type: [string, "null"]
+          enum: [incremental, full, null]
+          description: >-
+            How the job builds, decided by the server when the build starts (null before that). "incremental":
+            unchanged files are copied from the active index; "full": every file is read and embedded.
+        fullReason:
+          type: [string, "null"]
+          enum:
+            - requested
+            - no_active_index
+            - snapshot_missing
+            - format_version_changed
+            - embedding_changed
+            - chunk_settings_changed
+            - distance_metric_changed
+            - active_index_unreadable
+            - null
+          description: Why the job rebuilds everything (mode "full"); null for incremental jobs and before the decision.
+        reusedFileCount:
+          type: [integer, "null"]
+          description: Files copied unchanged from the active index (0 for full jobs); null until the source was read.
+        reusedChunkCount:
+          type: [integer, "null"]
+          description: Chunks copied with their vectors from the active index (0 for full jobs); null until the source was read.
         progress:
           allOf:
             - $ref: "#/components/schemas/IndexJobProgress"
@@ -4127,6 +4189,8 @@ components:
             - SOURCE_ANALYSIS_COMPLETED
             - CHUNKING_STARTED
             - CHUNKING_COMPLETED
+            - INDEX_MODE_SELECTED
+            - CHUNKS_REUSED
             - VECTOR_INDEXING_STARTED
             - CHUNKS_EMBEDDED
             - CHUNKS_WRITTEN

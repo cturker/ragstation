@@ -33,6 +33,8 @@ export type IndexJobEventCode =
   | "SOURCE_ANALYSIS_COMPLETED"
   | "CHUNKING_STARTED"
   | "CHUNKING_COMPLETED"
+  | "INDEX_MODE_SELECTED"
+  | "CHUNKS_REUSED"
   | "VECTOR_INDEXING_STARTED"
   | "CHUNKS_EMBEDDED"
   | "CHUNKS_WRITTEN"
@@ -61,6 +63,12 @@ export type CollectionIndexSnapshot = {
   embeddingModel: string;
   /** Normalized: null for builtin, the service id (or "server") for openai-compatible. */
   embeddingServiceId: string | null;
+  /**
+   * INDEX_FORMAT_VERSION of the loaders and chunker the index was built with (src/ingestion/chunking.ts).
+   * Only on snapshots of indexes built since incremental re-index; not a saved setting, so it is never compared
+   * as a "changed field" (see indexState.ts), only by the incremental re-index check.
+   */
+  formatVersion?: number;
 };
 
 export type CollectionIndexState = {
@@ -122,6 +130,29 @@ export type RagCollection = {
   indexState?: CollectionIndexState;
 };
 
+/** What the caller asked for: "auto" re-uses unchanged files when it can, "full" rebuilds everything. */
+export type IndexJobRequestedMode = "auto" | "full";
+/** How the job builds: "incremental" copies unchanged files from the active index, "full" reads and embeds all. */
+export type IndexJobMode = "incremental" | "full";
+/** Why a job builds everything (mode "full"). */
+export type FullReindexReason =
+  | "requested"
+  | "no_active_index"
+  | "snapshot_missing"
+  | "format_version_changed"
+  | "embedding_changed"
+  | "chunk_settings_changed"
+  | "distance_metric_changed"
+  | "active_index_unreadable";
+
+/** The build's plan, recorded on the job as soon as it is known and completed at the end. */
+export type IndexJobPlan = {
+  mode: IndexJobMode;
+  fullReason: FullReindexReason | null;
+  reusedFileCount?: number;
+  reusedChunkCount?: number;
+};
+
 export type IndexJob = {
   id: string;
   collectionId: string;
@@ -140,6 +171,15 @@ export type IndexJob = {
   indexedFileCount?: number;
   documentCount?: number;
   chunkCount?: number;
+  /** What the caller asked for (POST .../reindex `mode`); "auto" for jobs created before incremental re-index. */
+  requestedMode: IndexJobRequestedMode;
+  /** How the job builds; null until the build decided (shortly after it starts). */
+  mode: IndexJobMode | null;
+  /** Why everything is rebuilt; null for incremental jobs and before the decision. */
+  fullReason: FullReindexReason | null;
+  /** Files and chunks copied from the active index (incremental); null before the decision, 0 for full jobs. */
+  reusedFileCount: number | null;
+  reusedChunkCount: number | null;
   lockToken: string;
   createdAt: string;
   updatedAt: string;
@@ -287,6 +327,8 @@ export type BeginIndexJobInput = {
   targetVersion?: string;
   targetChromaConfiguration?: Record<string, unknown>;
   lockToken?: string;
+  /** Default "auto". */
+  mode?: IndexJobRequestedMode;
 };
 
 export type CompleteIndexJobResult = {
@@ -297,6 +339,11 @@ export type CompleteIndexJobResult = {
   activePhysicalCollection?: string;
   activeVersion?: string;
   retentionMs: number;
+  /**
+   * The settings the build really used (read when it started). The new index snapshot records these, not the
+   * collection's settings at completion, which may have been edited while the job ran.
+   */
+  indexSettings?: { chunkSize: number; chunkOverlap: number; distanceMetric: DistanceMetric; formatVersion: number };
 };
 
 export type PhysicalCollectionRecord = {
@@ -440,6 +487,8 @@ export interface CollectionRegistry {
   cancelIndexJob(jobId: string): Promise<IndexJob>;
   completeIndexJob(jobId: string, result: CompleteIndexJobResult): Promise<IndexJob>;
   failIndexJob(jobId: string, error: string): Promise<IndexJob>;
+  /** Records the build's mode, full reason and reuse counts (optional so test doubles can leave it out). */
+  recordIndexJobPlan?(jobId: string, plan: IndexJobPlan): Promise<void>;
   /** A running job's "still alive" mark (every JOB_HEARTBEAT_INTERVAL_MS); no-op once the job has finished. */
   recordIndexJobHeartbeat(jobId: string): Promise<void>;
   /**

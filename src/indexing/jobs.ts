@@ -2,6 +2,7 @@ import type {
   CollectionRegistry,
   CreateIndexJobEventInput,
   IndexJob,
+  IndexJobRequestedMode,
   RequestContext,
   RagCollection,
 } from "../collections/types.js";
@@ -45,11 +46,13 @@ export async function startReindexJob(input: {
   collectionId: string;
   context: RequestContext;
   runtimeConfig: ResolvedConfig;
+  /** "auto" (default): incremental when possible; "full": rebuild everything. */
+  mode?: IndexJobRequestedMode;
 }): Promise<IndexJob> {
   const { registry, collectionId, context } = input;
   
   try {
-    return await registry.beginIndexJob(context, collectionId);
+    return await registry.beginIndexJob(context, collectionId, { mode: input.mode ?? "auto" });
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     if (message.includes("queued or running index job")) {
@@ -71,7 +74,11 @@ export async function runIndexJob(input: {
   log?: (message: string) => void;
   logEvent?: OperationalLogSink;
   deps?: {
-    buildPhysicalCollection?: typeof buildPhysicalCollection;
+    /** Replaces the physical build (tests); the incremental fields of its result may be left out. */
+    buildPhysicalCollection?: (input: Parameters<typeof buildPhysicalCollection>[0]) => Promise<
+      Pick<Awaited<ReturnType<typeof buildPhysicalCollection>>, "sourceDocumentCount" | "parsedSourceDocumentCount" | "indexedFileCount" | "chunkCount">
+      & Partial<Awaited<ReturnType<typeof buildPhysicalCollection>>>
+    >;
   };
 }): Promise<IndexJob> {
   const { registry, jobId, runtimeConfig, signal } = input;
@@ -192,6 +199,15 @@ export async function runIndexJob(input: {
         log,
         logEvent: input.logEvent,
         onEvent: (event) => recordJobEvent(registry, jobId, event),
+        mode: job.requestedMode,
+        // The job record shows the mode and the reuse counts while the job runs.
+        onPlan: async (plan) => {
+          try {
+            await registry.recordIndexJobPlan?.(jobId, plan);
+          } catch (error) {
+            console.warn(`Failed to record the index plan of ${jobId}: ${error instanceof Error ? error.message : String(error)}`);
+          }
+        },
       });
 
       job = await registry.completeIndexJob(jobId, {
@@ -201,6 +217,7 @@ export async function runIndexJob(input: {
         activePhysicalCollection: job.targetPhysicalCollection,
         activeVersion: targetVersion,
         retentionMs: runtimeConfig.cleanupRetentionMs,
+        indexSettings: result.indexSettings,
       });
     
       log(`Job ${jobId} completed successfully.`);
@@ -217,6 +234,10 @@ export async function runIndexJob(input: {
           indexedFileCount: result.indexedFileCount,
           documentCount: result.parsedSourceDocumentCount,
           chunkCount: result.chunkCount,
+          mode: result.mode,
+          fullReason: result.fullReason,
+          reusedFileCount: result.reusedFileCount,
+          reusedChunkCount: result.reusedChunkCount,
         },
       });
       return job;

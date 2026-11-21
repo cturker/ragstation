@@ -21,6 +21,7 @@ import type { IndexJobRunner } from "../../src/indexing/jobRunner.js";
 import type { RateLimitInput, RequestRateLimiter } from "../../src/http/rateLimit.js";
 import type { OperationalLogEvent } from "../../src/observability/logger.js";
 import { RagQueryError } from "../../src/rag.js";
+import { INDEX_FORMAT_VERSION } from "../../src/ingestion/chunking.js";
 
 // These tests exercise the API contract, so they must not depend on operator choices that
 // `npm run onboard` writes to config/rag.config.yaml (models, rate limit, debug timings, admin auth).
@@ -1892,6 +1893,79 @@ describe("v1 admin and rag api endpoints", () => {
       assert.equal(secondBody.code, "COLLECTION_INDEX_ALREADY_RUNNING");
       assert.equal(secondBody.details.jobId, firstBody.job.id);
       await registry.cancelIndexJob(firstBody.job.id);
+    });
+
+    it("POST /v1/admin/collections/:id/reindex validates mode and the job reports mode, full reason and reuse counts", async () => {
+      const collection = await createRegistryCollection("Incremental Mode Contract", config.embedding.model);
+      const post = (body: unknown) => request(`/v1/admin/collections/${collection.id}/reindex`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+      });
+
+      for (const invalid of [{ mode: "turbo" }, { mode: "full", extra: true }]) {
+        const response = await post(invalid);
+        const body = await response.json() as any;
+        assert.equal(response.status, 400);
+        assert.equal(body.code, "INVALID_REQUEST_BODY");
+      }
+      assert.equal(await registry.getActiveJobForCollection(preflightCtx, collection.id), null);
+
+      const started = await post({ mode: "full" });
+      const startedBody = await started.json() as any;
+      assert.equal(started.status, 202);
+      assert.equal(startedBody.job.requestedMode, "full");
+      const jobId = startedBody.job.id as string;
+
+      // Before the build decides: requested mode only.
+      const queued = await (await request(`/v1/admin/jobs/${jobId}`)).json() as any;
+      assert.equal(queued.job.requestedMode, "full");
+      assert.equal(queued.job.mode, null);
+      assert.equal(queued.job.fullReason, null);
+      assert.equal(queued.job.reusedFileCount, null);
+      assert.equal(queued.job.reusedChunkCount, null);
+
+      // The build records its plan while it runs; the job API shows it.
+      const running = await registry.markIndexJobRunning(jobId);
+      await registry.recordIndexJobPlan!(jobId, { mode: "full", fullReason: "requested" });
+      await registry.recordIndexJobPlan!(jobId, { mode: "full", fullReason: "requested", reusedFileCount: 0, reusedChunkCount: 0 });
+      const planned = await (await request(`/v1/admin/jobs/${jobId}`)).json() as any;
+      assert.equal(planned.job.mode, "full");
+      assert.equal(planned.job.fullReason, "requested");
+      assert.equal(planned.job.reusedFileCount, 0);
+      assert.equal(planned.job.reusedChunkCount, 0);
+      const listed = await (await request(`/v1/admin/jobs?collectionId=${collection.id}`)).json() as any;
+      const listedJob = listed.jobs.find((item: any) => item.job.id === jobId)?.job;
+      assert.equal(listedJob?.mode, "full");
+      assert.equal(listedJob?.requestedMode, "full");
+
+      // A finished job's snapshot records the settings the build used, with the index format version.
+      await registry.createPhysicalCollectionRecord({
+        name: running.targetPhysicalCollection,
+        tenantId: running.tenantId,
+        collectionId: collection.id,
+        version: running.targetVersion,
+        chromaConfiguration: running.targetChromaConfiguration,
+      });
+      await registry.completeIndexJob(jobId, {
+        indexedFileCount: 1,
+        documentCount: 1,
+        chunkCount: 3,
+        activePhysicalCollection: running.targetPhysicalCollection,
+        activeVersion: running.targetVersion,
+        retentionMs: 1000,
+        indexSettings: { chunkSize: 500, chunkOverlap: 50, distanceMetric: "l2", formatVersion: INDEX_FORMAT_VERSION },
+      });
+      const indexed = await registry.getVisibleCollection(preflightCtx, collection.id);
+      assert.equal(indexed?.indexState?.activeSnapshot?.formatVersion, INDEX_FORMAT_VERSION);
+      assert.equal(indexed?.indexState?.status, "synced");
+
+      // No body at all is "auto".
+      const auto = await request(`/v1/admin/collections/${collection.id}/reindex`, { method: "POST" });
+      const autoBody = await auto.json() as any;
+      assert.equal(auto.status, 202);
+      assert.equal(autoBody.job.requestedMode, "auto");
+      await registry.cancelIndexJob(autoBody.job.id);
     });
   });
 

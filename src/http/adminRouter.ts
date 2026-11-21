@@ -1169,10 +1169,19 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
     }
   });
 
+  const reindexBodySchema = z.object({
+    mode: z.enum(["auto", "full"]).optional(),
+  }).strict();
+
   router.post("/collections/:collectionId/reindex", requireRegistry, requireJobRunner, async (req, res, next) => {
     try {
       const collectionId = req.params.collectionId as string;
       const context = res.locals.requestContext as RequestContext;
+      // Optional body: { mode: "auto" | "full" }. No body (or {}) is "auto".
+      const parsedBody = reindexBodySchema.safeParse(req.body ?? {});
+      if (!parsedBody.success) {
+        throw new HttpError(400, "INVALID_REQUEST_BODY", "Invalid reindex payload", { issues: parsedBody.error.issues });
+      }
       const collection = await requireVisibleCollection(context, collectionId);
 
       // Report an in-flight job before probing Ollama. beginIndexJob still enforces this atomically.
@@ -1206,6 +1215,7 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
         collectionId,
         context,
         runtimeConfig,
+        mode: parsedBody.data.mode ?? "auto",
       });
 
       deps.jobRunner!.start(job.id);
@@ -1219,6 +1229,7 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
           collectionId: job.collectionId,
           status: job.status,
           targetPhysicalCollection: job.targetPhysicalCollection,
+          requestedMode: job.requestedMode,
         },
       });
     } catch (error) {

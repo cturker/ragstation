@@ -2,7 +2,7 @@ import type { Worker } from "node:worker_threads";
 import { Document } from "@langchain/core/documents";
 import { spawnWorker, workerScriptUrl } from "../workers/spawnWorker.js";
 import { splitDocumentsInProcess, type ChunkingOptions } from "./chunking.js";
-import { loadFileDocuments, type SourceFileToLoad } from "./pipeline.js";
+import { hashSourceFile, loadFileDocuments, type SourceFileToLoad } from "./pipeline.js";
 
 /**
  * Runs file loading (PDF/DOC/DOCX/TXT/MD parsing, SHA-256) and chunking in a worker thread, so an index job never
@@ -10,8 +10,8 @@ import { loadFileDocuments, type SourceFileToLoad } from "./pipeline.js";
  * file (or one split) at a time, jobs interleave between files.
  *
  * Protocol (see parsingWorker.ts):
- *   main -> worker  { type: "load-file", id, file } | { type: "split", id, documents, options }
- *   worker -> main  { type: "documents", id, documents } | { type: "error", id, message }
+ *   main -> worker  { type: "load-file", id, file } | { type: "split", id, documents, options } | { type: "hash-file", id, filePath }
+ *   worker -> main  { type: "documents", id, documents } | { type: "hash", id, hash } | { type: "error", id, message }
  *
  * A file that cannot be read rejects with the loader's own message, exactly as in-process, so per-file fault
  * tolerance (analyzeIndexingSource) is unchanged. If the worker itself dies (out of memory on a huge file), the
@@ -23,21 +23,29 @@ export type PlainDocument = { pageContent: string; metadata: Record<string, any>
 
 export type ParsingRequest =
   | { type: "load-file"; id: number; file: SourceFileToLoad }
-  | { type: "split"; id: number; documents: PlainDocument[]; options: ChunkingOptions };
+  | { type: "split"; id: number; documents: PlainDocument[]; options: ChunkingOptions }
+  | { type: "hash-file"; id: number; filePath: string };
 
 export type ParsingResponse =
   | { type: "documents"; id: number; documents: PlainDocument[] }
+  | { type: "hash"; id: number; hash: string }
   | { type: "error"; id: number; message: string };
 
 /** What the index build needs to read and chunk documents; in-process (tests, CLI) or in the worker. */
 export type SourceParser = {
   loadFile(file: SourceFileToLoad): Promise<Document[]>;
   splitDocuments(documents: Document[], options: ChunkingOptions): Promise<Document[]>;
+  /**
+   * SHA-256 of a file without parsing it (incremental re-index: unchanged files are not loaded). Optional for
+   * test doubles; the build hashes in this thread when it is missing.
+   */
+  hashFile?(filePath: string): Promise<string>;
 };
 
 export const inProcessParser: SourceParser = {
   loadFile: loadFileDocuments,
   splitDocuments: splitDocumentsInProcess,
+  hashFile: hashSourceFile,
 };
 
 export type ParsingWorkerClientOptions = {
@@ -52,7 +60,7 @@ export type ParsingWorkerClient = SourceParser & {
   pending(): number;
 };
 
-type Pending = { resolve: (documents: PlainDocument[]) => void; reject: (error: Error) => void };
+type Pending = { resolve: (message: ParsingResponse) => void; reject: (error: Error) => void };
 
 const toDocument = (plain: PlainDocument) => new Document(plain);
 const toPlain = (document: Document): PlainDocument => ({ pageContent: document.pageContent, metadata: document.metadata, id: document.id });
@@ -82,8 +90,8 @@ export function createParsingWorkerClient(options: ParsingWorkerClientOptions = 
       const item = pending.get(message.id);
       if (!item) return;
       pending.delete(message.id);
-      if (message.type === "documents") item.resolve(message.documents);
-      else item.reject(new Error(message.message));
+      if (message.type === "error") item.reject(new Error(message.message));
+      else item.resolve(message);
       syncRef();
     });
     const stopped = (error: Error) => {
@@ -97,7 +105,7 @@ export function createParsingWorkerClient(options: ParsingWorkerClientOptions = 
     return created;
   };
 
-  const request = (build: (id: number) => ParsingRequest): Promise<PlainDocument[]> => new Promise((resolve, reject) => {
+  const request = (build: (id: number) => ParsingRequest): Promise<ParsingResponse> => new Promise((resolve, reject) => {
     worker ??= start();
     const id = nextId++;
     pending.set(id, { resolve, reject });
@@ -105,12 +113,19 @@ export function createParsingWorkerClient(options: ParsingWorkerClientOptions = 
     syncRef();
   });
 
+  const documentsOf = (message: ParsingResponse): Document[] => (message.type === "documents" ? message.documents.map(toDocument) : []);
+
   return {
     async loadFile(file) {
-      return (await request((id) => ({ type: "load-file", id, file }))).map(toDocument);
+      return documentsOf(await request((id) => ({ type: "load-file", id, file })));
     },
     async splitDocuments(documents, chunking) {
-      return (await request((id) => ({ type: "split", id, documents: documents.map(toPlain), options: chunking }))).map(toDocument);
+      return documentsOf(await request((id) => ({ type: "split", id, documents: documents.map(toPlain), options: chunking })));
+    },
+    async hashFile(filePath) {
+      const message = await request((id) => ({ type: "hash-file", id, filePath }));
+      if (message.type !== "hash") throw new Error("The document parsing worker returned no hash.");
+      return message.hash;
     },
     async close() {
       const current = worker;

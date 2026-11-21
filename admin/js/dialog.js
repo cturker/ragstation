@@ -5,7 +5,11 @@ import { createEl } from "./dom.js";
  * Escape or Cancel resolves false, and focus returns to where it was. With `requireText`, the confirm
  * button is enabled only after that exact text is typed (for actions that cannot be undone).
  */
-export function confirmDialog({ title, message, confirmLabel = "Confirm", cancelLabel = "Cancel", danger = false, requireText = null }) {
+/**
+ * `option` ({ label, hint }) adds a checkbox; then the dialog resolves false (cancelled) or { optionChecked }.
+ * Without it, it resolves true or false.
+ */
+export function confirmDialog({ title, message, confirmLabel = "Confirm", cancelLabel = "Cancel", danger = false, requireText = null, option = null }) {
     return new Promise((resolve) => {
         const previousFocus = document.activeElement;
         const overlay = createEl("div", "fixed inset-0 z-[60] flex items-center justify-center bg-slate-900/50 p-4");
@@ -34,6 +38,18 @@ export function confirmDialog({ title, message, confirmLabel = "Confirm", cancel
             dialog.appendChild(label);
         }
 
+        let optionInput = null;
+        if (option) {
+            const label = createEl("label", "mt-4 flex items-start gap-2 text-sm text-slate-700");
+            optionInput = createEl("input", "mt-0.5");
+            optionInput.type = "checkbox";
+            const text = createEl("span", "");
+            text.appendChild(createEl("span", "font-medium", option.label));
+            if (option.hint) text.appendChild(createEl("span", "block text-xs text-slate-500", option.hint));
+            label.append(optionInput, text);
+            dialog.appendChild(label);
+        }
+
         const actions = createEl("div", "mt-6 flex justify-end gap-3");
         const cancel = createEl("button", "rounded-lg border border-slate-200 px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50", cancelLabel);
         cancel.type = "button";
@@ -48,7 +64,7 @@ export function confirmDialog({ title, message, confirmLabel = "Confirm", cancel
             document.removeEventListener("keydown", onKeyDown, true);
             overlay.remove();
             if (previousFocus instanceof HTMLElement) previousFocus.focus();
-            resolve(result);
+            resolve(result && optionInput ? { optionChecked: optionInput.checked } : result);
         };
         const focusables = () => [...dialog.querySelectorAll("button, input")].filter((element) => !element.disabled);
         const onKeyDown = (event) => {

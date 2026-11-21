@@ -460,10 +460,22 @@ curl.exe -i `
   "$BASE_URL/v1/admin/collections/$COLLECTION_ID/reindex"
 ```
 
+To rebuild everything instead of copying unchanged files from the active index, send a body:
+
+```powershell
+curl.exe -i `
+  -b "$COOKIE_JAR" `
+  -X POST `
+  -H "content-type: application/json" `
+  -H "x-admin-action-token: $ACTION_TOKEN" `
+  -d "{""mode"":""full""}" `
+  "$BASE_URL/v1/admin/collections/$COLLECTION_ID/reindex"
+```
+
 Notes:
 
 - Success is `202 Accepted`.
-- The response includes a `job.id`.
+- The response includes a `job.id` and `job.requestedMode`. Without a body the mode is `auto`: unchanged files (same path and SHA-256) are copied with their vectors from the active index, unless the embedding, chunk settings, distance metric or index format changed. The job detail then shows `mode` (`incremental` or `full`), `fullReason` and `reusedFileCount` / `reusedChunkCount`.
 - If a reindex is already active, expect `409 COLLECTION_INDEX_ALREADY_RUNNING`.
 - The embedding preflight (no download, no embedding) can reject the request with `422 UNAVAILABLE_MODEL`, `422 EMBEDDING_PROVIDER_NOT_CONFIGURED`, or `503 EMBEDDING_PROVIDER_UNREACHABLE`; no job is started then.
 - With the `builtin` provider, the first job downloads the model once (about 346 MB) before embedding, so it takes longer than later jobs. With less than about 600 MB free in the model folder the job fails with "Not enough free disk space…" before downloading anything.

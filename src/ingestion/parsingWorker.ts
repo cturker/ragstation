@@ -1,7 +1,7 @@
 import { parentPort } from "node:worker_threads";
 import { Document } from "@langchain/core/documents";
 import { splitDocumentsInProcess } from "./chunking.js";
-import { loadFileDocuments } from "./pipeline.js";
+import { hashSourceFile, loadFileDocuments } from "./pipeline.js";
 import type { ParsingRequest, ParsingResponse, PlainDocument } from "./parsingWorkerHost.js";
 
 /**
@@ -17,6 +17,10 @@ const toPlain = (document: Document): PlainDocument => ({ pageContent: document.
 
 port.on("message", async (request: ParsingRequest) => {
   try {
+    if (request.type === "hash-file") {
+      port.postMessage({ type: "hash", id: request.id, hash: await hashSourceFile(request.filePath) } satisfies ParsingResponse);
+      return;
+    }
     let documents: PlainDocument[];
     if (request.type === "load-file") {
       documents = (await loadFileDocuments(request.file)).map(toPlain);

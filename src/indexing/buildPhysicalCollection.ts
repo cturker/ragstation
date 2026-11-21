@@ -1,12 +1,29 @@
 import { analyzeIndexingSource, sourceScanExcludes } from "../ingestion/pipeline.js";
 import { getSharedParser, type SourceParser } from "../ingestion/parsingWorkerHost.js";
-import { createPhysicalChromaCollection, assertChromaCollectionReadable, deletePhysicalChromaCollection } from "../collections/chromaCollections.js";
+import {
+  createPhysicalChromaCollection,
+  assertChromaCollectionReadable,
+  deletePhysicalChromaCollection,
+  createChromaIndexReader,
+  type ActiveIndexReader,
+} from "../collections/chromaCollections.js";
 import { createVectorStore } from "../rag.js";
-import type { CreateIndexJobEventInput, RagCollection } from "../collections/types.js";
+import type {
+  CreateIndexJobEventInput,
+  FullReindexReason,
+  IndexJobMode,
+  IndexJobPlan,
+  IndexJobRequestedMode,
+  RagCollection,
+} from "../collections/types.js";
+import type { DistanceMetric } from "../config.js";
+import { hashSourceFile } from "../ingestion/pipeline.js";
+import { INDEX_FORMAT_VERSION } from "../ingestion/chunking.js";
+import { decideIndexMode, groupReusableFiles, type ReusableFile } from "./incremental.js";
 import type { ResolvedConfig } from "../config.js";
 import { documentEmbeddingBatchSize, embedDocumentBatch, getEmbeddings, type EmbeddingTarget } from "../embeddings/index.js";
 import { emitOperationalLog, type OperationalLogSink } from "../observability/logger.js";
-import type { Document } from "@langchain/core/documents";
+import { Document } from "@langchain/core/documents";
 
 const JOB_PHASE_COUNT = 6;
 /** Chunks embedded and then written together in step 5 (a slice is written only once it is fully embedded). */
@@ -14,6 +31,9 @@ export const WRITE_SLICE_SIZE = 64;
 /** Step 5 progress events: at most one per this many ms, unless progress grew by PROGRESS_EVENT_MIN_GROWTH of the total. */
 export const PROGRESS_EVENT_MIN_INTERVAL_MS = 2000;
 export const PROGRESS_EVENT_MIN_GROWTH = 0.05;
+
+/** Metadata key of the stand-in documents for unchanged files (incremental re-index); never stored. */
+const REUSED_DOCUMENT_MARKER = "__reusedFromActiveIndex";
 
 export function addMetadataToChunks(
   chunks: Document[],
@@ -45,6 +65,10 @@ export async function buildPhysicalCollection(input: {
   log?: (message: string) => void;
   logEvent?: OperationalLogSink;
   onEvent?: (event: CreateIndexJobEventInput) => Promise<void> | void;
+  /** "auto" (default): copy unchanged files from the active index when possible; "full": rebuild everything. */
+  mode?: IndexJobRequestedMode;
+  /** Called when the mode is decided, and again with the reuse counts once chunking is done. */
+  onPlan?: (plan: IndexJobPlan) => Promise<void> | void;
   deps?: {
     analyzeIndexingSource?: typeof analyzeIndexingSource;
     createPhysicalChromaCollection?: typeof createPhysicalChromaCollection;
@@ -58,6 +82,8 @@ export async function buildPhysicalCollection(input: {
     /** Reads files and chunks documents; defaults to the shared parsing worker (tests may pass inProcessParser). */
     parser?: SourceParser;
     splitDocuments?: (documents: Document[], options: { chunkSize: number; chunkOverlap: number }) => Promise<Document[]>;
+    /** Reads the active index (incremental re-index); defaults to Chroma. */
+    openActiveIndex?: (input: { name: string; runtimeConfig: ResolvedConfig }) => ActiveIndexReader;
   };
 }): Promise<{
   sourceDocumentCount: number;
@@ -65,6 +91,12 @@ export async function buildPhysicalCollection(input: {
   /** Files with indexable content (parsedSourceDocumentCount counts loaded parts: a PDF gives one per page). */
   indexedFileCount: number;
   chunkCount: number;
+  mode: IndexJobMode;
+  fullReason: FullReindexReason | null;
+  reusedFileCount: number;
+  reusedChunkCount: number;
+  /** The settings this index was built with (for its snapshot). */
+  indexSettings: { chunkSize: number; chunkOverlap: number; distanceMetric: DistanceMetric; formatVersion: number };
 }> {
   const { collection, targetPhysicalCollection, targetVersion, runtimeConfig, signal } = input;
   const log = input.log ?? console.log;
@@ -83,6 +115,16 @@ export async function buildPhysicalCollection(input: {
     parser.splitDocuments(documents, options)
   ));
   const onEvent = input.onEvent;
+  const openActiveIndex = deps.openActiveIndex ?? createChromaIndexReader;
+  // Read once: the snapshot of the new index records what was really used, even if the collection is edited meanwhile.
+  const indexSettings = {
+    chunkSize: collection.chunkSize,
+    chunkOverlap: collection.chunkOverlap,
+    distanceMetric: collection.distanceMetric,
+    formatVersion: INDEX_FORMAT_VERSION,
+  };
+  const embeddingTarget: EmbeddingTarget = input.embeddingTarget
+    ?? { provider: collection.embeddingProvider, model: collection.embeddingModel };
 
   emitOperationalLog(input.logEvent, {
     tenantId: collection.tenantId,
@@ -127,6 +169,69 @@ export async function buildPhysicalCollection(input: {
     });
 
     if (signal?.aborted) throw new Error("Build aborted");
+    // Incremental or full: unchanged files are copied from the active index only when nothing that shapes their
+    // chunks or vectors changed (see incremental.ts).
+    let decision = decideIndexMode({
+      requestedMode: input.mode ?? "auto",
+      activePhysicalCollection: collection.activePhysicalCollection,
+      activeSnapshot: collection.indexState?.activeSnapshot,
+      target: input.embeddingTarget ?? { ...embeddingTarget, serviceId: collection.embeddingServiceId ?? null },
+      ...indexSettings,
+    });
+    let activeIndex: ActiveIndexReader | null = null;
+    let reusableFiles = new Map<string, ReusableFile>();
+    if (decision.mode === "incremental") {
+      try {
+        activeIndex = openActiveIndex({ name: collection.activePhysicalCollection!, runtimeConfig });
+        reusableFiles = groupReusableFiles(await activeIndex.listChunks(signal));
+      } catch (error) {
+        if (signal?.aborted) throw new Error("Build aborted");
+        log(`Active index could not be read (${error instanceof Error ? error.message : String(error)}); rebuilding everything.`);
+        decision = { mode: "full", fullReason: "active_index_unreadable" };
+        activeIndex = null;
+      }
+    }
+    await input.onPlan?.({ mode: decision.mode, fullReason: decision.fullReason });
+    await onEvent?.({
+      status: "running",
+      stage: "loading_source",
+      code: "INDEX_MODE_SELECTED",
+      message: decision.mode === "incremental"
+        ? "Incremental re-index: unchanged files are copied from the active index."
+        : `Full re-index (${decision.fullReason}).`,
+      details: {
+        mode: decision.mode,
+        fullReason: decision.fullReason,
+        ...(decision.mode === "incremental" ? { indexedFileCountInActiveIndex: reusableFiles.size } : {}),
+      },
+      progress: {
+        phase: 3,
+        phaseCount: JOB_PHASE_COUNT,
+      },
+    });
+
+    // Unchanged files (same path and SHA-256 as in the active index) are hashed but not parsed: they become one
+    // stand-in document per loaded document, replaced by the stored chunks after chunking.
+    const hashFile = parser.hashFile?.bind(parser) ?? hashSourceFile;
+    const reusedByDocumentId = new Map<string, ReusableFile["documents"][number]["chunks"]>();
+    let reusedFileCount = 0;
+    let reusedChunkCount = 0;
+    const loadFile = async (file: Parameters<typeof parser.loadFile>[0]): Promise<Document[]> => {
+      const reusable = reusableFiles.get(file.filePath);
+      if (reusable && await hashFile(file.filePath) === reusable.sourceHash) {
+        reusedFileCount += 1;
+        reusedChunkCount += reusable.chunkCount;
+        return reusable.documents.map(({ documentId, chunks }) => {
+          reusedByDocumentId.set(documentId, chunks);
+          return new Document({
+            pageContent: "",
+            metadata: { documentId, sourcePath: file.filePath, [REUSED_DOCUMENT_MARKER]: true },
+          });
+        });
+      }
+      return parser.loadFile(file);
+    };
+
     log(`Analyzing indexing source from ${collection.sourcePath}`);
     await onEvent?.({
       status: "running",
@@ -145,7 +250,7 @@ export async function buildPhysicalCollection(input: {
       sourcePath: collection.sourcePath,
       logEvent: input.logEvent,
       ...sourceScanExcludes(runtimeConfig),
-      loadFile: (file) => parser.loadFile(file),
+      loadFile,
       signal,
     });
     await onEvent?.({
@@ -193,12 +298,48 @@ export async function buildPhysicalCollection(input: {
       },
     });
 
-    const chunks = await splitDocuments(documents, {
-      chunkSize: collection.chunkSize,
-      chunkOverlap: collection.chunkOverlap,
-    });
+    const isReused = (document: Document) => document.metadata[REUSED_DOCUMENT_MARKER] === true;
+    const documentsToSplit = documents.filter((document) => !isReused(document));
+    const splitChunks = documentsToSplit.length > 0
+      ? await splitDocuments(documentsToSplit, {
+        chunkSize: indexSettings.chunkSize,
+        chunkOverlap: indexSettings.chunkOverlap,
+      })
+      : [];
+
+    // The same order as a full re-index: documents in source order, each with its chunks in order. Copied chunks
+    // keep their text and stored metadata (Chroma's flattened locFrom/locTo); chunkIndex, version and physical
+    // collection are set below like for new ones, so ids and metadata equal a full re-index.
+    const reusedIdOf = new Map<Document, string>();
+    let orderedChunks: Document[] = splitChunks;
+    if (reusedChunkCount > 0) {
+      const splitByDocument = new Map<unknown, Document[]>();
+      for (const chunk of splitChunks) {
+        const key = chunk.metadata.documentId;
+        const list = splitByDocument.get(key);
+        if (list) list.push(chunk);
+        else splitByDocument.set(key, [chunk]);
+      }
+      orderedChunks = [];
+      for (const document of documents) {
+        const documentId = document.metadata.documentId;
+        if (isReused(document)) {
+          for (const stored of reusedByDocumentId.get(documentId as string) ?? []) {
+            const chunk = new Document({ pageContent: stored.document, metadata: { ...stored.metadata } });
+            reusedIdOf.set(chunk, stored.id);
+            orderedChunks.push(chunk);
+          }
+        } else {
+          orderedChunks.push(...(splitByDocument.get(documentId) ?? []));
+          splitByDocument.delete(documentId);
+        }
+      }
+      // Never drop a chunk: any the grouping did not place (no documentId) keeps the splitter's order at the end.
+      for (const rest of splitByDocument.values()) orderedChunks.push(...rest);
+    }
+
     const indexedChunks = addMetadataToChunks(
-      chunks,
+      orderedChunks,
       collection,
       targetPhysicalCollection,
       targetVersion,
@@ -228,6 +369,28 @@ export async function buildPhysicalCollection(input: {
         unit: "chunks",
       },
     });
+    await input.onPlan?.({ mode: decision.mode, fullReason: decision.fullReason, reusedFileCount, reusedChunkCount });
+    if (decision.mode === "incremental") {
+      await onEvent?.({
+        status: "running",
+        stage: "chunking",
+        code: "CHUNKS_REUSED",
+        message: `Reusing ${reusedChunkCount} chunks of ${reusedFileCount} unchanged files from the active index; `
+          + `${indexedChunks.length - reusedChunkCount} chunks are embedded.`,
+        details: {
+          reusedFileCount,
+          reusedChunkCount,
+          chunkCount: indexedChunks.length,
+        },
+        progress: {
+          phase: 4,
+          phaseCount: JOB_PHASE_COUNT,
+          itemsCompleted: indexedChunks.length,
+          itemsTotal: indexedChunks.length,
+          unit: "chunks",
+        },
+      });
+    }
 
     if (signal?.aborted) throw new Error("Build aborted");
     log(`Split documents into ${indexedChunks.length} chunks. Indexing into Chroma...`);
@@ -260,8 +423,6 @@ export async function buildPhysicalCollection(input: {
     // The build embeds the chunks itself (the same instance and target the vector store uses), so it can report
     // progress while a slow model works. Per slice of WRITE_SLICE_SIZE chunks: embed in groups of the provider's
     // batch size, then write the vectors. Same chunks, ids, order and stored vectors as vectorStore.addDocuments.
-    const embeddingTarget: EmbeddingTarget = input.embeddingTarget
-      ?? { provider: collection.embeddingProvider, model: collection.embeddingModel };
     const embeddings = embeddingsFactory(runtimeConfig, embeddingTarget);
     const groupSize = documentEmbeddingBatchSize(embeddingTarget.provider);
     const total = indexedChunks.length;
@@ -300,17 +461,39 @@ export async function buildPhysicalCollection(input: {
     for (let start = 0; start < total; start += WRITE_SLICE_SIZE) {
       if (signal?.aborted) throw new Error("Build aborted");
       const slice = indexedChunks.slice(start, start + WRITE_SLICE_SIZE);
-      const vectors: number[][] = [];
-      for (let groupStart = 0; groupStart < slice.length; groupStart += groupSize) {
-        const group = slice.slice(groupStart, groupStart + groupSize);
+      const vectors: Array<number[] | undefined> = new Array(slice.length);
+      let done = 0;
+      // Copied chunks: their stored vectors, read from the active index (no model involved).
+      const reusedIds = slice.map((chunk) => reusedIdOf.get(chunk)).filter((id): id is string => Boolean(id));
+      if (reusedIds.length > 0 && activeIndex) {
+        const stored = await activeIndex.getEmbeddings(reusedIds, signal);
+        slice.forEach((chunk, index) => {
+          const id = reusedIdOf.get(chunk);
+          const vector = id ? stored.get(id) : undefined;
+          if (vector) {
+            vectors[index] = vector;
+            done += 1;
+          }
+        });
+        if (signal?.aborted) throw new Error("Build aborted");
+        await reportProgress("CHUNKS_EMBEDDED", start + done);
+      }
+      // The rest (and any copied chunk whose vector was not found) is embedded.
+      const toEmbed = slice.map((_, index) => index).filter((index) => !vectors[index]);
+      for (let groupStart = 0; groupStart < toEmbed.length; groupStart += groupSize) {
+        const group = toEmbed.slice(groupStart, groupStart + groupSize);
         // Through the model's scheduler: batches of concurrent jobs take turns, searches go first, and a cancelled
         // job's waiting batch leaves the queue.
-        vectors.push(...await embedDocumentBatch(embeddings, group.map((chunk) => chunk.pageContent), { jobId: input.jobId, signal }));
+        const embedded = await embedDocumentBatch(embeddings, group.map((index) => slice[index]!.pageContent), { jobId: input.jobId, signal });
+        group.forEach((index, position) => {
+          vectors[index] = embedded[position];
+        });
+        done += group.length;
         if (signal?.aborted) throw new Error("Build aborted");
-        await reportProgress("CHUNKS_EMBEDDED", start + vectors.length);
+        await reportProgress("CHUNKS_EMBEDDED", start + done);
       }
       if (signal?.aborted) throw new Error("Build aborted");
-      await vectorStore.addVectors(vectors, slice, {
+      await vectorStore.addVectors(vectors as number[][], slice, {
         ids: slice.map((chunk) => `${chunk.metadata.documentId}:${chunk.metadata.chunkIndex}`),
       });
       // The slice is fully embedded, so the written count equals the embedded count (percent never goes back).
@@ -373,6 +556,11 @@ export async function buildPhysicalCollection(input: {
       parsedSourceDocumentCount: analysis.loadedDocumentCount,
       indexedFileCount: analysis.sourceFiles.length,
       chunkCount: indexedChunks.length,
+      mode: decision.mode,
+      fullReason: decision.fullReason,
+      reusedFileCount,
+      reusedChunkCount,
+      indexSettings,
     };
 
     emitOperationalLog(input.logEvent, {
@@ -389,6 +577,10 @@ export async function buildPhysicalCollection(input: {
         parsedSourceDocumentCount: output.parsedSourceDocumentCount,
         indexedFileCount: output.indexedFileCount,
         chunkCount: output.chunkCount,
+        mode: output.mode,
+        fullReason: output.fullReason,
+        reusedFileCount,
+        reusedChunkCount,
       },
     });
 

@@ -65,6 +65,8 @@ export function parseCollectionIndexSnapshot(input: unknown): CollectionIndexSna
       value.embeddingProvider,
       typeof value.embeddingServiceId === "string" ? value.embeddingServiceId : null,
     ),
+    // Only indexes built since incremental re-index carry it (older ones are rebuilt fully once).
+    ...(typeof value.formatVersion === "number" ? { formatVersion: value.formatVersion } : {}),
   };
 }
 

@@ -18,6 +18,15 @@ export function toJobRow(job, collection) {
     };
 }
 
+/** How the job builds, as the server reports it (mode, full reason, reuse counts); null before the build decided. */
+export function jobModeText(job) {
+    if (job?.mode === "incremental") {
+        return `Incremental: reused ${formatCount(job.reusedFileCount ?? 0)} files / ${formatCount(job.reusedChunkCount ?? 0)} chunks`;
+    }
+    if (job?.mode === "full") return `Full rebuild (${job.fullReason ?? "unknown reason"})`;
+    return null;
+}
+
 /** A finished-badly job whose collection can be re-indexed from here: the server says the collection exists and this is its newest job. */
 export function canReindexFromJob(job) {
     return (job?.status === "failed" || job?.status === "interrupted")
@@ -509,6 +518,7 @@ export function renderJobDetail() {
         counts || null,
         job.queuePosition ? `Queue position ${job.queuePosition}: ${job.progress?.message ?? "waiting for a free index slot"}` : null,
         job.progress?.updatedAt ? `Last update ${formatTime(job.progress.updatedAt)}` : null,
+        jobModeText(job),
     ].filter(Boolean).join(" \u00b7 ");
     if (job.error) elements.jobDetailBody.appendChild(createEl("p", "mb-3 rounded-lg border border-rose-100 bg-rose-50 p-2 text-xs text-rose-700", job.error));
     if (canReindexFromJob(job)) {

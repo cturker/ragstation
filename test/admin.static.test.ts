@@ -244,7 +244,7 @@ describe("admin panel static contract", () => {
     assert.ok(js.includes("return apiRequest(url, {"));
     assert.ok(js.includes("await adminMutationRequest(`${API.admin}/collections`, { method: \"POST\", body: JSON.stringify(payload) });"));
     assert.ok(js.includes("await adminMutationRequest(adminCollectionUrl(id), { method: \"PATCH\", body: JSON.stringify(payload) });"));
-    assert.ok(js.includes("await adminMutationRequest(`${API.admin}/collections/${collection.id}/reindex`, { method: \"POST\" });"));
+    assert.ok(js.includes("await adminMutationRequest(`${API.admin}/collections/${collection.id}/reindex`, {"));
   });
 
   it("keeps admin DOM id references aligned with index.html", async () => {
@@ -428,9 +428,25 @@ describe("admin panel static contract", () => {
     assert.ok(js.includes("Re-index this collection with its current settings (does not repeat the old job)"));
     // It reuses the inspector's reindex call, which carries the action token (adminMutationRequest).
     assert.ok(js.includes("await startCollectionReindex({"));
-    assert.ok(js.includes('`${API.admin}/collections/${collection.id}/reindex`, { method: "POST" }'));
+    assert.ok(js.includes('`${API.admin}/collections/${collection.id}/reindex`, {'));
     // The definition, the row and the detail view use the same check.
     assert.equal(js.split("canReindexFromJob(job)").length - 1, 3);
+  });
+
+  it("lets the user force a full rebuild and shows the job's mode and reuse counts from the server", async () => {
+    const js = await readAdminScripts();
+    // The re-index dialog only chooses between "auto" and "full"; the server decides incremental or full.
+    assert.ok(js.includes('label: "Rebuild everything"'));
+    assert.ok(js.includes('mode: choice.optionChecked ? "full" : "auto"'));
+    assert.ok(js.includes("body: JSON.stringify({ mode })"));
+    // The job detail shows the server's mode, full reason and counts as they are.
+    assert.ok(js.includes('job?.mode === "incremental"'));
+    assert.ok(js.includes("job.reusedFileCount ?? 0"));
+    assert.ok(js.includes("job.reusedChunkCount ?? 0"));
+    assert.ok(js.includes("job.fullReason ??"));
+    // The panel never compares snapshots or hashes itself.
+    assert.ok(!js.includes("formatVersion"));
+    assert.ok(!js.includes("sourceHash"));
   });
 
   it("shows a waiting job's queue position and message as the server reports them", async () => {

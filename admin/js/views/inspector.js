@@ -951,10 +951,14 @@ export function updatePlaygroundCapabilityState(fallbackReason) {
 /**
  * Starts a re-index of a collection with its current settings and follows the new job. Shared by the inspector
  * button and the jobs list; the server decides (409 while a job is active). Errors become toasts, never throws.
+ * `mode`: "auto" (the server copies unchanged files from the active index when it can) or "full".
  */
-export async function startCollectionReindex(collection) {
+export async function startCollectionReindex(collection, { mode = "auto" } = {}) {
     try {
-        const data = await adminMutationRequest(`${API.admin}/collections/${collection.id}/reindex`, { method: "POST" });
+        const data = await adminMutationRequest(`${API.admin}/collections/${collection.id}/reindex`, {
+            method: "POST",
+            body: JSON.stringify({ mode }),
+        });
         watchJob(data?.job, collection.displayName);
         showToast("Re-indexing started. You can keep working; a message appears when it finishes.", "success", data?.job?.id
             ? { action: { label: "View progress", onClick: () => { location.hash = jobRoute(data.job.id); } } }
@@ -1009,7 +1013,18 @@ export async function reindexCollection() {
         } else {
             clearCollectionValidation();
         }
-        await startCollectionReindex(collection);
+        // The server decides incremental or full (and says why in the job); the user can only force a full rebuild.
+        const choice = await confirmDialog({
+            title: "Re-index collection",
+            message: "Builds a new index version with the saved settings. Searches keep using the current index until it is done. Unchanged files are copied from the current index when the server can.",
+            confirmLabel: "Re-index",
+            option: {
+                label: "Rebuild everything",
+                hint: "Read and embed every file again instead of copying unchanged ones.",
+            },
+        });
+        if (!choice) return;
+        await startCollectionReindex(collection, { mode: choice.optionChecked ? "full" : "auto" });
     } finally {
         setButtonLoading(elements.btnReindex, false);
     }

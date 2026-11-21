@@ -152,6 +152,78 @@ export async function deleteSourceChunks(input: {
   return { chunkCount: existing.ids.length, documentCount: documentIds.size };
 }
 
+/** One stored chunk of an index (without its vector): what an incremental re-index copies. */
+export type IndexedChunk = {
+  id: string;
+  document: string;
+  metadata: Record<string, string | number | boolean | null>;
+};
+
+/** Reads an existing (active) physical collection, for an incremental re-index. */
+export type ActiveIndexReader = {
+  /** Every chunk's id, text and metadata (no vectors), read in pages. */
+  listChunks(signal?: AbortSignal): Promise<IndexedChunk[]>;
+  /** The stored vectors of these chunk ids; ids that are not stored are missing from the map. */
+  getEmbeddings(ids: string[], signal?: AbortSignal): Promise<Map<string, number[]>>;
+};
+
+/** Chunks read per Chroma `get` while listing an index. */
+const INDEX_READ_PAGE_SIZE = 1000;
+
+export function createChromaIndexReader(input: { name: string; runtimeConfig: ResolvedConfig }): ActiveIndexReader {
+  const client = new ChromaClient(chromaClientParams(input.runtimeConfig));
+  const timeoutMs = input.runtimeConfig.readyTimeoutMs;
+  let collectionPromise: ReturnType<ChromaClient["getCollection"]> | null = null;
+  const getCollection = (signal?: AbortSignal) => {
+    collectionPromise ??= client.getCollection({ name: input.name });
+    return withTimeoutAndAbort({
+      promise: collectionPromise,
+      timeoutMs,
+      label: `Chroma getCollection ${input.name}`,
+      abortSignal: signal,
+    });
+  };
+
+  return {
+    async listChunks(signal) {
+      const collection = await getCollection(signal);
+      const chunks: IndexedChunk[] = [];
+      for (let offset = 0; ; offset += INDEX_READ_PAGE_SIZE) {
+        const page = await withTimeoutAndAbort({
+          promise: collection.get({ include: ["documents" as any, "metadatas" as any], limit: INDEX_READ_PAGE_SIZE, offset }),
+          timeoutMs,
+          label: `Chroma get chunks of ${input.name}`,
+          abortSignal: signal,
+        });
+        page.ids.forEach((id, index) => {
+          chunks.push({
+            id,
+            document: page.documents?.[index] ?? "",
+            metadata: (page.metadatas?.[index] ?? {}) as IndexedChunk["metadata"],
+          });
+        });
+        if (page.ids.length < INDEX_READ_PAGE_SIZE) return chunks;
+      }
+    },
+    async getEmbeddings(ids, signal) {
+      const vectors = new Map<string, number[]>();
+      if (ids.length === 0) return vectors;
+      const collection = await getCollection(signal);
+      const page = await withTimeoutAndAbort({
+        promise: collection.get({ ids, include: ["embeddings" as any] }),
+        timeoutMs,
+        label: `Chroma get vectors of ${input.name}`,
+        abortSignal: signal,
+      });
+      page.ids.forEach((id, index) => {
+        const vector = page.embeddings?.[index];
+        if (vector) vectors.set(id, Array.from(vector as ArrayLike<number>));
+      });
+      return vectors;
+    },
+  };
+}
+
 export async function listPhysicalChromaCollections(runtimeConfig: ResolvedConfig): Promise<{ name: string }[]> {
   const client = new ChromaClient(chromaClientParams(runtimeConfig));
   const collections = await client.listCollections();

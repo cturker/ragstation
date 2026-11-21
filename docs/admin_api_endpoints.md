@@ -742,6 +742,18 @@ Behavior:
 
 Starts an asynchronous indexing job.
 
+Optional body (no body, or `{}`, means `"auto"`):
+
+```json
+{ "mode": "full" }
+```
+
+- `"auto"` (default): **incremental re-index** when possible. Files whose bytes did not change since the active index (same path and SHA-256) are not parsed, chunked or embedded again: their chunks are copied with their stored vectors from the active index into the new index version. Changed and new files are read and embedded as usual; deleted files are left out. Blue/green is unchanged: the new version only becomes active when the job succeeds.
+- Copying is only safe when nothing that turns a file into chunks and vectors changed, so the job rebuilds everything instead, and says why in `fullReason`, when: there is no active index (`no_active_index`), its settings are unknown (`snapshot_missing`), it was built with another loader/chunker version (`format_version_changed`; indexes built before incremental re-index are rebuilt fully once), the embedding provider, model or service changed (`embedding_changed`), `chunkSize` or `chunkOverlap` changed (`chunk_settings_changed`), `distanceMetric` changed (`distance_metric_changed`), or the active index could not be read (`active_index_unreadable`).
+- `"full"`: always read and embed every file (`fullReason: "requested"`).
+- The result is the same as a full re-index: the same chunk ids, texts, metadata (`chunkIndex`, `collectionVersion` and `physicalCollection` are set for the new version) and vectors, and the same file, document and chunk counts.
+- An unknown `mode` or any other field returns `400 INVALID_REQUEST_BODY`.
+
 Example response:
 
 ```json
@@ -750,7 +762,8 @@ Example response:
     "id": "job_001",
     "collectionId": "col_123",
     "status": "queued",
-    "targetPhysicalCollection": "col_123_v2"
+    "targetPhysicalCollection": "col_123_v2",
+    "requestedMode": "auto"
   }
 }
 ```
@@ -1046,6 +1059,7 @@ Notes:
 - A different tenant receives `404 ROUTE_NOT_FOUND`, not `403`.
 - Response includes the `targetPhysicalCollection`, which is useful for operational troubleshooting.
 - A queued or running job has `progress`, summarized by the server from its events: `step` and `stepCount` (build step, or `null` before the first one), `percent` (0-100 or `null`), `message` (the last step reported), `indexedFileCount` (files with indexable content, once the source is read) and `chunkCount` (once chunking is done). Clients show it as is; finished jobs have no `progress`. It also has `stage` (inside step 5: `"embedding"` or `"writing"`, otherwise `null`), `itemsCompleted`, `itemsTotal` and `unit` (taken from the latest event that reports progress) and `updatedAt` (when that event was recorded; shows that a slow job is still alive). All of these are always present and `null` when not known.
+- Every job (here and in the list) carries how it builds (see `POST /v1/admin/collections/:collectionId/reindex`): `requestedMode` (`auto` or `full`, what was asked), `mode` (`incremental` or `full`; `null` until the build decides, right after it starts), `fullReason` (why a `full` job rebuilds everything; `null` for incremental jobs), and `reusedFileCount` / `reusedChunkCount` (files and chunks copied from the active index; `0` for full jobs, `null` until the source was read). They are set while the job runs, so a client can show "Reused N files / M chunks" before it ends. Events: `INDEX_MODE_SELECTED` (`details.mode`, `details.fullReason`) before the source is read, and for incremental jobs `CHUNKS_REUSED` (`details.reusedFileCount`, `details.reusedChunkCount`, `details.chunkCount`) after chunking.
 - Every job (here and in the list) has two server-computed booleans: `collectionExists` (the job's collection still exists for the tenant; `false` once it was deleted) and `isLatestForCollection` (no newer job, by `createdAt` and then `id`, exists for the same collection, whatever its status). A client offers "re-index" on a `failed` job only when both are `true`: re-indexing starts a new job from the collection's current settings (`POST /v1/admin/collections/:collectionId/reindex`); it does not repeat the old job.
 - `queuePosition` (server-computed): for a `queued` job that waits for a free slot (`limits.maxConcurrentIndexJobs`), its place in the queue (`1` = next to start); `null` for every other job. While it waits, its `progress.message` says how many jobs are ahead of it, for example `"Waiting for 2 other index jobs (2 run at a time)."`, and its events include `JOB_WAITING_FOR_SLOT`. Jobs start in queue order; cancelling a queued job takes it out of the queue. Queued jobs survive a server restart and are resumed in their order.
 - A succeeded job has `indexedFileCount` (files indexed), `documentCount` (loaded document parts: a PDF gives one per page, so this is not the number of files) and `chunkCount`.
@@ -1111,7 +1125,7 @@ Notes:
 - Events are returned in ascending `sequence` order.
 - `status` remains one of `queued`, `running`, `succeeded`, `failed`, `cancelled`; use `stage` and `code` for the finer-grained timeline.
 - `progress.phase` / `progress.phaseCount` describe stage progress, not a fake byte-level percentage.
-- Step 5 (embedding and writing chunks) is done in slices of 64 chunks. Each slice is embedded in small groups (the provider's batch size: 8 for `builtin`, 64 for `openai-compatible`) and then written. Between `VECTOR_INDEXING_STARTED` and `VECTOR_INDEXING_COMPLETED`, `CHUNKS_EMBEDDED` events (message `Embedding chunks (16 of 176).`, `details.chunksEmbedded`) and `CHUNKS_WRITTEN` events (`details.chunksWritten`) report `progress.itemsCompleted` of `progress.itemsTotal` chunks. A slice is written only after it is fully embedded, so written never exceeds embedded. A cancel takes effect after the embedding group or write that is running.
+- Step 5 (embedding and writing chunks) is done in slices of 64 chunks. Each slice is embedded in small groups (the provider's batch size: 4 for `builtin`, 64 for `openai-compatible`) and then written. In an incremental job the slice's copied chunks take their stored vectors from the active index (no model call) and count as embedded at once. Between `VECTOR_INDEXING_STARTED` and `VECTOR_INDEXING_COMPLETED`, `CHUNKS_EMBEDDED` events (message `Embedding chunks (16 of 176).`, `details.chunksEmbedded`) and `CHUNKS_WRITTEN` events (`details.chunksWritten`) report `progress.itemsCompleted` of `progress.itemsTotal` chunks. A slice is written only after it is fully embedded, so written never exceeds embedded. A cancel takes effect after the embedding group or write that is running.
 - Throttling: a `CHUNKS_EMBEDDED` or `CHUNKS_WRITTEN` event is written only when at least 2 seconds have passed since the previous progress event of step 5, or when progress grew by at least 5% of the total since then. No event is written for the final chunk; `VECTOR_INDEXING_COMPLETED` covers it. `percent` of a running job follows the embedding progress within step 5 and never goes backwards.
 - `details` contains stage-specific metrics such as parsed document count, chunk count, unsupported file count, and the target physical collection name.
 - Response includes `Cache-Control: no-store`.

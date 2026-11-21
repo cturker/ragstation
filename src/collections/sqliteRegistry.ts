@@ -30,7 +30,11 @@ import type {
   UpdateServiceConnectionPatch,
   ListAuditLogInput,
   ListAuditLogResult,
+  FullReindexReason,
   IndexJob,
+  IndexJobMode,
+  IndexJobPlan,
+  IndexJobRequestedMode,
   IndexJobEvent,
   IndexJobEventCode,
   IndexJobEventLevel,
@@ -108,6 +112,11 @@ type IndexJobRow = {
   indexed_file_count: number | null;
   document_count: number | null;
   chunk_count: number | null;
+  requested_mode: IndexJobRequestedMode | null;
+  index_mode: IndexJobMode | null;
+  full_reason: FullReindexReason | null;
+  reused_file_count: number | null;
+  reused_chunk_count: number | null;
   lock_token: string;
   created_at: string;
   updated_at: string;
@@ -404,6 +413,12 @@ function migrateSchema(db: SqliteDatabase): void {
   ensureColumn(db, "collections", "indexed_file_count", "INTEGER");
   ensureColumn(db, "index_jobs", "indexed_file_count", "INTEGER");
   ensureColumn(db, "physical_collections", "indexed_file_count", "INTEGER");
+  // Incremental re-index: what the caller asked for, how the job built, and what it copied from the active index.
+  ensureColumn(db, "index_jobs", "requested_mode", "TEXT NOT NULL DEFAULT 'auto'");
+  ensureColumn(db, "index_jobs", "index_mode", "TEXT");
+  ensureColumn(db, "index_jobs", "full_reason", "TEXT");
+  ensureColumn(db, "index_jobs", "reused_file_count", "INTEGER");
+  ensureColumn(db, "index_jobs", "reused_chunk_count", "INTEGER");
   // Ozelge JSON support was removed; older registries still have this NOT NULL column, which would break inserts.
   dropColumnIfExists(db, "collections", "ozelge_data_path");
   // The chat LLM is now global and optional (config `chat` section); older registries have a NOT NULL chat_model column.
@@ -1358,6 +1373,11 @@ class SqliteCollectionRegistry implements CollectionRegistry {
         targetEmbeddingModel: collection.embedding_model,
         targetEmbeddingServiceId: normalizeEmbeddingServiceId(collection.embedding_provider, collection.embedding_service_id) ?? undefined,
         targetChromaConfiguration,
+        requestedMode: input.mode ?? "auto",
+        mode: null,
+        fullReason: null,
+        reusedFileCount: null,
+        reusedChunkCount: null,
         lockToken: input.lockToken ?? randomUUID(),
         createdAt: now,
         updatedAt: now,
@@ -1375,6 +1395,7 @@ class SqliteCollectionRegistry implements CollectionRegistry {
           target_embedding_model,
           target_embedding_service_id,
           target_chroma_configuration_json,
+          requested_mode,
           lock_token,
           created_at,
           updated_at
@@ -1389,6 +1410,7 @@ class SqliteCollectionRegistry implements CollectionRegistry {
           @targetEmbeddingModel,
           @targetEmbeddingServiceId,
           @targetChromaConfigurationJson,
+          @requestedMode,
           @lockToken,
           @createdAt,
           @updatedAt
@@ -1404,6 +1426,7 @@ class SqliteCollectionRegistry implements CollectionRegistry {
         targetEmbeddingModel: job.targetEmbeddingModel,
         targetEmbeddingServiceId: job.targetEmbeddingServiceId ?? null,
         targetChromaConfigurationJson: JSON.stringify(job.targetChromaConfiguration),
+        requestedMode: job.requestedMode,
         lockToken: job.lockToken,
         createdAt: job.createdAt,
         updatedAt: job.updatedAt,
@@ -1571,6 +1594,25 @@ class SqliteCollectionRegistry implements CollectionRegistry {
     return transaction();
   }
 
+  async recordIndexJobPlan(jobId: string, plan: IndexJobPlan): Promise<void> {
+    this.db.prepare(`
+      UPDATE index_jobs
+      SET index_mode = @mode,
+          full_reason = @fullReason,
+          reused_file_count = COALESCE(@reusedFileCount, reused_file_count),
+          reused_chunk_count = COALESCE(@reusedChunkCount, reused_chunk_count),
+          updated_at = @now
+      WHERE id = @id
+    `).run({
+      id: jobId,
+      mode: plan.mode,
+      fullReason: plan.fullReason,
+      reusedFileCount: plan.reusedFileCount ?? null,
+      reusedChunkCount: plan.reusedChunkCount ?? null,
+      now: new Date().toISOString(),
+    });
+  }
+
   async completeIndexJob(jobId: string, result: CompleteIndexJobResult): Promise<IndexJob> {
     const transaction = this.db.transaction(() => {
       const existing = this.getJobRow(jobId);
@@ -1729,16 +1771,20 @@ class SqliteCollectionRegistry implements CollectionRegistry {
         documentCount: result.documentCount ?? existing.document_count,
         chunkCount: result.chunkCount ?? existing.chunk_count,
         lastIndexedAt: now,
-        indexedSnapshotJson: JSON.stringify(buildCollectionIndexSnapshot({
-          sourcePath: collection.source_path,
-          distanceMetric: collection.distance_metric,
-          chunkSize: collection.chunk_size,
-          chunkOverlap: collection.chunk_overlap,
-          // Same source as the active embedding above, so the snapshot matches the index that was built.
-          embeddingProvider: existing.target_embedding_provider,
-          embeddingModel: existing.target_embedding_model,
-          embeddingServiceId: existing.target_embedding_service_id,
-        })),
+        indexedSnapshotJson: JSON.stringify({
+          ...buildCollectionIndexSnapshot({
+            sourcePath: collection.source_path,
+            // The settings the build used (when given), not the collection's now: it may have been edited meanwhile.
+            distanceMetric: result.indexSettings?.distanceMetric ?? collection.distance_metric,
+            chunkSize: result.indexSettings?.chunkSize ?? collection.chunk_size,
+            chunkOverlap: result.indexSettings?.chunkOverlap ?? collection.chunk_overlap,
+            // Same source as the active embedding above, so the snapshot matches the index that was built.
+            embeddingProvider: existing.target_embedding_provider,
+            embeddingModel: existing.target_embedding_model,
+            embeddingServiceId: existing.target_embedding_service_id,
+          }),
+          ...(result.indexSettings ? { formatVersion: result.indexSettings.formatVersion } : {}),
+        }),
         updatedAt: now,
       });
 
@@ -2396,6 +2442,11 @@ function mapIndexJobRow(row: IndexJobRow): IndexJob {
     indexedFileCount: row.indexed_file_count ?? undefined,
     documentCount: row.document_count ?? undefined,
     chunkCount: row.chunk_count ?? undefined,
+    requestedMode: row.requested_mode ?? "auto",
+    mode: row.index_mode ?? null,
+    fullReason: row.full_reason ?? null,
+    reusedFileCount: row.reused_file_count ?? null,
+    reusedChunkCount: row.reused_chunk_count ?? null,
     lockToken: row.lock_token,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
