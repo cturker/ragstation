@@ -25,7 +25,7 @@ Running the backend day to day: health checks, limits, logs, index lifecycle and
 
 ## Concurrency model
 
-What one backend process guarantees when several collections, users and jobs share it, and what it does not.
+What one backend process guarantees when several collections, users and jobs share it, and what it does not. For an overview from an application's point of view, see [concurrency.md](./concurrency.md).
 
 **How work is scheduled**
 
@@ -56,12 +56,21 @@ What one backend process guarantees when several collections, users and jobs sha
 - Load from outside RAGStation: if another application uses the same Ollama (or other) service, the scheduler cannot see or order its requests.
 - A single file that is parsed is not interrupted: cancelling a job takes effect before the next file. Parsing a very large file uses one CPU core in the parsing worker and competes with the model and Chroma for cores.
 
-**First measurement** (`npm run test:load`, 12 cores, built-in model, 10 reader clients; the numbers are from one development machine and only show the shape)
+**Measurements** (`npm run test:load`, one development machine with 12 logical cores and the built-in model; the numbers show the shape, not a promise for other hardware)
 
-- `/health` stays fast while a collection of 1100 chunks is indexed (p95 about 13 ms), with one exception: a 360-page PDF blocked the main thread for about 0.7 s when parsing started (`/health` max 0.5 s, event loop lag 690 ms).
-- A search on another collection takes about 1 s (p50) and 1.7 s (p95) during indexing, against about 0.45 s on an idle server. The time is spent waiting in the built-in model's queue (`queueMs`), not in the model (about 230 ms) or Chroma (about 55 ms).
-- A 40-chunk reindex that takes 6 s alone takes about 50-60 s while a 1100-chunk reindex runs (8x), but it does finish before the big job does.
-- Searches that clients abort are not executed on the server as finished work, but an aborted search on an external embedding service still reaches that service.
+| While another collection is being indexed | Before the scheduler work | After |
+|---|---|---|
+| Search on another collection, p50 / p95 / max | 1001 / 1683 / 2331 ms (full run, 10 clients) | 631 / 965 / 1084 ms (`--quick`, 4 clients) |
+| Main thread blocked when a job starts (event loop lag max) | 565-690 ms | 62 ms |
+| `/health` p95 | 13 ms | 13 ms |
+| Small re-index while a big one runs, compared to running alone | 8x slower | 2-5x slower |
+| Aborted searches that still reached an external embedding service | 150 of 190 | 0 |
+| Unexpected errors | 0 | 0 |
+
+- "Before" is the code before the embedding scheduler, the index job queue, the parsing worker and `embedding.builtinThreads`; the "After" runs are the shorter `--quick` size, so only the order of magnitude compares.
+- Most of a search's time during indexing is waiting for the model (`queueMs`), not the model itself (about 250 ms for a search) or Chroma (about 55 ms).
+- Heavy CPU load from other programs on the same machine slows the built-in model noticeably; an external embedding service (Ollama on a GPU, a cloud API) avoids that.
+- Run `npm run test:load -- --quick` to measure your own machine (isolated: its own backend, Chroma and data, removed afterwards).
 
 ## Embedding and chat services and their keys
 

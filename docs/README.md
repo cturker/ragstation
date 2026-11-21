@@ -6,7 +6,8 @@ New here? Start with the step-by-step guide in the [project README](../README.md
 
 - [configuration.md](./configuration.md): every setting with its default, environment variables, onboarding flags.
 - [admin_auth.md](./admin_auth.md): admin auth, roles, sessions and action tokens.
-- [operations.md](./operations.md): readiness, rate limits, debug timings, index lifecycle and cleanup, scripts.
+- [concurrency.md](./concurrency.md): many collections, users and jobs on one server. What is guaranteed, what you can observe through the API, measured numbers and limits.
+- [operations.md](./operations.md): readiness, rate limits, debug timings, concurrency model, index lifecycle and cleanup, scripts.
 
 The rest of this folder is the API contract.
 
