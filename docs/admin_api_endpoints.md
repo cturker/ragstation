@@ -123,22 +123,25 @@ Server facts a client needs to build its UI, so it never keeps its own copy of t
     { "id": "ollama", "label": "Ollama on this computer", "name": "Ollama", "baseUrl": "http://host.docker.internal:11434/v1", "apiKeyRequired": false, "kinds": ["embedding", "chat"] }
   ],
   "limits": {
-    "queueTimeoutMs": 30000,
-    "maxConcurrentEmbeddings": 16,
-    "maxConcurrentGenerations": 2,
-    "maxConcurrentIndexJobs": 2,
-    "maxConcurrentDocumentBatches": 1
+    "queueTimeoutMs": { "value": 30000, "source": "default", "env": "RAG_QUEUE_TIMEOUT_MS" },
+    "maxConcurrentIndexJobs": { "value": 2, "source": "env", "env": "RAG_MAX_CONCURRENT_INDEX_JOBS" },
+    "builtinThreads": { "value": 6, "source": "default", "env": "RAG_EMBEDDING_BUILTIN_THREADS" },
+    "rateLimitPerMinute": { "value": 60, "source": "config", "env": "RAG_RATE_LIMIT_PER_MINUTE" },
+    "serverEmbeddingMaxParallelRequests": { "value": 1, "source": "default", "env": "RAG_EMBEDDING_MAX_PARALLEL_REQUESTS" },
+    "serverChatMaxParallelRequests": { "value": 1, "source": "default", "env": "RAG_CHAT_MAX_PARALLEL_REQUESTS" },
+    "generation": { "note": "RAGStation manages retrieval for many collections, users and jobs itself. Answer generation (query) runs on the LLM server you connect; that server decides how many answers are generated at once and how fast. RAGStation sends up to the chat service's maxParallelRequests requests at once, keeps the rest in its own queue and reports the wait (generation_queued, generationQueueMs). Waiting inside the LLM server is not visible to RAGStation and counts as generationMs." }
   }
 }
 ```
 
 - `uploads.maxFileSizeBytes` comes from `uploads.maxFileSizeMb`.
-- `limits` are the limits from the config (`limits.*`): how long a retrieve/query may wait in total (for a slot and in the embedding model's queue); how many query embeddings run at once per embedding model/service and answer generations per chat service/model (waiting requests of different tenants take turns); how many index jobs run at once (`maxConcurrentIndexJobs`, more wait in a queue); and how many document embedding calls an external embedding service gets at once (`maxConcurrentDocumentBatches`; a built-in model always runs one call at a time).
+- `limits` are the **server-wide** settings that shape concurrency for every tenant, each with its `value`, where it comes from (`source`: `default`, `config` or `env`; env wins over the config file) and the `env` variable that changes it. They are read-only here: whoever runs the server changes them in `.env` and restarts (see [configuration](./configuration.md#concurrency-settings-who-sets-what)). `queueTimeoutMs`: longest wait of a retrieve/query in the embedding model's queue or for its chat service before `503 MODEL_BACKPRESSURE`; `maxConcurrentIndexJobs`: index jobs at once, more wait in a queue; `builtinThreads`: the built-in model's CPU threads (effective number); `rateLimitPerMinute`: requests per minute per tenant, user, collection and operation (`0` = off); `serverEmbeddingMaxParallelRequests` / `serverChatMaxParallelRequests`: `maxParallelRequests` of the read-only `server` services. Every other service has its own `maxParallelRequests` ([embedding services](#embedding-services), [chat services](#chat-services-and-the-chat-choice)).
+- `limits.generation.note` states the limit of answer generation, for clients to show: the LLM runs outside RAGStation.
 - `servicePresets` are starting points for `POST /v1/admin/embedding-services` and `POST /v1/admin/chat-services` (`kinds` says which fit). Their URLs assume the backend runs in Docker and the service on the same computer; outside Docker use `localhost`.
 
 ### `GET /v1/admin/runtime`
 
-What the server is busy with right now, read from its live queues, limits and job runner. Capability: `read` (every role).
+What the server is busy with right now, read from its live queues, generation slots and job runner. Capability: `read` (every role).
 
 ```json
 {
@@ -153,13 +156,8 @@ What the server is busy with right now, read from its live queues, limits and jo
     }
   ],
   "indexJobs": { "running": 2, "queued": 1, "maxConcurrent": 2 },
-  "limits": [
-    {
-      "kind": "embedding",
-      "target": { "provider": "builtin", "model": "onnx-community/embeddinggemma-2-ONNX", "serviceId": null },
-      "inUse": 1, "waiting": 0, "limit": 5
-    },
-    { "kind": "generation", "target": { "serviceId": "server", "model": "gemma3:4b" }, "inUse": 0, "waiting": 0, "limit": 2 }
+  "generation": [
+    { "target": { "serviceId": "server" }, "maxParallelRequests": 2, "inFlight": 2, "waiting": 1 }
   ],
   "process": {
     "cpuPercent": 142.3,
@@ -172,9 +170,9 @@ What the server is busy with right now, read from its live queues, limits and jo
 }
 ```
 
-- `embeddingQueues`: one scheduler per embedding target this process has used: every built-in model (`state` `loading`, `ready` or `stopped`) and every external service + model (`state` always `ready`). `busyWith` is what it embeds now (`query` = searches, `document` = an index job's batch, `null` = idle), `queued` what waits and `waitingJobs` how many index jobs have batches waiting. Searches go first and searches that wait together are embedded in one call; document batches take turns by job. A built-in model runs one call at a time, so a search waits for at most the batch that is running (4 texts). Built-in entries also have `threads`: the onnxruntime threads the model runs with (`embedding.builtinThreads`, resolved; see [configuration](./configuration.md)); external services have no `threads`.
+- `embeddingQueues`: one scheduler per embedding target this process has used: every built-in model (`state` `loading`, `ready` or `stopped`) and every external service + model (`state` always `ready`). `busyWith` is what it embeds now (`query` = searches, `document` = an index job's batch, `null` = idle), `queued` what waits and `waitingJobs` how many index jobs have batches waiting. Searches go first and searches that wait together are embedded in one call; document batches take turns by job. A built-in model runs one call at a time, so a search waits for at most the batch that is running (4 texts). Built-in entries also have `threads`: the onnxruntime threads the model runs with (`embedding.builtinThreads`, resolved; see [configuration](./configuration.md)). External services have no `threads`; they have `maxParallelRequests` (the service's setting: index calls at once; the merged search call goes beside them) and `inFlight` (`{ query, document }` calls sent and not answered yet).
 - `indexJobs`: index jobs this server process runs and the ones waiting for a slot (`limits.maxConcurrentIndexJobs`). The CLI indexer runs in its own process and is not counted.
-- `limits`: the query embedding and answer generation slots, one entry per target used since the server started: embedding `target` = `{ provider, model, serviceId }` (`serviceId` `null` for built-in models, `"server"` for the service from config), generation `target` = `{ serviceId, model }`.
+- `generation`: one entry per chat service used since the server started: `inFlight` answers being generated, `waiting` answers in RAGStation's queue, and the service's `maxParallelRequests`. Waiting inside the LLM server itself is not visible to RAGStation (it counts in `generationMs`).
 - `process`: measured inside the server process. `cpuPercent` is the share of one core used (user + system, all threads, so the built-in model's and the parsing worker's threads count and the value can exceed 100); `eventLoopLagMs` is how late the main thread's timers fired (a high `p99` or `max` means the HTTP thread was blocked; document parsing and the built-in model run in worker threads, so they do not show up here). CPU and lag cover the last ~10 seconds, sampled once a second; the first read after the server started has no window yet and shows 0. `rssMb` and `heapUsedMb` are current.
 - Built-in models and the `"server"` services are shared by every tenant, so they appear as counts; another tenant's services are not listed at all, and the response never names another tenant's collections or jobs.
 
@@ -786,22 +784,22 @@ Connections to OpenAI-compatible embedding APIs, per tenant. A collection with t
 {
   "services": [
     { "id": "builtin", "name": "Built-in (inside the backend)", "baseUrl": null, "apiKeyConfigured": false, "source": "builtin", "readOnly": true, "configured": true, "collectionCount": 3, "models": ["onnx-community/embeddinggemma-2-ONNX"] },
-    { "id": "server", "name": "Server (.env / config)", "baseUrl": "http://host.docker.internal:11434/v1", "apiKeyConfigured": false, "source": "server", "readOnly": true, "configured": true, "collectionCount": 2 },
-    { "id": "openai-4f2a9c1b7e", "name": "OpenAI", "baseUrl": "https://api.openai.com/v1", "apiKeyConfigured": true, "source": "panel", "readOnly": false, "configured": true, "collectionCount": 1, "createdAt": "2026-11-19T10:00:00.000Z", "updatedAt": "2026-11-19T10:05:00.000Z" }
+    { "id": "server", "name": "Server (.env / config)", "baseUrl": "http://host.docker.internal:11434/v1", "apiKeyConfigured": false, "maxParallelRequests": 1, "maxParallelRequestsEnv": "RAG_EMBEDDING_MAX_PARALLEL_REQUESTS", "source": "server", "readOnly": true, "configured": true, "collectionCount": 2 },
+    { "id": "openai-4f2a9c1b7e", "name": "OpenAI", "baseUrl": "https://api.openai.com/v1", "apiKeyConfigured": true, "maxParallelRequests": 4, "source": "panel", "readOnly": false, "configured": true, "collectionCount": 1, "createdAt": "2026-11-19T10:00:00.000Z", "updatedAt": "2026-11-19T10:05:00.000Z" }
   ],
   "warnings": ["Admin auth is off: anyone who can reach this server can change where documents are sent for embedding. Turn on admin auth before other people can reach it."]
 }
 ```
 
-`collectionCount` counts the collections whose saved or active embedding uses the service. When `RAG_EMBEDDING_BASE_URL` is not set, the `server` entry has `configured: false` and `baseUrl: null`.
+`collectionCount` counts the collections whose saved or active embedding uses the service. `maxParallelRequests` is how many indexing calls the service gets at once (the merged search call always goes beside them); the `server` entry's comes from `RAG_EMBEDDING_MAX_PARALLEL_REQUESTS` (`maxParallelRequestsEnv`), the built-in model has none (one call at a time). When `RAG_EMBEDDING_BASE_URL` is not set, the `server` entry has `configured: false` and `baseUrl: null`.
 
 ### `POST /v1/admin/embedding-services`
 
-`{ "name": "OpenAI", "baseUrl": "https://api.openai.com/v1", "apiKey": "sk-..." }` → `201 { "service": {...}, "warnings": [...] }`. `apiKey` is optional; `baseUrl` must be `http(s)` (a trailing `/` is removed); names are unique per tenant (`400` otherwise). When another service (or `server`) already uses the same URL, the request still succeeds and `warnings` says which one; that is fine with a different API key. `PATCH` with a new `baseUrl` warns the same way.
+`{ "name": "OpenAI", "baseUrl": "https://api.openai.com/v1", "apiKey": "sk-...", "maxParallelRequests": 4 }` → `201 { "service": {...}, "warnings": [...] }`. `apiKey` is optional; `maxParallelRequests` (1 to 64, default 1) is how many requests the service really handles at once: RAGStation cannot check it, sends at most that many and queues the rest; `baseUrl` must be `http(s)` (a trailing `/` is removed); names are unique per tenant (`400` otherwise). When another service (or `server`) already uses the same URL, the request still succeeds and `warnings` says which one; that is fine with a different API key. `PATCH` with a new `baseUrl` warns the same way.
 
 ### `PATCH /v1/admin/embedding-services/:serviceId`
 
-Any of `name`, `baseUrl`, `apiKey` (`null` removes the stored key; leaving it out keeps it). Collections that use the service pick up the change on their next request; no re-index is needed (the model is unchanged).
+Any of `name`, `baseUrl`, `apiKey` (`null` removes the stored key; leaving it out keeps it), `maxParallelRequests`. Collections that use the service pick up the change on their next request, without a restart; no re-index is needed (the model is unchanged).
 
 ### `DELETE /v1/admin/embedding-services/:serviceId`
 
@@ -833,18 +831,20 @@ The choice decides where questions and retrieved document text are sent, so chan
 ```json
 {
   "services": [
-    { "id": "server", "name": "Server (.env / config)", "baseUrl": "http://host.docker.internal:11434/v1", "apiKeyConfigured": false, "source": "server", "readOnly": true, "configured": true, "inUse": false, "defaultModel": "gemma3:4b" },
-    { "id": "openrouter-8c1d2e3f4a", "name": "OpenRouter", "baseUrl": "https://openrouter.ai/api/v1", "apiKeyConfigured": true, "source": "panel", "readOnly": false, "configured": true, "inUse": true, "createdAt": "2026-11-20T10:00:00.000Z", "updatedAt": "2026-11-20T10:00:00.000Z" }
+    { "id": "server", "name": "Server (.env / config)", "baseUrl": "http://host.docker.internal:11434/v1", "apiKeyConfigured": false, "maxParallelRequests": 1, "maxParallelRequestsEnv": "RAG_CHAT_MAX_PARALLEL_REQUESTS", "source": "server", "readOnly": true, "configured": true, "inUse": false, "defaultModel": "gemma3:4b" },
+    { "id": "openrouter-8c1d2e3f4a", "name": "OpenRouter", "baseUrl": "https://openrouter.ai/api/v1", "apiKeyConfigured": true, "maxParallelRequests": 4, "source": "panel", "readOnly": false, "configured": true, "inUse": true, "createdAt": "2026-11-20T10:00:00.000Z", "updatedAt": "2026-11-20T10:00:00.000Z" }
   ],
   "warnings": ["Admin auth is off: anyone who can reach this server can change where questions and document text are sent for answer generation. Turn on admin auth before other people can reach it."]
 }
 ```
 
-`inUse` marks the service that answers `/query` for the tenant now (its choice, or `server` while there is none). `server` is always listed; without `RAG_CHAT_BASE_URL` it has `configured: false` and `baseUrl: null`. `defaultModel` is the model from `.env` / config.
+`inUse` marks the service that answers `/query` for the tenant now (its choice, or `server` while there is none). `server` is always listed; without `RAG_CHAT_BASE_URL` it has `configured: false` and `baseUrl: null`. `defaultModel` is the model from `.env` / config. `maxParallelRequests` is how many answers the service generates at once, as its admin set it (the `server` entry: `RAG_CHAT_MAX_PARALLEL_REQUESTS`).
+
+**The LLM is outside RAGStation.** RAGStation manages retrieval for many collections, users and jobs itself. Answer generation (query) runs on the LLM server you connect; that server decides how many answers are generated at once and how fast. RAGStation sends up to the chat service's maxParallelRequests requests at once, keeps the rest in its own queue and reports the wait (generation_queued, generationQueueMs). Waiting inside the LLM server is not visible to RAGStation and counts as generationMs. Set `maxParallelRequests` to what the LLM server really handles (Ollama: `OLLAMA_NUM_PARALLEL`; a cloud API: its concurrency limit). A higher value does not make answers faster: it moves the wait into the LLM server, where RAGStation cannot see it.
 
 ### `POST /v1/admin/chat-services`, `PATCH /v1/admin/chat-services/:serviceId`, `POST /v1/admin/chat-services/test`
 
-The same bodies and responses as the embedding services endpoints: `{ "name", "baseUrl", "apiKey"? }` → `201 { "service", "warnings" }`; `PATCH` takes any of `name`, `baseUrl`, `apiKey` (`null` removes the key) and the next `/query` uses the change; `/test` takes `{ "serviceId" }` or `{ "baseUrl", "apiKey"? }` and makes a free `GET {baseUrl}/models` (no generation, nothing stored). Names are unique per tenant; a URL that another chat service already uses only adds a warning. `server` is read-only (`409 CHAT_SERVICE_READ_ONLY`).
+The same bodies and responses as the embedding services endpoints: `{ "name", "baseUrl", "apiKey"?, "maxParallelRequests"? }` → `201 { "service", "warnings" }`; `PATCH` takes any of `name`, `baseUrl`, `apiKey` (`null` removes the key), `maxParallelRequests` (1 to 64) and the next `/query` uses the change, without a restart; `/test` takes `{ "serviceId" }` or `{ "baseUrl", "apiKey"? }` and makes a free `GET {baseUrl}/models` (no generation, nothing stored). Names are unique per tenant; a URL that another chat service already uses only adds a warning. `server` is read-only (`409 CHAT_SERVICE_READ_ONLY`).
 
 ### `DELETE /v1/admin/chat-services/:serviceId`
 

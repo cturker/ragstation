@@ -19,7 +19,8 @@ RAGStation serves many collections, tenants and users from one backend process, 
 
 **Search goes first, and indexing still finishes.**
 - Every embedding model or service has one scheduler, shared by all collections that use it.
-- Searches go ahead of indexing work, and searches that wait together are embedded in one call (up to 16; `limits.maxConcurrentEmbeddings`, default 16, caps how many can wait per model). Searches that arrive while the model is busy cost one more model round together, not one round each.
+- Searches go ahead of indexing work, and searches that wait together are embedded in one call (up to 16). Searches that arrive while the model is busy cost one more model round together, not one round each.
+- On an external embedding service the search call goes beside the indexing calls, so searches do not wait behind indexing there. The service gets at most its `maxParallelRequests` indexing calls at once.
 - Index jobs take turns batch by batch, so a small job is not stuck behind a big one.
 - A starvation guard keeps indexing moving under constant search load.
 
@@ -29,17 +30,38 @@ RAGStation serves many collections, tenants and users from one backend process, 
 - Queued jobs survive a restart and start in their order.
 
 **Users and tenants share fairly.**
-- Concurrency limits apply per embedding model or service and per chat service, so a slow service never takes capacity from another one.
-- Waiting requests of different tenants take turns.
+- Every embedding model or service has its own queue and every chat service its own slots, so a slow service never takes capacity from another one.
+- Waiting answers of different tenants take turns on a shared chat service.
+- The rate limit (`RAG_RATE_LIMIT_PER_MINUTE`, per tenant, user, collection and operation) keeps one client from flooding the others.
 
 **Overload gets a clear answer.**
-- A request never waits without bound. If it waits longer than `limits.queueTimeoutMs` (default 30 s) in total, for a slot and in the embedding model's queue, it gets `503 MODEL_BACKPRESSURE` with `Retry-After` and how long it waited. Only the very first load (or download) of the built-in model does not count.
+- A request never waits without bound. If it waits longer than `limits.queueTimeoutMs` (default 30 s) in the embedding model's queue or for its chat service, it gets `503 MODEL_BACKPRESSURE` with `Retry-After` and how long it waited. Only the very first load (or download) of the built-in model does not count.
 - A client that disconnects, or a search that times out, leaves the queue, and its search is never sent to the model or service.
 
 **Re-indexing only redoes what changed.**
 - A re-index copies the chunks and vectors of unchanged files (same path and SHA-256) from the active version, and embeds only changed and new files.
 - If the embedding model, its service or that service's URL, the chunk settings, or the versions of the packages that read and split files changed, the job rebuilds everything and says why in its `fullReason`.
 - `mode: "full"` forces a full rebuild.
+
+## Query and the LLM
+
+Retrieval is RAGStation's own work and everything above applies to it. Answers (`/query`) are different:
+
+> RAGStation manages retrieval for many collections, users and jobs itself. Answer generation (query) runs on the LLM server you connect; that server decides how many answers are generated at once and how fast. RAGStation sends up to the chat service's `maxParallelRequests` requests at once, keeps the rest in its own queue and reports the wait (`generation_queued`, `generationQueueMs`). Waiting inside the LLM server is not visible to RAGStation and counts as `generationMs`.
+
+- Set each chat service's `maxParallelRequests` to what its LLM server really handles (for Ollama `OLLAMA_NUM_PARALLEL`, for a cloud API its concurrency limit). The default is 1: extra answers wait in RAGStation's queue, where the wait is visible and bounded by `limits.queueTimeoutMs`.
+- A higher value than the LLM server handles does not make answers faster; it only moves the waiting into the LLM server, where RAGStation cannot see it, and the request is then bounded only by `collectionDefaults.timeoutMs`.
+- How fast answers come depends on the LLM server and its hardware; RAGStation does not promise it.
+- `GET /v1/admin/server-info` returns this statement as `limits.generation.note`; `GET /v1/admin/runtime` → `generation` shows each chat service's answers in progress and waiting.
+
+## Settings
+
+| Setting | Who sets it | Where |
+|---|---|---|
+| `limits.queueTimeoutMs` (30 s), `limits.maxConcurrentIndexJobs` (2), `embedding.builtinThreads` (automatic), `rateLimit.maxRequestsPerMinute` (60) | Whoever runs the server; they apply to every tenant | `.env` (`RAG_QUEUE_TIMEOUT_MS`, `RAG_MAX_CONCURRENT_INDEX_JOBS`, `RAG_EMBEDDING_BUILTIN_THREADS`, `RAG_RATE_LIMIT_PER_MINUTE`) or the config file, then restart. Read-only in `GET /v1/admin/server-info` and the panel's **Health** → **Settings** |
+| `maxParallelRequests` of an embedding or chat service (1) | The admin who adds the service | Admin panel (**Embedding services**, **Chat services**) or the service API; applies at once. The two read-only "server" services: `RAG_EMBEDDING_MAX_PARALLEL_REQUESTS`, `RAG_CHAT_MAX_PARALLEL_REQUESTS` |
+
+Details: [configuration.md](./configuration.md#concurrency-settings-who-sets-what).
 
 ## What you can see
 
@@ -50,8 +72,8 @@ Every part of this is visible through the API. The admin panel only displays it.
 | Where a search's time went | `timings` on every retrieve and query response: `queueMs`, `embeddingMs`, `searchMs`, `generationQueueMs`, `generationMs`, `totalMs` |
 | What a request is doing right now | send `Accept: text/event-stream` and read the `stage` events: `queued` (with `waitingFor`: `indexing`, `other_requests` or `model_loading`), `embedding`, `searching`, `generation_queued`, `generating`; then one `result` or `error` event with the normal body |
 | How far an index job is | `GET /v1/admin/jobs/:id`: `progress` with step, `stage` (`embedding` / `writing`), `itemsCompleted` of `itemsTotal` chunks and `updatedAt`; on the job itself `queuePosition` while it waits, and `mode`, `fullReason` and reuse counts for incremental re-index |
-| What the server is busy with | `GET /v1/admin/runtime`: queues per embedding model or service, running and queued jobs, slots in use per limit, and the process's CPU, memory and event loop lag |
-| The limits in force | `GET /v1/admin/server-info` → `limits` |
+| What the server is busy with | `GET /v1/admin/runtime`: queues per embedding model or service (with each service's `maxParallelRequests` and calls in flight), running and queued jobs, answers in progress and waiting per chat service, and the process's CPU, memory and event loop lag |
+| The settings in force | `GET /v1/admin/server-info` → `limits` (value, source and env variable of each) |
 
 Example of a streamed retrieve while another collection is being indexed:
 
@@ -85,7 +107,7 @@ The full table is in [operations.md](./operations.md#concurrency-model). Run `np
 
 - **Not zero delay.** The CPU, the built-in model and Chroma are physically shared: a search on a model that is indexing waits for the call that is running (a batch of 4 texts with the built-in model) and the calls ahead of it.
   - For large document sets or many users, use an external embedding service such as Ollama on a GPU or a cloud API.
-  - `limits.maxConcurrentDocumentBatches` lets a service that serves requests in parallel take more indexing work.
+  - An external service's `maxParallelRequests` lets a service that serves requests in parallel take more indexing work.
 - **Load from outside RAGStation** on the same embedding service, or heavy CPU use by other programs on the same machine, is outside the scheduler's control.
 - **One backend process.** Rate limits, sessions and queues are kept in memory; horizontal scaling over several processes is not supported yet.
 - **Uploading or deleting documents** of a collection is refused (`409`) while that collection's own index job is queued or running, so a job always reads a stable set of files.

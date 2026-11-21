@@ -13,6 +13,11 @@ This version keeps no backward compatibility with earlier ones:
 - **Error codes:** the `502 DISALLOWED_FALLBACK_ANSWER` error code is gone.
 - **Config file:** the config keys `collectionDefaults.ozelgeDataPath` and `collectionDefaults.indexSampleSize` are rejected like any other unknown key.
 - **Onboarding:** `npm run onboard -- --skip-index` is gone.
+- **Concurrency settings:** `limits.maxConcurrentEmbeddings`, `limits.maxConcurrentGenerations` and `limits.maxConcurrentDocumentBatches` are gone. Searches are bounded by the embedding queue and `limits.queueTimeoutMs`; each embedding and chat service has its own `maxParallelRequests` (API, admin panel; `RAG_EMBEDDING_MAX_PARALLEL_REQUESTS` / `RAG_CHAT_MAX_PARALLEL_REQUESTS` for the `server` services).
+- **Rate limit:** `rateLimit.enabled`, `rateLimit.windowMs` and `rateLimit.maxRequestsPerWindow` are replaced by `rateLimit.maxRequestsPerMinute` (`0` = off; `RAG_RATE_LIMIT_PER_MINUTE`).
+- **`GET /v1/admin/server-info` → `limits`:** each server-wide setting is `{ value, source, env }`, plus `generation.note`.
+- **`GET /v1/admin/runtime`:** `limits` is replaced by `generation` (per chat service); external embedding queues have `maxParallelRequests` and `inFlight`.
+- **New env variables:** `RAG_QUEUE_TIMEOUT_MS`, `RAG_MAX_CONCURRENT_INDEX_JOBS`, `RAG_RATE_LIMIT_PER_MINUTE`, `RAG_EMBEDDING_MAX_PARALLEL_REQUESTS`, `RAG_CHAT_MAX_PARALLEL_REQUESTS` (see [.env.example](../.env.example)).
 
 New here? Start with the step-by-step guide in the [project README](../README.md). Running and configuring the backend:
 

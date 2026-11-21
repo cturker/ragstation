@@ -152,8 +152,8 @@ Default summary response shape:
         "maxRequestsPerWindow": 60
       },
       "concurrency": {
-        "maxConcurrentEmbeddings": 16,
-        "maxConcurrentGenerations": 2
+        "queueTimeoutMs": 30000,
+        "maxConcurrentIndexJobs": 2
       },
       "timeouts": {
         "readinessMs": 5000,
@@ -539,11 +539,11 @@ Every `retrieve` and `query` response has `timings` (milliseconds), so a client 
 
 | Field | Meaning |
 | --- | --- |
-| `queueMs` | Waiting before the query embedding started: a free embedding slot (`limits.maxConcurrentEmbeddings`), the built-in model loading, or the model's queue (an indexing batch or other searches ahead) |
+| `queueMs` | Waiting before the query embedding started: the built-in model loading, or the model's queue (an indexing batch or other searches ahead) |
 | `embeddingMs` | Embedding the question |
 | `searchMs` | The vector search in Chroma |
-| `generationQueueMs` | `query` only: waiting for a free chat LLM slot (`limits.maxConcurrentGenerations`) |
-| `generationMs` | `query` only: generating the answer |
+| `generationQueueMs` | `query` only: waiting in RAGStation's queue for the chat service (more requests than its `maxParallelRequests`) |
+| `generationMs` | `query` only: generating the answer, as long as the LLM server takes (including any wait inside it) |
 | `totalMs` | The whole request, including the checks before these stages |
 
 The same `timings` are written to the operational log (`details.timings`).
@@ -566,13 +566,15 @@ data: { ...the same body as the JSON response... }
 
 - `stage` is `queued` (waiting before the query embedding starts), `embedding`, `searching`, `generation_queued` (waiting for a chat LLM slot, `query` only) or `generating` (`query` only). Stages arrive in this order and only when they happen: a request that does not wait gets no `queued` event.
 - `waitingFor` is only on `queued` / `generation_queued`: `indexing` (the embedding model is busy with an index job's batch), `other_requests` (other searches or answers hold the slots) or `model_loading` (the built-in model is loading; on its very first use it is also downloaded). It never names other collections or tenants.
-- Searches that wait for the same embedding model are embedded together in one call (up to 16; `limits.maxConcurrentEmbeddings` caps how many can wait per model), so searches that arrive while the model is busy cost one more model round together, not one each. A client that disconnects, or a search that times out, leaves the queue: its search is never embedded.
+- Searches that wait for the same embedding model are embedded together in one call (up to 16), so searches that arrive while the model is busy cost one more model round together, not one each. A client that disconnects, or a search that times out, leaves the queue: its search is never embedded.
 - The last event is exactly one `result` (the JSON response body) or one `error` (the same error envelope as in JSON mode; its `status` field is the HTTP status the JSON mode would have used).
 - Errors found before the work starts (invalid body, unknown or forbidden collection, collection not ready, `CHAT_NOT_CONFIGURED`) are normal HTTP errors in both modes.
 - While a request waits, a comment line (`: keep-alive`) is sent every 15 s.
 - Without the header nothing changes: one JSON response.
 
-**Queue timeout.** A request that waits longer than `limits.queueTimeoutMs` (default 30 s) for a free embedding or chat slot gets `503 MODEL_BACKPRESSURE` with a `Retry-After` header (seconds) and `details: { stage, waitedMs, retryAfterSeconds }` (`stage` is `queued` or `generation_queued`). The work itself is bounded separately by the collection timeout (`collectionDefaults.timeoutMs`).
+**Answers and the LLM.** RAGStation manages retrieval for many collections, users and jobs itself. Answer generation (query) runs on the LLM server you connect; that server decides how many answers are generated at once and how fast. RAGStation sends up to the chat service's `maxParallelRequests` requests at once, keeps the rest in its own queue and reports the wait (`generation_queued`, `generationQueueMs`). Waiting inside the LLM server is not visible to RAGStation and counts as `generationMs`. The chat service's `maxParallelRequests` is set by the admin to what that LLM server handles; `GET /v1/admin/server-info` → `limits.generation.note` returns this statement for clients to show.
+
+**Queue timeout.** A request that waits longer than `limits.queueTimeoutMs` (default 30 s) in the embedding model's queue or for its chat service gets `503 MODEL_BACKPRESSURE` with a `Retry-After` header (seconds) and `details: { stage, waitedMs, retryAfterSeconds }` (`stage` is `queued` or `generation_queued`). The work itself is bounded separately by the collection timeout (`collectionDefaults.timeoutMs`).
 
 ## Public Error Codes
 

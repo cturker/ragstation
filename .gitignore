@@ -9,6 +9,7 @@ data/*.sqlite
 # Environment variables
 .env
 .env.*
+!.env.example
 
 # Local onboarding secrets
 .local/

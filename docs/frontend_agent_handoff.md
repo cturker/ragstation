@@ -12,6 +12,7 @@ Build a frontend that uses the existing API contract correctly. The frontend mus
 - A collection may exist before it is queryable.
 - `query` and `retrieve` are collection-specific operations, not global operations.
 - Answer generation (`query`) is optional: it needs a chat LLM, chosen per tenant (`GET/PUT /v1/admin/chat-settings`) or set for the whole server (`RAG_CHAT_*`). Without one the tenant is retrieve-only, `capabilities.query` is always `false`, and `query` returns `503 CHAT_NOT_CONFIGURED`. `retrieve` never needs the chat LLM.
+- The LLM runs outside RAGStation: how many answers are generated at once and how fast is decided by the LLM server, not by RAGStation. Show the server's own statement of this (`GET /v1/admin/server-info` → `limits.generation.note`) where users wait for answers; do not promise answer speed.
 - `ready` is the backend's explicit answer to "what can the frontend do right now for this collection?"
 - Reindexing is asynchronous and produces jobs.
 - Jobs have both a coarse status view and a stage-aware event timeline.

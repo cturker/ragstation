@@ -13,7 +13,7 @@
 # POST /v1/admin/collections/<id>/files); they are stored in ./data/collections.
 # Optional config file: ./config/rag.config.yaml (every setting has a default; after editing it, run
 # `docker compose restart backend`).
-# Settings go in a .env file next to this file:
+# Settings go in a .env file next to this file (.env.example in the repository lists every variable):
 #   BACKEND_HOST_PORT / CHROMA_HOST_PORT   host ports (default 3010 / 8000)
 #
 # Embedding services: add them in the admin panel (Embedding services) without editing this file or
@@ -52,10 +52,19 @@ services:
       RAG_EMBEDDING_MODEL: ${RAG_EMBEDDING_MODEL:-}
       RAG_EMBEDDING_BASE_URL: ${RAG_EMBEDDING_BASE_URL:-}
       RAG_EMBEDDING_API_KEY: ${RAG_EMBEDDING_API_KEY:-}
+      RAG_EMBEDDING_MAX_PARALLEL_REQUESTS: ${RAG_EMBEDDING_MAX_PARALLEL_REQUESTS:-}
+      RAG_EMBEDDING_BUILTIN_THREADS: ${RAG_EMBEDDING_BUILTIN_THREADS:-}
       # Optional chat LLM for /query (any OpenAI-compatible API). Empty = retrieve-only.
       RAG_CHAT_BASE_URL: ${RAG_CHAT_BASE_URL:-}
       RAG_CHAT_MODEL: ${RAG_CHAT_MODEL:-}
       RAG_CHAT_API_KEY: ${RAG_CHAT_API_KEY:-}
+      # Answers that LLM server generates at once (default 1). The LLM runs outside RAGStation: it decides how many
+      # answers are generated at once and how fast; RAGStation sends at most this many and queues the rest.
+      RAG_CHAT_MAX_PARALLEL_REQUESTS: ${RAG_CHAT_MAX_PARALLEL_REQUESTS:-}
+      # Server-wide limits (every tenant): queue wait before 503 (ms), index jobs at once, requests per minute (0 = off).
+      RAG_QUEUE_TIMEOUT_MS: ${RAG_QUEUE_TIMEOUT_MS:-}
+      RAG_MAX_CONCURRENT_INDEX_JOBS: ${RAG_MAX_CONCURRENT_INDEX_JOBS:-}
+      RAG_RATE_LIMIT_PER_MINUTE: ${RAG_RATE_LIMIT_PER_MINUTE:-}
       # Only needed if you enable admin auth in config/rag.config.yaml.
       RAG_ADMIN_SESSION_SECRET: ${RAG_ADMIN_SESSION_SECRET:-}
       # Set to false to skip the sample collection on the first start.

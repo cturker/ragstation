@@ -23,9 +23,11 @@ embedding:                          # default for NEW collections; each collecti
   baseUrl: ""                       # openai-compatible API, e.g. http://localhost:11434/v1
   cacheDir: models                  # where the built-in model is downloaded
   builtinThreads: 0                 # onnxruntime threads of the built-in model; 0 = automatic (half of the logical cores, 1 to 8)
+  maxParallelRequests: 1            # index calls the baseUrl ("server") service handles at once
 chat:                               # optional server chat LLM; empty = none (see Chat services below)
   baseUrl: ""
   model: ""
+  maxParallelRequests: 1            # answers that LLM server generates at once (see "Answer generation and the LLM")
   # temperature, maxTokens: not sent unless set here (provider defaults apply)
   # maxContextTokens: cap on the retrieved context sent to the model
 collectionDefaults:                 # defaults for new collections
@@ -43,16 +45,11 @@ readiness:
   chatProbeText: Reply with one short sentence.
 cleanup:
   retentionMs: 3600000              # how long retired indexes are kept before deletion
-limits:
-  maxConcurrentEmbeddings: 16       # searches in the embedding stage at once, per embedding model / service (tenants take turns); also how many can be merged into one model call (up to 16)
-  maxConcurrentGenerations: 2       # answer generations at once, per chat service + model (tenants take turns)
-  queueTimeoutMs: 30000             # longest wait for a slot plus the model's queue (not a first model load): 503 MODEL_BACKPRESSURE + Retry-After
+limits:                             # server-wide: they apply to every tenant
+  queueTimeoutMs: 30000             # longest wait in a queue (embedding model, not a first model load; or a chat service): 503 MODEL_BACKPRESSURE + Retry-After
   maxConcurrentIndexJobs: 2         # index jobs running at once; more wait in a queue (status queued)
-  maxConcurrentDocumentBatches: 1   # document embedding calls in flight per external service + model (built-in: always 1)
 rateLimit:
-  enabled: true
-  windowMs: 60000
-  maxRequestsPerWindow: 60
+  maxRequestsPerMinute: 60          # per tenant, user, collection and operation (query, retrieve, reindex); 0 = off
 adminAuth:
   enabled: false                    # see docs/admin_auth.md
 observability:
@@ -64,6 +61,21 @@ uploads:
 ```
 
 `embedding.builtinThreads` sets how many CPU threads the built-in model uses for one inference call (onnxruntime intra-op threads). `0` (default) means automatic: half of the logical cores, at least 1 and at most 8 (6 on a 12-thread machine). Without a limit onnxruntime uses every core, which competes with the HTTP thread, the document parsing worker and Chroma; searches became markedly slower when other programs loaded the CPU (observed, not measured on its own). A number above 0 is used as given; it is read when the model starts, so a change needs a restart. The effective value is shown as `threads` in `GET /v1/admin/runtime`. It has no effect on the `openai-compatible` provider.
+
+## Concurrency settings: who sets what
+
+RAGStation serves many collections, users and jobs from one process. Its concurrency settings are of two kinds:
+
+- **Server-wide** (they apply to every tenant): `limits.queueTimeoutMs`, `limits.maxConcurrentIndexJobs`, `embedding.builtinThreads` and `rateLimit.maxRequestsPerMinute`, plus the `maxParallelRequests` of the two read-only "server" services. Whoever runs the server sets them in `.env` (variables below) or this file, then restarts. `GET /v1/admin/server-info` → `limits` and the admin panel (**Health** → **Settings**) show each value, where it comes from (`default`, `config` or `env`) and its variable; a tenant admin cannot change them there.
+- **Per service** (`maxParallelRequests`, 1 to 64, default 1): how many requests an external embedding or chat service really handles at once. The admin who adds the service sets it in the panel (**Embedding services**, **Chat services**) or with `POST` / `PATCH /v1/admin/embedding-services` and `/v1/admin/chat-services`; a change applies to the next request, without a restart. RAGStation cannot check the value: with 1 (the default), extra requests wait in RAGStation's queue, where the wait is visible and bounded by `limits.queueTimeoutMs`; a value higher than the service really handles moves the wait into the service, where RAGStation cannot see it. For an embedding service it is the number of indexing calls at once (the merged search call always goes beside them, so searches never wait behind indexing on an external service); for a chat service, the number of answers generated at once. The built-in model has no such setting: it runs one call at a time with `embedding.builtinThreads` CPU threads.
+
+Searches that wait for the same embedding model are embedded together, up to 16 in one call; there is no separate limit on searches: the queue, `limits.queueTimeoutMs` and the rate limit bound them.
+
+### Answer generation and the LLM
+
+RAGStation manages retrieval for many collections, users and jobs itself. Answer generation (query) runs on the LLM server you connect; that server decides how many answers are generated at once and how fast. RAGStation sends up to the chat service's `maxParallelRequests` requests at once, keeps the rest in its own queue and reports the wait (`generation_queued`, `generationQueueMs`). Waiting inside the LLM server is not visible to RAGStation and counts as `generationMs`. Set the chat service's `maxParallelRequests` to what that LLM server really handles (for Ollama `OLLAMA_NUM_PARALLEL`; for a cloud API, its concurrency limit). `GET /v1/admin/server-info` returns this statement as `limits.generation.note`, so clients can show it.
+
+## Services
 
 The `embedding.baseUrl` service (`RAG_EMBEDDING_BASE_URL`, key `RAG_EMBEDDING_API_KEY`) is the **server** embedding service. More embedding services can be added at runtime in the admin panel (**Embedding services**) or with `/v1/admin/embedding-services`, without editing files or restarting; they are stored in the registry, per tenant, and the server one is listed there read-only. See the README, Level 5.
 
@@ -84,9 +96,14 @@ API keys are never stored in the YAML: the chat key comes from `RAG_CHAT_API_KEY
 | `RAG_EMBEDDING_BASE_URL` | `embedding.baseUrl` |
 | `RAG_EMBEDDING_CACHE_DIR` | `embedding.cacheDir` |
 | `RAG_EMBEDDING_BUILTIN_THREADS` | `embedding.builtinThreads` (integer, `0` = automatic) |
+| `RAG_EMBEDDING_MAX_PARALLEL_REQUESTS` | `embedding.maxParallelRequests`: index calls the server embedding service handles at once (1 to 64) |
 | `RAG_EMBEDDING_API_KEY` | Embedding API key (instead of `.local/rag_embedding_api_key.secret`) |
 | `RAG_CHAT_BASE_URL` | `chat.baseUrl` (empty = retrieve-only) |
 | `RAG_CHAT_MODEL` | `chat.model` |
+| `RAG_CHAT_MAX_PARALLEL_REQUESTS` | `chat.maxParallelRequests`: answers the server chat LLM generates at once (1 to 64) |
+| `RAG_QUEUE_TIMEOUT_MS` | `limits.queueTimeoutMs` |
+| `RAG_MAX_CONCURRENT_INDEX_JOBS` | `limits.maxConcurrentIndexJobs` |
+| `RAG_RATE_LIMIT_PER_MINUTE` | `rateLimit.maxRequestsPerMinute` (`0` = off) |
 | `RAG_CHAT_API_KEY` | Chat API key (instead of `.local/rag_chat_api_key.secret`) |
 | `RAG_SOURCE_PATH` | `collectionDefaults.sourcePath` |
 | `RAG_SAMPLE_COLLECTION` | `sampleCollection.enabled` (`true` / `false`) |

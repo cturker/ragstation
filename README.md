@@ -203,6 +203,7 @@ RAG_CHAT_MODEL=gemma3:4b
 - Model parameters (temperature, max tokens) are not sent, so the provider's defaults apply; see [docs/configuration.md](docs/configuration.md) to override them.
 - Without a chat model, `/query` returns `503 CHAT_NOT_CONFIGURED` and everything else works. The backend never needs a chat model for retrieval.
 - One choice answers Query for all collections of a tenant. `PUT /v1/admin/chat-settings` refuses a model the service does not offer; `DELETE /v1/admin/chat-settings` goes back to the `.env` chat model (or to retrieve-only). Details: [docs/admin_api_endpoints.md](docs/admin_api_endpoints.md#chat-services-and-the-chat-choice).
+- **Answers come from your LLM server, not from RAGStation.** RAGStation handles retrieval for many collections and users itself; how many answers are generated at once, and how fast, is decided by the LLM server. Set the chat service's **Requests at once** (`maxParallelRequests`, default 1; `RAG_CHAT_MAX_PARALLEL_REQUESTS` for the `.env` one) to what that server really handles, for Ollama its `OLLAMA_NUM_PARALLEL`. RAGStation sends at most that many and queues the rest, visibly and for at most `RAG_QUEUE_TIMEOUT_MS` (30 s, then `503` with `Retry-After`); a wait inside the LLM server is not visible to it. See [docs/concurrency.md](docs/concurrency.md#query-and-the-llm).
 - Like embedding services, chat services decide where your questions and document text are sent: turn on admin auth before other people can reach the server.
 
 ## Level 5 — Choose the embedding model
