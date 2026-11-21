@@ -98,8 +98,9 @@ Bu repodaki gerçek multi-collection davranışı aşağıdaki control-plane kur
 7. `GET /ready` registry-aware'dir; ama collection-aware değildir. Registry, Chroma, varsayılan embedding (yeni koleksiyonlar için yapılandırılmış provider/model), opsiyonel chat LLM ve indexing source erişimini kontrol eder. Default collection yok diye fail etmez.
 8. `GET /v1/rag/collections/:collectionId/ready` seçili logical collection'ın `activeJob`, `activeVersion`, `chromaReadable`, `chromaCount` ve capability alanlarını döndürür.
 9. Access kontrolünde `403/404` ayrımı vardır. Collection global olarak varsa ama request tenant'ı göremiyorsa `403 COLLECTION_FORBIDDEN`; hiç yoksa `404 COLLECTION_NOT_FOUND` döner.
-10. HTTP katmanında request rate limiter merkezi middleware olarak çalışır; limit anahtarı `tenantId`, `userId`, `collectionId` ve operation (`query`, `retrieve`, `reindex`) alanlarından oluşur. Model tarafında ayrıca `maxConcurrentEmbeddings` ve `maxConcurrentGenerations` ile backpressure uygulanır.
+10. HTTP katmanında request rate limiter merkezi middleware olarak çalışır; limit anahtarı `tenantId`, `userId`, `collectionId` ve operation (`query`, `retrieve`, `reindex`) alanlarından oluşur. Model tarafında ayrıca `maxConcurrentEmbeddings` ve `maxConcurrentGenerations` ile backpressure uygulanır; bu sınırlar her embedding modeli/servisi ve chat servisi için ayrıdır ve bekleyen tenant'lar sırayla ilerler. Bir istek `limits.queueTimeoutMs` süresinden uzun beklerse `503 MODEL_BACKPRESSURE` ve `Retry-After` alır.
 11. Aktif read path, her zaman aktif fiziksel koleksiyonun build edildiği embedding provider/model çiftini (`activeEmbeddingProvider` + `activeEmbeddingModel`) kullanır; yapılandırılmış varsayılan embedding'e asla düşmez. Varsayılan embedding (`embedding.provider` / `embedding.model`) sadece yeni koleksiyonlara uygulanır ve mevcut koleksiyonları hiç değiştirmez. Admin tarafından `embeddingProvider` veya `embeddingModel` (desired) değeri değiştirilse bile, bu değer yeni bir reindex işi başarıyla tamamlanıp aktif pointer swap yapılana kadar mevcut okuma modelini etkilemez; swap, job'un gerçekten build ettiği `targetEmbeddingProvider` / `targetEmbeddingModel` çiftini aktif çift olarak kaydeder. Bu, model uyuşmazlığı (dimension mismatch vb.) riskini ortadan kaldırarak zero-downtime okuma sağlar. Failed reindex durumunda eski aktif snapshot korunur.
+12. Eşzamanlılık modeli: her embedding modeli/servisi için tek bir zamanlayıcı vardır ([src/embeddings/scheduler.ts](src/embeddings/scheduler.ts)). Sorgular önce gider ve birlikte bekleyenler tek çağrıda birleştirilir; indeksleme işlerinin doküman grupları işler arasında sırayla gider; sürekli sorgu yükünde indeksleme aç kalmasın diye 1 sn'lik bir koruma vardır; vazgeçilen istekler kuyruktan düşer. Aynı anda en fazla `limits.maxConcurrentIndexJobs` (varsayılan 2) indeksleme işi çalışır, diğerleri `queuePosition` ile sırada bekler ve yeniden başlatmada kaybolmaz. Dosya okuma ve chunk'lama ayrı bir worker thread'de, built-in model başka bir worker thread'de çalışır; HTTP iş parçacığı bloklanmaz. Her retrieve/query `timings` döndürür, `Accept: text/event-stream` ile aşamalarını canlı bildirir; `GET /v1/admin/runtime` sistemin yükünü gösterir. Ayrıntılar ve ölçümler: [docs/concurrency.md](docs/concurrency.md).
 
 ## 5. Temel Bileşenler
 
@@ -556,7 +557,9 @@ Repodaki implementasyon:
 - Her chunk'a metadata, `chunkIndex`, `collectionVersion` ve `physicalCollection` eklenir.
 - Aktif fiziksel Chroma koleksiyonu resetlenmez; bunun yerine yeni versioned physical collection oluşturulur ve başarılı build sonrası pointer swap yapılır.
 
-Bu implementasyon Vanilla RAG'in ingestion tarafını karşılıyor. Ancak ileride incremental indexing, better normalization ve richer metadata ihtiyacı çıkacaktır.
+- Re-index varsayılan olarak artımlıdır ([src/indexing/incremental.ts](src/indexing/incremental.ts)): yolu ve SHA-256'sı değişmemiş dosyaların chunk'ları ve vektörleri aktif indeksten kopyalanır, yalnızca değişen ve yeni dosyalar okunup embed edilir. Embedding (provider, model, servis veya adresi), chunk ayarları, mesafe ölçüsü ya da okuma/chunk'lama sürümü (`INDEX_FORMAT_VERSION` ve ilgili paket sürümleri) değiştiyse veya aktif indeks eksik okunursa iş tam yeniden kurulur ve nedeni `fullReason` alanına yazılır.
+
+Bu implementasyon Vanilla RAG'in ingestion tarafını karşılıyor. İleride better normalization ve richer metadata ihtiyacı çıkacaktır.
 
 ### 5.6 Konfigürasyon Katmanı
 
@@ -584,7 +587,9 @@ Bu katman sayesinde sistem şu kararlar için repoda görünür ve doğrulanabil
 - collectionDefaults altındaki source path, chunking ve retrieval default'ları
 - readiness probe timeout ve metinleri
 - `cleanup.retentionMs`
-- `limits.maxConcurrentEmbeddings` / `limits.maxConcurrentGenerations`
+- `limits.maxConcurrentEmbeddings` / `limits.maxConcurrentGenerations` (hedef başına), `limits.queueTimeoutMs`, `limits.maxConcurrentIndexJobs`, `limits.maxConcurrentDocumentBatches`
+- `embedding.builtinThreads` (built-in modelin onnx iş parçacığı sayısı; varsayılan çekirdeklerin yarısı)
+- `observability.logRetentionDays` (varsayılan kapalı; audit-log geçmişini de siler)
 - `rateLimit.enabled`, `rateLimit.windowMs`, `rateLimit.maxRequestsPerWindow`
 - `observability.includeDebugTimings`
 

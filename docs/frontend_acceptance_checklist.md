@@ -72,6 +72,8 @@ Use this checklist to evaluate whether a frontend built against this backend is 
 - Shows a folder collection's files read-only (`writable: false`).
 - Can poll job state with `GET /v1/admin/jobs` or `GET /v1/admin/jobs/:jobId`.
 - Can load `GET /v1/admin/jobs/:jobId/events` for stage-aware progress.
+- Shows `job.progress` (message, percent, `updatedAt`) and `queuePosition` from the server without computing progress itself.
+- Shows the stage of a running retrieve or query from the `Accept: text/event-stream` response, and `timings` on the result.
 - Can load `GET /v1/admin/collections/:collectionId/physical-collections` for rebuild and cleanup visibility.
 - Can load `GET /v1/admin/audit-log` for persisted operations history.
 - Supports repeated `collectionId` and repeated `operation` query params for audit log filtering.

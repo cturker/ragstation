@@ -28,12 +28,14 @@ Build a frontend that uses the existing API contract correctly. The frontend mus
 7. Do not expect `activePhysicalCollection` from public RAG endpoints. The backend intentionally hides that internal storage identifier.
 8. Expect `202 Accepted` from reindex and poll jobs or readiness until indexing settles.
 9. Expect `204 No Content` from delete and cancel endpoints.
-10. Treat `debug` fields as optional. They appear only when the server is configured with debug timings enabled.
+10. Treat `debug` fields as optional. They appear only when the server is configured with debug timings enabled. `timings` (`queueMs`, `embeddingMs`, `searchMs`, `generationQueueMs`, `generationMs`, `totalMs`) is always present on retrieve and query responses; show it instead of measuring in the browser.
 11. Distinguish `400`, `403`, `404`, `409`, `413`, `422`, `429`, `502`, and `503`; they have different meanings.
 12. Public collection DTOs are sanitized compared to admin collection DTOs. Do not expect admin-only fields from public endpoints.
 13. `POST /v1/rag/collections/:collectionId/query` may return only the subset of sources actually passed into generation. Use `POST /v1/rag/collections/:collectionId/retrieve` when the UI needs the fuller evidence set.
 14. Query, retrieve, and reindex responses include rate-limit headers; a `429` also includes `Retry-After`.
-15. Use `GET /v1/admin/jobs/:jobId/events` for stage-aware progress UIs; do not infer detailed progress from job status alone.
+15. Use `job.progress` (`message`, `percent`, `stage`, `itemsCompleted` / `itemsTotal`, `updatedAt`) and the top-level `queuePosition` from `GET /v1/admin/jobs/:jobId` for a progress line, and `GET /v1/admin/jobs/:jobId/events` for the stage timeline; do not compute progress in the UI. Incremental re-index jobs also report `mode`, `fullReason`, `reusedFileCount` and `reusedChunkCount`.
+15a. For a "what is the server doing" indicator on retrieve or query, send `Accept: text/event-stream`: the response streams `stage` events (`queued` with `waitingFor`, `embedding`, `searching`, `generation_queued`, `generating`) and ends with exactly one `result` (the normal JSON body) or `error` (the normal error envelope, with `status`). Errors found before the work starts stay plain HTTP errors. See [user_api_endpoints.md](./user_api_endpoints.md#request-stages-and-timings).
+15b. `GET /v1/admin/runtime` shows the current load (queues per embedding model or service, running and queued jobs, slots in use); `GET /v1/admin/server-info` → `limits` gives the limits in force.
 16. Use `GET /v1/admin/collections/:collectionId/physical-collections` when the admin UI needs rebuild, cleanup, or failed-target visibility.
 17. Use `GET /v1/admin/audit-log` for persisted operations history. `collectionId` and `operation` filters can be repeated for multi-select UI state.
 18. Treat admin auth as cookie-based and opt-in. Call `GET /v1/admin/auth/session` on boot, redirect `/admin/` to `/admin/login` when unauthenticated, and do not trust user-editable `x-tenant-id` / `x-user-id` on `/v1/admin/**`.
@@ -117,7 +119,7 @@ Use the readiness payload to drive the UI:
 | `CHAT_PROVIDER_UNREACHABLE` | `503` | `query` only: the chat LLM API could not be reached | Show answer generation unavailable; retrieval may still work |
 | `CHAT_PROVIDER_ERROR` | `502` | `query` only: the chat LLM API returned an HTTP error (`details.upstreamStatus`, `details.providerMessage`) | Show provider failure and log the `requestId` |
 | `DISALLOWED_FALLBACK_ANSWER` | `502` | The model returned a blocked fallback string | Show transient backend failure |
-| `MODEL_BACKPRESSURE` | `503` | Retrieval or generation timed out, was aborted, waited too long in the generation/embedding queue, or backend dependencies are overloaded | Retry with backoff |
+| `MODEL_BACKPRESSURE` | `503` | Retrieval or generation timed out, was aborted, waited longer than `limits.queueTimeoutMs` for the model (`details.stage`, `details.waitedMs`, `details.retryAfterSeconds`), or backend dependencies are overloaded | Retry after `Retry-After` |
 | `EMBEDDING_PROVIDER_NOT_CONFIGURED` | `503` (`422` on admin create/reindex) | The collection's `openai-compatible` embedding service is not configured on the server | Show retrieval unavailable; this is a configuration issue, not transient |
 | `EMBEDDING_PROVIDER_UNREACHABLE` | `503` | The embedding service could not be reached, or the built-in model could not be downloaded/loaded | Show retrieval unavailable and retry later |
 | `EMBEDDING_PROVIDER_ERROR` | `502` | The embedding service returned an HTTP error (`details.upstreamStatus`, `details.providerMessage`) | Show provider failure and log the `requestId` |
