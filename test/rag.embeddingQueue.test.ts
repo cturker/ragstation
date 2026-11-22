@@ -3,7 +3,7 @@ import { describe, it } from "node:test";
 import { config, type ResolvedConfig } from "../src/config.js";
 import { clearEmbeddingInstances, getEmbeddings, type EmbeddingTarget } from "../src/embeddings/index.js";
 import { embeddingSchedulers } from "../src/embeddings/scheduler.js";
-import { RagQueryError, retrieveSources } from "../src/rag.js";
+import { RagQueryError, retrieveSources, retryAfterSeconds } from "../src/rag.js";
 
 /**
  * The wait in the embedding model's queue (not only the wait for a semaphore slot) is bounded by
@@ -48,6 +48,18 @@ function options(runtimeConfig: ResolvedConfig, embeddingTarget: EmbeddingTarget
   };
 }
 
+describe("Retry-After of a queue timeout", () => {
+  it("is a tenth of limits.queueTimeoutMs in seconds, between 1 and 10", () => {
+    assert.equal(retryAfterSeconds(100), 1);
+    assert.equal(retryAfterSeconds(5_000), 1);
+    assert.equal(retryAfterSeconds(15_000), 2);
+    assert.equal(retryAfterSeconds(30_000), 3);
+    assert.equal(retryAfterSeconds(60_000), 6);
+    assert.equal(retryAfterSeconds(100_000), 10);
+    assert.equal(retryAfterSeconds(600_000), 10);
+  });
+});
+
 describe("query embedding queue limits", () => {
   it("answers 503 MODEL_BACKPRESSURE when a search waits in the model's queue longer than queueTimeoutMs", async (t) => {
     const fake = hangingFetch();
@@ -65,7 +77,8 @@ describe("query embedding queue limits", () => {
         assert.equal(error.statusCode, 503);
         assert.equal(error.details?.stage, "queued");
         assert.ok(Number(error.details?.waitedMs) >= 90, `waitedMs ${error.details?.waitedMs}`);
-        assert.equal(error.retryAfterSeconds, 5);
+        assert.equal(error.retryAfterSeconds, 1);
+        assert.equal(error.details?.retryAfterSeconds, 1);
         return true;
       });
       assert.ok(Date.now() - startedAt < 2000, "bounded by queueTimeoutMs, not ragTimeoutMs");

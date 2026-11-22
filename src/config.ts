@@ -8,12 +8,26 @@ import {
   BUILTIN_EMBEDDING_MODELS,
   DEFAULT_BUILTIN_EMBEDDING_MODEL,
   EMBEDDING_PROVIDERS,
+  detectAvailableCpus,
   resolveBuiltinThreads,
   type EmbeddingProvider,
 } from "./embeddings/models.js";
 import { defaultChatApiKeyFilePath, defaultEmbeddingApiKeyFilePath, readSecretFile } from "./secrets.js";
 
-export const defaultConfigPath = path.resolve(process.cwd(), process.env.RAG_CONFIG_PATH?.trim() || "config/rag.config.yaml");
+function readFileOrNull(filePath: string): string | null {
+  try {
+    return readFileSync(filePath, "utf8");
+  } catch {
+    return null;
+  }
+}
+
+/** CPUs this process may use: the machine's, capped by a container's cgroup CPU limit when there is one. */
+function availableCpus(): number {
+  return detectAvailableCpus(os.availableParallelism(), readFileOrNull);
+}
+
+export const defaultConfigPath =path.resolve(process.cwd(), process.env.RAG_CONFIG_PATH?.trim() || "config/rag.config.yaml");
 
 export const DISTANCE_METRICS = ["l2", "cosine", "ip"] as const;
 const distanceMetricSchema = z.enum(DISTANCE_METRICS);
@@ -81,7 +95,7 @@ const embeddingSchema = z.object({
     message: "must be empty or a valid URL (an OpenAI-compatible API such as http://localhost:11434/v1)",
   }),
   cacheDir: z.string().trim().min(1).default("models"),
-  /** onnxruntime threads of the built-in model; 0 = automatic (half of the logical cores, 1 to 8). */
+  /** onnxruntime threads of the built-in model; 0 = automatic (half of the available CPUs, container CPU limit included, 1 to 8). */
   builtinThreads: z.number().int().min(0).max(256).default(0),
   /** Index calls the server embedding service (baseUrl) handles at once (RAG_EMBEDDING_MAX_PARALLEL_REQUESTS). */
   maxParallelRequests: z.number().int().min(1).max(64).default(1),
@@ -295,7 +309,7 @@ function resolveEmbeddingConfig(rawEmbedding: RawConfig["embedding"], cwd: strin
     /** Where built-in models are downloaded and cached. */
     cacheDir: path.resolve(cwd, rawEmbedding.cacheDir),
     /** onnxruntime intra-op threads of the built-in model, resolved (embedding.builtinThreads 0 = automatic). */
-    builtinThreads: resolveBuiltinThreads(rawEmbedding.builtinThreads, os.availableParallelism()),
+    builtinThreads: resolveBuiltinThreads(rawEmbedding.builtinThreads, availableCpus()),
     /** Index calls in flight at once on the server embedding service. */
     maxParallelRequests: rawEmbedding.maxParallelRequests,
   };

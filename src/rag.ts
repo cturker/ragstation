@@ -73,8 +73,13 @@ export type QueryTimings = RetrievalTimings & {
   generationMs: number;
 };
 
-/** Retry-After (seconds) sent with 503 MODEL_BACKPRESSURE when a request waited longer than limits.queueTimeoutMs. */
-export const QUEUE_TIMEOUT_RETRY_AFTER_SECONDS = 5;
+/**
+ * Retry-After (seconds) sent with 503 MODEL_BACKPRESSURE when a request waited longer than limits.queueTimeoutMs:
+ * a tenth of the timeout, at least 1 s and at most 10 s (the header and details.retryAfterSeconds use this one value).
+ */
+export function retryAfterSeconds(queueTimeoutMs: number): number {
+  return Math.min(10, Math.max(1, Math.round(queueTimeoutMs / 10 / 1000)));
+}
 
 /** Reports each stage once (repeats are dropped); a failing listener never breaks the request. */
 function createStageReporter(listener?: StageListener): StageListener {
@@ -167,14 +172,16 @@ function queueTimeoutRagError(
   stage: "queued" | "generation_queued",
   error: QueueTimeoutError,
   details: RagQueryErrorDetails,
+  queueTimeoutMs: number,
 ): RagQueryError {
   const what = stage === "queued" ? "query embedding" : "answer generation";
+  const retryAfter = retryAfterSeconds(queueTimeoutMs);
   return new RagQueryError(
     "MODEL_BACKPRESSURE",
     `The server is busy: this request waited ${Math.round(error.waitedMs / 1000)} s in the ${what} queue. Try again in a moment.`,
     503,
-    { ...details, stage, waitedMs: error.waitedMs, retryAfterSeconds: QUEUE_TIMEOUT_RETRY_AFTER_SECONDS },
-    { retryAfterSeconds: QUEUE_TIMEOUT_RETRY_AFTER_SECONDS },
+    { ...details, stage, waitedMs: error.waitedMs, retryAfterSeconds: retryAfter },
+    { retryAfterSeconds: retryAfter },
   );
 }
 
@@ -699,7 +706,7 @@ export async function retrieveSources(
         options.abortSignal?.removeEventListener("abort", forwardAbort);
       }
     } catch (error) {
-      if (error instanceof QueueTimeoutError) throw queueTimeoutRagError("queued", error, embeddingDetails);
+      if (error instanceof QueueTimeoutError) throw queueTimeoutRagError("queued", error, embeddingDetails, runtimeConfig.queueTimeoutMs);
       throw toEmbeddingError(error, runtimeConfig, embeddingDetails, queryTarget);
     }
     const embeddingFinishedAt = Date.now();
@@ -975,7 +982,7 @@ export async function answerQuestion(question: string, options: {
         throw queueTimeoutRagError("generation_queued", error, {
           embeddingModel: settings.embeddingModel,
           chatModel: settings.chatModel,
-        });
+        }, runtimeConfig.queueTimeoutMs);
       }
       if (isTimeoutOrAbortError(error)) {
         throw new RagQueryError(

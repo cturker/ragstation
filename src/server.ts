@@ -18,7 +18,7 @@ import {
 
 type StartupLogger = Pick<Console, "log" | "error">;
 
-/** How often old operational log entries are deleted when observability.logRetentionDays is set. */
+/** Old operational log entries (observability.logRetentionDays) are deleted at most this often by the maintenance cycle. */
 const LOG_RETENTION_CHECK_INTERVAL_MS = 24 * 60 * 60_000;
 
 /**
@@ -87,6 +87,58 @@ export async function runStartupMaintenance(input: {
 }
 
 /**
+ * One periodic maintenance cycle: the single cleanup schedule of a running server. Each run fails index jobs without a
+ * heartbeat, queues orphaned queued jobs, deletes retired physical collections whose retention has passed, and (at most
+ * once a day, and only when observability.logRetentionDays is set) deletes old operational log entries. The first
+ * log pruning is due a day after the cycle was created, because startup maintenance already pruned. A run that is
+ * still going when the next one is due is skipped. Never throws.
+ */
+export function createMaintenanceCycle(input: {
+  registry: CollectionRegistry;
+  jobRunner: Pick<IndexJobRunner, "resumeQueued">;
+  runtimeConfig: ResolvedConfig;
+  log?: StartupLogger;
+  logEvent?: OperationalLogSink;
+  now?: () => number;
+  cleanupLimit?: number;
+  cleanupRetiredPhysicalCollectionsFn?: typeof cleanupRetiredPhysicalCollections;
+}): () => Promise<void> {
+  const { registry, jobRunner, runtimeConfig } = input;
+  const log = input.log ?? console;
+  const now = input.now ?? Date.now;
+  const cleanupFn = input.cleanupRetiredPhysicalCollectionsFn ?? cleanupRetiredPhysicalCollections;
+  let lastLogPruneAt = now();
+  let running = false;
+
+  return async () => {
+    if (running) return;
+    running = true;
+    try {
+      await registry.failStaleJobs(STALE_JOB_THRESHOLD_MS)
+        .then((count) => {
+          if (count > 0) log.log(`Failed ${count} interrupted index job(s) (no heartbeat).`);
+        })
+        .catch((error) => log.error("Checking for interrupted index jobs failed:", error));
+      await Promise.resolve(jobRunner.resumeQueued?.({ staleAfterMs: STALE_JOB_THRESHOLD_MS }))
+        .catch((error) => log.error("Resuming orphaned queued index jobs failed:", error));
+      await cleanupFn({
+        registry,
+        runtimeConfig,
+        limit: input.cleanupLimit ?? 10,
+        log: (message) => log.log(message),
+        logEvent: input.logEvent,
+      }).catch((error) => log.error("Cleaning up retired physical collections failed:", error));
+      if (runtimeConfig.logRetentionDays && now() - lastLogPruneAt >= LOG_RETENTION_CHECK_INTERVAL_MS) {
+        lastLogPruneAt = now();
+        await pruneOperationalLogs({ registry, runtimeConfig, log, now });
+      }
+    } finally {
+      running = false;
+    }
+  };
+}
+
+/**
  * Clickable entry points printed at startup, so `npm run dev` shows where to go next.
  * `/admin` redirects to the login page by itself when admin auth is enabled.
  */
@@ -123,7 +175,7 @@ export async function startServer(input: {
   startupMaintenance?: typeof runStartupMaintenance;
   /** First-run sample collection; injectable so tests can turn it off. */
   startupSampleCollection?: (input: Parameters<typeof ensureSampleCollection>[0]) => Promise<unknown>;
-  /** How often interrupted jobs are looked for while running (default 60 s; 0 turns it off, as in tests). */
+  /** How often the maintenance cycle (interrupted jobs, retired collections, old logs) runs while up (default 60 s; 0 turns it off, as in tests). */
   staleJobCheckIntervalMs?: number;
 } = {}) {
   const runtimeConfig = input.runtimeConfig ?? config;
@@ -169,33 +221,18 @@ export async function startServer(input: {
       log.error("Creating the sample collection failed:", error);
     });
 
-  // Jobs interrupted while this server runs (for example a CLI indexing process that crashed) are failed
-  // within minutes, not only at the next start.
-  // Queued jobs nobody holds (for example a CLI process that stopped before starting its job) are queued here.
+  // The one cleanup schedule: jobs interrupted while this server runs (for example a CLI indexing process that
+  // crashed) are failed within minutes, queued jobs nobody holds are queued here, retired physical collections are
+  // deleted once their retention has passed, and old operational log entries are pruned daily.
   const staleJobCheckIntervalMs = input.staleJobCheckIntervalMs ?? 60_000;
+  const maintenanceCycle = createMaintenanceCycle({ registry, jobRunner, runtimeConfig, log, logEvent });
   const staleJobTimer = staleJobCheckIntervalMs > 0
-    ? setInterval(() => {
-      registry.failStaleJobs(STALE_JOB_THRESHOLD_MS)
-        .then((count) => {
-          if (count > 0) log.log(`Failed ${count} interrupted index job(s) (no heartbeat).`);
-        })
-        .catch((error) => log.error("Checking for interrupted index jobs failed:", error));
-      jobRunner.resumeQueued?.({ staleAfterMs: STALE_JOB_THRESHOLD_MS })
-        .catch((error) => log.error("Resuming orphaned queued index jobs failed:", error));
-    }, staleJobCheckIntervalMs)
+    ? setInterval(() => { void maintenanceCycle(); }, staleJobCheckIntervalMs)
     : undefined;
   staleJobTimer?.unref?.();
 
-  // observability.logRetentionDays: old operational log entries (and so audit-log history) are deleted daily.
-  const logRetentionTimer = runtimeConfig.logRetentionDays
-    ? setInterval(() => {
-      void pruneOperationalLogs({ registry, runtimeConfig, log });
-    }, LOG_RETENTION_CHECK_INTERVAL_MS)
-    : undefined;
-  logRetentionTimer?.unref?.();
   const stopBackgroundChecks = () => {
     clearInterval(staleJobTimer);
-    clearInterval(logRetentionTimer);
   };
 
   return { app, server, registry, jobRunner, startupMaintenancePromise, stopBackgroundChecks };

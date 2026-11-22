@@ -30,7 +30,16 @@ export interface IndexJobRunner {
   shutdown(): Promise<void>;
 }
 
-/** The progress message of a job waiting for a slot: how many jobs are ahead of it (running + earlier in the queue). */
+/**
+ * The message of the JOB_WAITING_FOR_SLOT event. It is static on purpose: an event is a record of a moment and the
+ * number of jobs ahead changes; the live "Waiting for N other index jobs" is computed per request (see below).
+ */
+export const WAITING_FOR_SLOT_EVENT_MESSAGE = "Waiting for a free index slot.";
+
+/**
+ * The live progress message of a job waiting for a slot (job.progress.message of GET /v1/admin/jobs[/{id}], computed
+ * by the server from the current queue): how many jobs are ahead of it (running + earlier in the queue).
+ */
 export function waitingForSlotMessage(jobsAhead: number, maxConcurrent: number): string {
   const jobs = `${jobsAhead} other index job${jobsAhead === 1 ? "" : "s"}`;
   return `Waiting for ${jobs} (${maxConcurrent} run at a time).`;
@@ -128,13 +137,12 @@ export function createIndexJobRunner(deps: {
   function recordWaiting(jobId: string) {
     const position = pending.indexOf(jobId) + 1;
     if (position === 0) return;
-    const jobsAhead = runningPromises.size + position - 1;
     registry.recordIndexJobHeartbeat(jobId).catch(() => {});
     registry.appendJobEvent(jobId, {
       status: "queued",
       stage: "queued",
       code: "JOB_WAITING_FOR_SLOT",
-      message: waitingForSlotMessage(jobsAhead, maxConcurrent),
+      message: WAITING_FOR_SLOT_EVENT_MESSAGE,
       details: { queuePosition: position, runningJobs: runningPromises.size, maxConcurrentIndexJobs: maxConcurrent },
       progress: { phase: 1, phaseCount: 6 },
     }).catch((error: unknown) => {

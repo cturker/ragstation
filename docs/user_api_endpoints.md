@@ -574,7 +574,7 @@ data: { ...the same body as the JSON response... }
 
 **Answers and the LLM.** RAGStation manages retrieval for many collections, users and jobs itself. Answer generation (query) runs on the LLM server you connect; that server decides how many answers are generated at once and how fast. RAGStation sends up to the chat service's `maxParallelRequests` requests at once, keeps the rest in its own queue and reports the wait (`generation_queued`, `generationQueueMs`). Waiting inside the LLM server is not visible to RAGStation and counts as `generationMs`. The chat service's `maxParallelRequests` is set by the admin to what that LLM server handles; `GET /v1/admin/server-info` → `limits.generation.note` returns this statement for clients to show.
 
-**Queue timeout.** A request that waits longer than `limits.queueTimeoutMs` (default 30 s) in the embedding model's queue or for its chat service gets `503 MODEL_BACKPRESSURE` with a `Retry-After` header (seconds) and `details: { stage, waitedMs, retryAfterSeconds }` (`stage` is `queued` or `generation_queued`). The work itself is bounded separately by the collection timeout (`collectionDefaults.timeoutMs`).
+**Queue timeout.** A request that waits longer than `limits.queueTimeoutMs` (default 30 s) in the embedding model's queue or for its chat service gets `503 MODEL_BACKPRESSURE` with a `Retry-After` header (seconds) and `details: { stage, waitedMs, retryAfterSeconds }` (`stage` is `queued` or `generation_queued`). `Retry-After` and `retryAfterSeconds` are the same value: a tenth of `limits.queueTimeoutMs`, at least 1 and at most 10 seconds (3 with the default 30 s). The work itself is bounded separately by the collection timeout (`collectionDefaults.timeoutMs`).
 
 ## Public Error Codes
 

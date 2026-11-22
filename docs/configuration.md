@@ -22,7 +22,7 @@ embedding:                          # default for NEW collections; each collecti
   model: onnx-community/embeddinggemma-2-ONNX
   baseUrl: ""                       # openai-compatible API, e.g. http://localhost:11434/v1
   cacheDir: models                  # where the built-in model is downloaded
-  builtinThreads: 0                 # onnxruntime threads of the built-in model; 0 = automatic (half of the logical cores, 1 to 8)
+  builtinThreads: 0                 # onnxruntime threads of the built-in model; 0 = automatic (half of the available CPUs, 1 to 8; a container's CPU limit, cgroup v1 or v2, counts)
   maxParallelRequests: 1            # index calls the baseUrl ("server") service handles at once
 chat:                               # optional server chat LLM; empty = none (see Chat services below)
   baseUrl: ""
@@ -60,7 +60,7 @@ uploads:
   maxFileSizeMb: 50                 # per file uploaded through the files API (stored in data/collections/<id>)
 ```
 
-`embedding.builtinThreads` sets how many CPU threads the built-in model uses for one inference call (onnxruntime intra-op threads). `0` (default) means automatic: half of the logical cores, at least 1 and at most 8 (6 on a 12-thread machine). Without a limit onnxruntime uses every core, which competes with the HTTP thread, the document parsing worker and Chroma; searches became markedly slower when other programs loaded the CPU (observed, not measured on its own). A number above 0 is used as given; it is read when the model starts, so a change needs a restart. The effective value is shown as `threads` in `GET /v1/admin/runtime`. It has no effect on the `openai-compatible` provider.
+`embedding.builtinThreads` sets how many CPU threads the built-in model uses for one inference call (onnxruntime intra-op threads). `0` (default) means automatic: half of the available CPUs, at least 1 and at most 8 (6 on a 12-thread machine). In a container the CPU limit counts (cgroup v2 `cpu.max` or cgroup v1 `cpu.cfs_quota_us`/`cpu.cfs_period_us`, so `--cpus 2` gives 1 thread); without a limit, or on Windows and macOS, it is the machine's CPU count. Without a limit onnxruntime uses every core, which competes with the HTTP thread, the document parsing worker and Chroma; searches became markedly slower when other programs loaded the CPU (observed, not measured on its own). A number above 0 is used as given; it is read when the model starts, so a change needs a restart. The effective value is shown as `threads` in `GET /v1/admin/runtime`. It has no effect on the `openai-compatible` provider.
 
 ## Concurrency settings: who sets what
 

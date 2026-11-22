@@ -26,7 +26,7 @@ RAGStation serves many collections, tenants and users from one backend process, 
 
 **Index jobs are queued, not piled up.**
 - At most `limits.maxConcurrentIndexJobs` jobs (default 2) run at once.
-- Further jobs wait with a `queuePosition` and a "Waiting for N other index jobs" message.
+- Further jobs wait with a `queuePosition` and a live "Waiting for N other index jobs" progress message (computed by the server; the `JOB_WAITING_FOR_SLOT` event message is the static "Waiting for a free index slot.").
 - Queued jobs survive a restart and start in their order.
 
 **Users and tenants share fairly.**

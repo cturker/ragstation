@@ -1703,7 +1703,8 @@ components:
     QueueRetryAfter:
       description: >-
         Only with MODEL_BACKPRESSURE after a queue timeout (limits.queueTimeoutMs): seconds until the client
-        should try again (also in details.retryAfterSeconds).
+        should try again (also in details.retryAfterSeconds). It is a tenth of limits.queueTimeoutMs, at least 1
+        and at most 10 (default 30 s timeout: 3 s).
       schema:
         type: string
     CacheControlNoStore:
@@ -3013,7 +3014,7 @@ components:
                 type: integer
                 description: >-
                   Built-in models only: the onnxruntime threads the model runs with (embedding.builtinThreads,
-                  resolved; 0 = automatic is already replaced by the effective number).
+                  resolved; 0 = automatic is already replaced by the effective number). Set as soon as the model starts loading, so it is shown while state is loading too.
               target:
                 type: object
                 required: [provider, model, serviceId]

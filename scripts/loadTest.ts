@@ -1474,4 +1474,9 @@ async function main(): Promise<void> {
   process.exit(exitCode);
 }
 
-main().catch(async (error) => { console.error(error); process.exit(2); });
+// Run only when executed directly (npm run test:load), not when the file is imported.
+const isDirectExecution = process.argv[1] === fileURLToPath(import.meta.url);
+
+if (isDirectExecution) {
+  main().catch(async (error) => { console.error(error); process.exit(2); });
+}

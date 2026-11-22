@@ -2,6 +2,7 @@ import { fileURLToPath } from "node:url";
 import { RecursiveCharacterTextSplitter } from "@langchain/textsplitters";
 import { config, type ResolvedConfig } from "./config.js";
 import { startReindexJob, runIndexJob } from "./indexing/jobs.js";
+import type { IndexJobRequestedMode } from "./collections/types.js";
 import { createSqliteCollectionRegistry } from "./collections/sqliteRegistry.js";
 import {
   analyzeIndexingSource as analyzeMixedIndexingSource,
@@ -77,6 +78,8 @@ export async function runIndexing(
   runtimeConfig: ResolvedConfig = config,
   options: {
     collectionId?: string;
+    /** "auto" (default): incremental when possible; "full": rebuild everything (--full). */
+    mode?: IndexJobRequestedMode;
     log?: (message: string) => void;
     logEvent?: OperationalLogSink;
     deps?: {
@@ -92,7 +95,8 @@ export async function runIndexing(
     );
   }
 
-  log(`Starting reindex job for logical collection "${collectionId}"`);
+  const mode = options.mode ?? "auto";
+  log(`Starting reindex job for logical collection "${collectionId}" (mode: ${mode})`);
 
   const registry = createSqliteCollectionRegistry({ dbPath: runtimeConfig.registryPath, projectRoot: runtimeConfig.projectRoot });
   const logEvent = createPersistentOperationalLogSink(options.logEvent ?? createConsoleLogSink(), registry);
@@ -103,7 +107,7 @@ export async function runIndexing(
   };
 
   try {
-    const job = await startReindexJob({ registry, collectionId, context, runtimeConfig });
+    const job = await startReindexJob({ registry, collectionId, context, runtimeConfig, mode });
     log(`Started job ${job.id}`);
     
     const finishedJob = await runIndexJob({ 
@@ -124,19 +128,17 @@ export async function runIndexing(
 }
 
 async function main(): Promise<void> {
-  const collectionId = parseCollectionIdArg(process.argv.slice(2));
-  await runIndexing(config, { collectionId });
+  const { collectionId, mode } = parseIndexCliArgs(process.argv.slice(2));
+  await runIndexing(config, { collectionId, mode });
 }
 
-function parseCollectionIdArg(argv: string[]): string | undefined {
-  const collectionIdFlag = "--collection-id";
-  const index = argv.indexOf(collectionIdFlag);
-
-  if (index === -1) {
-    return undefined;
-  }
-
-  return argv[index + 1];
+/** `--collection-id <id>` picks the collection; `--full` rebuilds everything (default: incremental when possible). */
+export function parseIndexCliArgs(argv: string[]): { collectionId: string | undefined; mode: IndexJobRequestedMode } {
+  const index = argv.indexOf("--collection-id");
+  return {
+    collectionId: index === -1 ? undefined : argv[index + 1],
+    mode: argv.includes("--full") ? "full" : "auto",
+  };
 }
 
 const isDirectExecution = process.argv[1] === fileURLToPath(import.meta.url);

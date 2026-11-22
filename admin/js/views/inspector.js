@@ -981,6 +981,49 @@ export async function startCollectionReindex(collection, { mode = "auto" } = {})
     }
 }
 
+/**
+ * The one re-index flow of the panel (inspector button, Documents view and the jobs list): the server validates the
+ * re-index, blockers stop it, then the confirm dialog (with "Rebuild everything") and startCollectionReindex.
+ * Returns true when a job was started. Validation details are shown in the inspector only when it shows this collection.
+ */
+export async function confirmAndReindex(collection) {
+    let validation;
+    try {
+        validation = await validateCollectionOnServer("update", collection.id, {});
+    } catch (error) {
+        showErrorToast(error, "Re-index failed");
+        return false;
+    }
+    const inInspector = state.selectedCollection?.id === collection.id;
+    if (hasValidationBlockers(validation)) {
+        if (inInspector) renderCollectionValidation(validation, "Re-index validation");
+        showToast("Validation blocked the re-index.", "error", {
+            issues: validation.blockers,
+        });
+        return false;
+    }
+    const warnings = hasValidationWarnings(validation) ? validation.warnings : [];
+    if (inInspector) {
+        if (warnings.length > 0) renderCollectionValidation(validation, "Re-index validation");
+        else clearCollectionValidation();
+    }
+    // The server decides incremental or full (and says why in the job); the user can only force a full rebuild.
+    const warningText = !inInspector && warnings.length > 0
+        ? ` Warnings: ${warnings.map((warning) => warning.message || warning.code).join(" ")}`
+        : "";
+    const choice = await confirmDialog({
+        title: "Re-index collection",
+        message: `Builds a new index version with the saved settings. Searches keep using the current index until it is done. Unchanged files are copied from the current index when the server can.${warningText}`,
+        confirmLabel: "Re-index",
+        option: {
+            label: "Rebuild everything",
+            hint: "Read and embed every file again instead of copying unchanged ones.",
+        },
+    });
+    if (!choice) return false;
+    return startCollectionReindex(collection, { mode: choice.optionChecked ? "full" : "auto" });
+}
+
 export async function reindexCollection() {
     if (!state.selectedCollection) return;
     if (!canAdminAction("reindexCollection")) {
@@ -991,40 +1034,9 @@ export async function reindexCollection() {
         showToast("Save the collection changes before re-indexing.", "error");
         return;
     }
-    const collection = state.selectedCollection;
     try {
         setButtonLoading(elements.btnReindex, true, "Starting...");
-        let validation;
-        try {
-            validation = await validateCollectionOnServer("update", collection.id, {});
-        } catch (error) {
-            showErrorToast(error, "Re-index failed");
-            return;
-        }
-        if (hasValidationBlockers(validation)) {
-            renderCollectionValidation(validation, "Re-index validation");
-            showToast("Validation blocked the re-index.", "error", {
-                issues: validation.blockers,
-            });
-            return;
-        }
-        if (hasValidationWarnings(validation)) {
-            renderCollectionValidation(validation, "Re-index validation");
-        } else {
-            clearCollectionValidation();
-        }
-        // The server decides incremental or full (and says why in the job); the user can only force a full rebuild.
-        const choice = await confirmDialog({
-            title: "Re-index collection",
-            message: "Builds a new index version with the saved settings. Searches keep using the current index until it is done. Unchanged files are copied from the current index when the server can.",
-            confirmLabel: "Re-index",
-            option: {
-                label: "Rebuild everything",
-                hint: "Read and embed every file again instead of copying unchanged ones.",
-            },
-        });
-        if (!choice) return;
-        await startCollectionReindex(collection, { mode: choice.optionChecked ? "full" : "auto" });
+        await confirmAndReindex(state.selectedCollection);
     } finally {
         setButtonLoading(elements.btnReindex, false);
     }

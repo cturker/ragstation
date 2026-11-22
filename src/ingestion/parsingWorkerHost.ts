@@ -6,16 +6,20 @@ import { hashSourceFile, loadFileDocuments, type SourceFileToLoad } from "./pipe
 
 /**
  * Runs file loading (PDF/DOC/DOCX/TXT/MD parsing, SHA-256) and chunking in a worker thread, so an index job never
- * stops the HTTP server while it reads documents. One worker is shared by every job: requests are handled one
- * file (or one split) at a time, jobs interleave between files.
+ * stops the HTTP server while it reads documents. One worker is shared by every job. The worker accepts requests
+ * as they arrive and does not queue them itself: the asynchronous parts (file reads, async loaders) of several
+ * requests interleave, while the CPU-bound parts (PDF/DOCX parsing, hashing, splitting) run one after another on
+ * the worker's single thread. Jobs share it request by request (one file or one split each), so a long file delays
+ * the others but never the HTTP thread.
  *
  * Protocol (see parsingWorker.ts):
  *   main -> worker  { type: "load-file", id, file } | { type: "split", id, documents, options } | { type: "hash-file", id, filePath }
  *   worker -> main  { type: "documents", id, documents } | { type: "hash", id, hash } | { type: "error", id, message }
  *
  * A file that cannot be read rejects with the loader's own message, exactly as in-process, so per-file fault
- * tolerance (analyzeIndexingSource) is unchanged. If the worker itself dies (out of memory on a huge file), the
- * request that was running fails and the next request starts a new worker.
+ * tolerance (analyzeIndexingSource) is unchanged. If the worker itself dies (for example out of memory), every
+ * request waiting on it fails with a clear error and the next request starts a new worker. While reading, a build
+ * skips only the file that failed; when the worker dies during chunking, the whole index job fails.
  */
 
 /** A document as it crosses the thread boundary (class instances do not survive structured cloning). */

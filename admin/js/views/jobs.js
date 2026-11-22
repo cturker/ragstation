@@ -7,7 +7,7 @@ import { recordRoute } from "../router.js";
 import { API, JOB_LIST_LIMIT, elements, state } from "../state.js";
 import { collectionNameById, loadCollections } from "./collections.js";
 import { providerName } from "./editor.js";
-import { startCollectionReindex, updateReadinessTab } from "./inspector.js";
+import { confirmAndReindex, updateReadinessTab } from "./inspector.js";
 
 /** A row of the jobs table: the job as the server returned it, plus the collection's display name. */
 export function toJobRow(job, collection) {
@@ -41,7 +41,8 @@ function createReindexFromJobButton(job, className) {
     const button = createButton("Re-index collection", className, async () => {
         setButtonLoading(button, true, "Starting...");
         try {
-            await startCollectionReindex({
+            // The same flow as the inspector's Re-index button: validation, confirm dialog, "Rebuild everything".
+            await confirmAndReindex({
                 id: job.collectionId,
                 displayName: job.collectionDisplayName || collectionNameById(job.collectionId) || job.collectionId,
             });

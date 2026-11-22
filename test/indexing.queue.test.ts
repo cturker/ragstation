@@ -3,7 +3,7 @@ import { afterEach, describe, it } from "node:test";
 import { createSqliteCollectionRegistry } from "../src/collections/sqliteRegistry.js";
 import type { CollectionRegistry, IndexJob } from "../src/collections/types.js";
 import { config } from "../src/config.js";
-import { createIndexJobRunner, waitingForSlotMessage } from "../src/indexing/jobRunner.js";
+import { createIndexJobRunner, waitingForSlotMessage, WAITING_FOR_SLOT_EVENT_MESSAGE } from "../src/indexing/jobRunner.js";
 import type { buildPhysicalCollection } from "../src/indexing/buildPhysicalCollection.js";
 
 const context = { tenantId: "t", userId: "u", requestId: "r" };
@@ -83,8 +83,11 @@ describe("index job queue (limits.maxConcurrentIndexJobs)", () => {
     const events = await registry.listJobEvents(context, jobs[3].id);
     const waiting = events.find((event) => event.code === "JOB_WAITING_FOR_SLOT");
     assert.ok(waiting, "the waiting job records why it waits");
-    assert.equal(waiting.message, waitingForSlotMessage(3, 2));
-    assert.equal(waiting.message, "Waiting for 3 other index jobs (2 run at a time).");
+    assert.equal(waiting.message, "Waiting for a free index slot.", "the event message is static");
+    assert.equal(waiting.message, WAITING_FOR_SLOT_EVENT_MESSAGE);
+    assert.deepEqual(waiting.details, { queuePosition: 2, runningJobs: 2, maxConcurrentIndexJobs: 2 });
+    // The live message is computed from the current queue.
+    assert.equal(waitingForSlotMessage(3, 2), "Waiting for 3 other index jobs (2 run at a time).");
 
     // A finished job frees its slot for the next one in the queue.
     builds.finish(jobs[1].id);

@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import os from "node:os";
 import path from "node:path";
 import { describe, it } from "node:test";
-import { resolveBuiltinThreads } from "../src/embeddings/models.js";
+import { readFileSync } from "node:fs";
+import { detectAvailableCpus, resolveBuiltinThreads } from "../src/embeddings/models.js";
 import { applyConfigEnvOverrides, loadConfig, parseConfig, readConfigFile } from "../src/config.js";
 
 describe("config defaults (the config file is optional)", () => {
@@ -51,11 +52,39 @@ describe("config defaults (the config file is optional)", () => {
     assert.equal(resolveBuiltinThreads(0, 64), 8);
     assert.equal(resolveBuiltinThreads(10, 4), 10);
     const missing = path.join(os.tmpdir(), `rag-missing-${process.pid}-${Date.now()}-t.yaml`);
-    assert.equal(loadConfig(missing, {}).embedding.builtinThreads, resolveBuiltinThreads(0, os.availableParallelism()));
+    const readReal = (file: string) => { try { return readFileSync(file, "utf8"); } catch { return null; } };
+    assert.equal(
+      loadConfig(missing, {}).embedding.builtinThreads,
+      resolveBuiltinThreads(0, detectAvailableCpus(os.availableParallelism(), readReal)),
+    );
     assert.equal(loadConfig(missing, { RAG_EMBEDDING_BUILTIN_THREADS: "3" }).embedding.builtinThreads, 3);
 
     const overridden = parseConfig(applyConfigEnvOverrides({ embedding: { builtinThreads: 2 } }, { RAG_EMBEDDING_BUILTIN_THREADS: "5" }));
     assert.equal(overridden.embedding.builtinThreads, 5);
     assert.throws(() => applyConfigEnvOverrides({}, { RAG_EMBEDDING_BUILTIN_THREADS: "many" }), /RAG_EMBEDDING_BUILTIN_THREADS: expected an integer/);
+  });
+
+  it("detectAvailableCpus respects a container CPU limit (cgroup v2 and v1) and falls back to the machine's CPUs", () => {
+    const files = (entries: Record<string, string>) => (file: string) => entries[file] ?? null;
+    // cgroup v2
+    assert.equal(detectAvailableCpus(16, files({ "/sys/fs/cgroup/cpu.max": "200000 100000\n" })), 2);
+    assert.equal(detectAvailableCpus(16, files({ "/sys/fs/cgroup/cpu.max": "150000 100000\n" })), 2, "rounds up");
+    assert.equal(detectAvailableCpus(16, files({ "/sys/fs/cgroup/cpu.max": "50000 100000\n" })), 1);
+    assert.equal(detectAvailableCpus(4, files({ "/sys/fs/cgroup/cpu.max": "800000 100000\n" })), 4, "never above the machine");
+    assert.equal(detectAvailableCpus(16, files({ "/sys/fs/cgroup/cpu.max": "max 100000\n" })), 16, "unlimited");
+    // cgroup v1
+    const v1 = (quota: string) => files({ "/sys/fs/cgroup/cpu/cpu.cfs_quota_us": quota, "/sys/fs/cgroup/cpu/cpu.cfs_period_us": "100000\n" });
+    assert.equal(detectAvailableCpus(16, v1("300000\n")), 3);
+    assert.equal(detectAvailableCpus(16, v1("-1\n")), 16, "unlimited");
+    // v2 takes precedence when both exist
+    assert.equal(detectAvailableCpus(16, files({
+      "/sys/fs/cgroup/cpu.max": "100000 100000", "/sys/fs/cgroup/cpu/cpu.cfs_quota_us": "400000", "/sys/fs/cgroup/cpu/cpu.cfs_period_us": "100000",
+    })), 1);
+    // missing or unreadable files (Windows, macOS) and garbage
+    assert.equal(detectAvailableCpus(12, () => null), 12);
+    assert.equal(detectAvailableCpus(12, files({ "/sys/fs/cgroup/cpu/cpu.cfs_quota_us": "200000" })), 12, "v1 needs both files");
+    assert.equal(detectAvailableCpus(12, files({ "/sys/fs/cgroup/cpu.max": "garbage" })), 12);
+    // the automatic thread count follows the limit: half of the CPUs, 1 to 8
+    assert.equal(resolveBuiltinThreads(0, detectAvailableCpus(32, files({ "/sys/fs/cgroup/cpu.max": "400000 100000" }))), 2);
   });
 });

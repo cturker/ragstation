@@ -279,6 +279,25 @@ describe("a request that waits too long in the model's queue gets 503 with Retry
       const runtime = await (await fetch(`${busy.baseUrl}/v1/admin/runtime`)).json() as any;
       const builtinQueue = runtime.embeddingQueues.find((queue: any) => queue.target.provider === "builtin");
       assert.equal(builtinQueue?.threads, 3, JSON.stringify(runtime.embeddingQueues));
+
+      // A model that is still loading, started without an explicit thread count, shows the configured (resolved) value.
+      let releaseLoad!: () => void;
+      const loading = new BuiltinEmbeddings({
+        model: MODEL,
+        cacheDir: "runtime-loading-test",
+        loader: async () => {
+          await new Promise<void>((resolve) => { releaseLoad = resolve; });
+          return { embed: async (texts) => texts.map(() => [1, 0]) };
+        },
+      }).embedDocumentBatch(["still loading"]);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      const duringLoad = await (await fetch(`${busy.baseUrl}/v1/admin/runtime`)).json() as any;
+      const loadingQueues = duringLoad.embeddingQueues.filter((queue: any) => queue.target.provider === "builtin");
+      const loadingQueue = loadingQueues.find((queue: any) => queue.state === "loading");
+      assert.equal(loadingQueue?.threads, baseConfig.embedding.builtinThreads, JSON.stringify(loadingQueues));
+      releaseLoad();
+      await loading;
+
       assert.deepEqual(Object.keys(runtime).sort(), ["embeddingQueues", "generation", "indexJobs", "process", "uptimeSec"]);
       assert.ok(Array.isArray(runtime.embeddingQueues));
       assert.ok(Array.isArray(runtime.generation));
@@ -291,12 +310,12 @@ describe("a request that waits too long in the model's queue gets 503 with Retry
 
       const rejected = await post(busy.baseUrl, "/v1/rag/collections/docs/retrieve", { question: "waits" });
       assert.equal(rejected.status, 503);
-      assert.equal(rejected.headers.get("retry-after"), "5");
+      assert.equal(rejected.headers.get("retry-after"), "1", "a tenth of queueTimeoutMs (100 ms), at least 1 s");
       const body = await rejected.json() as any;
       assert.equal(body.code, "MODEL_BACKPRESSURE");
       assert.equal(body.details.stage, "queued");
       assert.ok(body.details.waitedMs >= 90, `waitedMs ${body.details.waitedMs}`);
-      assert.equal(body.details.retryAfterSeconds, 5);
+      assert.equal(body.details.retryAfterSeconds, 1);
 
       const streamed = await readEvents(await post(busy.baseUrl, "/v1/rag/collections/docs/retrieve", { question: "waits" }, true));
       assert.deepEqual(streamed[0], { event: "stage", data: { stage: "queued", waitingFor: "other_requests" } });

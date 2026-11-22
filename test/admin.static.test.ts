@@ -426,9 +426,15 @@ describe("admin panel static contract", () => {
     assert.ok(js.includes("job.isLatestForCollection === true"));
     assert.ok(js.includes('canAdminAction("reindexCollection")'));
     assert.ok(js.includes("Re-index this collection with its current settings (does not repeat the old job)"));
-    // It reuses the inspector's reindex call, which carries the action token (adminMutationRequest).
-    assert.ok(js.includes("await startCollectionReindex({"));
+    // It uses the inspector's one re-index flow (validation, confirm dialog with "Rebuild everything"), which ends in
+    // the reindex call that carries the action token (adminMutationRequest).
+    assert.ok(js.includes("await confirmAndReindex({"));
     assert.ok(js.includes('`${API.admin}/collections/${collection.id}/reindex`, {'));
+    assert.equal(js.split("export async function confirmAndReindex(collection)").length - 1, 1, "one shared flow");
+    assert.equal(js.split("await confirmAndReindex(").length - 1, 2, "the inspector button and the jobs list both use it");
+    assert.equal(js.split('label: "Rebuild everything"').length - 1, 1, "the dialog exists once");
+    assert.equal(js.split("startCollectionReindex(").length - 1, 2, "only the definition and the shared flow call it");
+    assert.equal(js.split("validateCollectionOnServer(\"update\", collection.id, {})").length - 1, 1, "validation exists once");
     // The definition, the row and the detail view use the same check.
     assert.equal(js.split("canReindexFromJob(job)").length - 1, 3);
   });

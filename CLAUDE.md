@@ -24,7 +24,7 @@ All-in-one: `docker compose up -d` (backend + Chroma 1.5.9). The compose file pu
 - `npm run test:integration` — integration tests (needs live Chroma; uses the configured default embedding, so with `builtin` the model downloads on first use). `RAG_TEST_BUILTIN=1` additionally runs the real built-in model test (opt-in, ~350 MB download).
 - `npm run typecheck` / `npm run typecheck:test` — type-check source / tests.
 - `npm run build:admin-css` — rebuild `admin/tailwind.css` (committed; CI fails when it is stale) after changing Tailwind classes in `admin/`.
-- CLI: `npm run onboard` (asks only embedding, optional chat LLM and admin auth; `-- --advanced` asks every setting), `npm run index -- --collection-id <id>` (reindex), `npm run admin:hash-password -- "<password>"` (scrypt hash for config users).
+- CLI: `npm run onboard` (asks only embedding, optional chat LLM and admin auth; `-- --advanced` asks every setting), `npm run index -- --collection-id <id>` (reindex; incremental when possible, `--full` rebuilds everything), `npm run admin:hash-password -- "<password>"` (scrypt hash for config users).
 
 ## Architecture map
 

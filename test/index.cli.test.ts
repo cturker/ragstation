@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it, before, after } from "node:test";
 import { rm } from "node:fs/promises";
 import { createSqliteCollectionRegistry } from "../src/collections/sqliteRegistry.js";
-import { runIndexing } from "../src/index.js";
+import { parseIndexCliArgs, runIndexing } from "../src/index.js";
 import { config } from "../src/config.js";
 import type { CollectionRegistry } from "../src/collections/types.js";
 
@@ -96,5 +96,38 @@ describe("CLI indexing command contract", () => {
     
     const ready = await registry.getVisibleCollection(context, collection.id);
     assert.equal(ready?.status, "ready");
+  });
+
+  it("parses --collection-id and --full", () => {
+    assert.deepEqual(parseIndexCliArgs(["--collection-id", "abc"]), { collectionId: "abc", mode: "auto" });
+    assert.deepEqual(parseIndexCliArgs(["--collection-id", "abc", "--full"]), { collectionId: "abc", mode: "full" });
+    assert.deepEqual(parseIndexCliArgs(["--full", "--collection-id", "abc"]), { collectionId: "abc", mode: "full" });
+    assert.deepEqual(parseIndexCliArgs([]), { collectionId: undefined, mode: "auto" });
+  });
+
+  it("runs the job in auto mode by default and in full mode with mode: \"full\" (--full)", async () => {
+    const context = { tenantId: "default", userId: "local-dev", requestId: "setup-mode" };
+    const collection = await registry.createCollection(context, {
+      displayName: "CLI Mode Test",
+      sourcePath: "data",
+      embeddingModel: "test",
+      distanceMetric: "l2",
+      chunkSize: 500,
+      chunkOverlap: 50,
+      retrievalK: 5,
+      retrievalDistanceThreshold: 1,
+    });
+    const runtimeConfig = { ...config, registryPath: dbPath };
+    const modes: unknown[] = [];
+    const deps = {
+      buildPhysicalCollection: async (input: { mode?: unknown }) => {
+        modes.push(input.mode);
+        return { sourceDocumentCount: 1, parsedSourceDocumentCount: 1, indexedFileCount: 1, chunkCount: 1 };
+      },
+    };
+
+    await runIndexing(runtimeConfig, { collectionId: collection.id, log: () => {}, deps });
+    await runIndexing(runtimeConfig, { collectionId: collection.id, mode: "full", log: () => {}, deps });
+    assert.deepEqual(modes, ["auto", "full"]);
   });
 });
