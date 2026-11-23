@@ -91,8 +91,7 @@ export async function assertChromaCollectionReadable(input: {
     });
     return { count };
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    if (/not found|does not exist|404|could not be found/i.test(message)) {
+    if (isChromaNotFoundError(error)) {
       throw new RagQueryError("COLLECTION_NOT_FOUND", `Chroma collection not found: ${input.name}`, 404);
     }
     if (isTimeoutOrAbortError(error)) {
@@ -107,6 +106,17 @@ export async function assertChromaCollectionReadable(input: {
   }
 }
 
+/**
+ * True only when Chroma says the collection does not exist: its client's ChromaNotFoundError (HTTP 404), or the
+ * "Collection [...] does not exist" / "collection not found" messages some Chroma versions send with a 400. Never a bare "404" substring:
+ * physical collection names contain digits, so an unrelated error that echoes the name must not count as "gone".
+ */
+export function isChromaNotFoundError(error: unknown): boolean {
+  if (error instanceof Error && error.name === "ChromaNotFoundError") return true;
+  const message = error instanceof Error ? error.message : String(error);
+  return /\bcollection\b.*\b(does not exists?|not found)\b/i.test(message) || /requested resource could not be found/i.test(message);
+}
+
 export async function deletePhysicalChromaCollection(input: {
   name: string;
   runtimeConfig: ResolvedConfig;
@@ -116,10 +126,7 @@ export async function deletePhysicalChromaCollection(input: {
   try {
     await client.deleteCollection({ name: input.name });
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    if (!/not found|does not exist|404|could not be found/i.test(message)) {
-      throw error;
-    }
+    if (!isChromaNotFoundError(error)) throw error;
   }
 }
 

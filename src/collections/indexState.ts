@@ -60,10 +60,14 @@ export function parseCollectionIndexSnapshot(input: unknown): CollectionIndexSna
     chunkOverlap: value.chunkOverlap,
     embeddingProvider: value.embeddingProvider,
     embeddingModel: value.embeddingModel,
-    // Snapshots written before embedding services have no service id: derive it like new ones.
+    // A stored index snapshot of an openai-compatible index without a service id was built on the "server" service
+    // (indexes from before embedding services existed). Reading it as "server" keeps such collections from showing a
+    // false reindex_required; collections themselves must always name their service.
     embeddingServiceId: normalizeEmbeddingServiceId(
       value.embeddingProvider,
-      typeof value.embeddingServiceId === "string" ? value.embeddingServiceId : null,
+      typeof value.embeddingServiceId === "string" && value.embeddingServiceId
+        ? value.embeddingServiceId
+        : value.embeddingProvider === "openai-compatible" ? "server" : null,
     ),
     // Only indexes built since incremental re-index carry it (older ones are rebuilt fully once).
     ...(typeof value.formatVersion === "number" ? { formatVersion: value.formatVersion } : {}),

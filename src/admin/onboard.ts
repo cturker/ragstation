@@ -806,7 +806,6 @@ async function main(): Promise<void> {
 
   await printConfigSummary(runtimeConfig, process.env);
 
-
   const shouldWrite = !options.dryRun && !options.noWrite;
   const configWritten = shouldWrite && !options.yes;
   if (shouldWrite && !options.yes) {

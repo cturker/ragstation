@@ -119,7 +119,8 @@ export function createMaintenanceCycle(input: {
           if (count > 0) log.log(`Failed ${count} interrupted index job(s) (no heartbeat).`);
         })
         .catch((error) => log.error("Checking for interrupted index jobs failed:", error));
-      await Promise.resolve(jobRunner.resumeQueued?.({ staleAfterMs: STALE_JOB_THRESHOLD_MS }))
+      // Inside then(): a synchronous throw becomes a caught rejection too.
+      await Promise.resolve().then(() => jobRunner.resumeQueued?.({ staleAfterMs: STALE_JOB_THRESHOLD_MS }))
         .catch((error) => log.error("Resuming orphaned queued index jobs failed:", error));
       await cleanupFn({
         registry,
@@ -226,8 +227,15 @@ export async function startServer(input: {
   // deleted once their retention has passed, and old operational log entries are pruned daily.
   const staleJobCheckIntervalMs = input.staleJobCheckIntervalMs ?? 60_000;
   const maintenanceCycle = createMaintenanceCycle({ registry, jobRunner, runtimeConfig, log, logEvent });
+  // Ticks wait until the startup maintenance has finished, so the two never work on the same collections at once.
+  let startupMaintenanceDone = false;
+  void startupMaintenancePromise.finally(() => {
+    startupMaintenanceDone = true;
+  });
   const staleJobTimer = staleJobCheckIntervalMs > 0
-    ? setInterval(() => { void maintenanceCycle(); }, staleJobCheckIntervalMs)
+    ? setInterval(() => {
+      if (startupMaintenanceDone) void maintenanceCycle();
+    }, staleJobCheckIntervalMs)
     : undefined;
   staleJobTimer?.unref?.();
 

@@ -19,8 +19,9 @@
  * the built-in model, or a merged query call) plus the merged query calls ahead of it.
  *
  * `exclusive` targets (the built-in model: one worker thread) run one call at a time of any kind. Other targets
- * (external services) have a query lane (one merged call in flight) and a document lane (the service's
- * maxParallelRequests calls in flight; changeable at run time with setMaxDocumentCalls).
+ * (external services) have a query lane (one merged call in flight) and a document lane. The document lane takes its
+ * calls from the service's CallSlots, shared by every model of that service, so the service gets at most its
+ * maxParallelRequests indexing calls at once whatever models the collections use.
  */
 
 import { QueueTimeoutError } from "../http/semaphore.js";
@@ -38,10 +39,71 @@ export const MAX_MERGED_QUERIES = 16;
 /** While document batches wait, queries may keep an exclusive target busy for at most this long in a row. */
 export const DOCUMENT_STARVATION_MS = 1000;
 
+/**
+ * Calls a service accepts at once, shared by all schedulers of that service (one per model). A freed or added slot
+ * wakes the schedulers in turn, starting after the one served last, so no model of the service starves the others.
+ */
+export class CallSlots {
+  private inFlight = 0;
+  private readonly listeners: Array<() => void> = [];
+  private next = 0;
+
+  constructor(private max: number) {
+    this.max = Math.max(1, max);
+  }
+
+  get limit(): number {
+    return this.max;
+  }
+
+  get used(): number {
+    return this.inFlight;
+  }
+
+  /** The service's maxParallelRequests changed: a higher value starts waiting calls at once. */
+  setLimit(value: number): void {
+    this.max = Math.max(1, value);
+    this.notify();
+  }
+
+  tryAcquire(): boolean {
+    if (this.inFlight >= this.max) return false;
+    this.inFlight += 1;
+    return true;
+  }
+
+  release(): void {
+    this.inFlight = Math.max(0, this.inFlight - 1);
+    this.notify();
+  }
+
+  subscribe(listener: () => void): () => void {
+    this.listeners.push(listener);
+    return () => {
+      const index = this.listeners.indexOf(listener);
+      if (index !== -1) this.listeners.splice(index, 1);
+    };
+  }
+
+  private notify(): void {
+    const count = this.listeners.length;
+    if (count === 0) return;
+    const start = this.next % count;
+    this.next = start + 1;
+    for (let offset = 0; offset < count && this.inFlight < this.max; offset += 1) {
+      this.listeners[(start + offset) % count]?.();
+    }
+  }
+}
+
 export type EmbeddingSchedulerOptions = {
   exclusive: boolean;
-  /** Document calls in flight at once (non-exclusive targets only): the service's maxParallelRequests. */
+  /**
+   * Document calls in flight at once (non-exclusive targets only), when the scheduler has no shared `documentSlots`.
+   */
   maxDocumentCalls?: number;
+  /** The service's shared document slots (non-exclusive targets): every model of the service draws from them. */
+  documentSlots?: CallSlots;
   maxMergedQueries?: number;
   documentStarvationMs?: number;
   now?: () => number;
@@ -115,6 +177,7 @@ export class EmbeddingScheduler {
   private documentsWaitingSince: number | null = null;
   private readonly exclusive: boolean;
   private maxDocuments: number;
+  private readonly slots: CallSlots | null;
   private readonly maxMerged: number;
   private readonly starvationMs: number;
   private readonly now: () => number;
@@ -122,6 +185,8 @@ export class EmbeddingScheduler {
   constructor(private backend: EmbeddingBackend, options: EmbeddingSchedulerOptions) {
     this.exclusive = options.exclusive;
     this.maxDocuments = options.exclusive ? 1 : Math.max(1, options.maxDocumentCalls ?? 1);
+    this.slots = options.exclusive ? null : options.documentSlots ?? null;
+    this.slots?.subscribe(() => this.pump());
     this.maxMerged = Math.max(1, options.maxMergedQueries ?? MAX_MERGED_QUERIES);
     this.starvationMs = options.documentStarvationMs ?? DOCUMENT_STARVATION_MS;
     this.now = options.now ?? Date.now;
@@ -141,13 +206,17 @@ export class EmbeddingScheduler {
    */
   setMaxDocumentCalls(value: number): void {
     if (this.exclusive) return;
+    if (this.slots) {
+      this.slots.setLimit(value);
+      return;
+    }
     this.maxDocuments = Math.max(1, value);
     this.pump();
   }
 
-  /** Document calls allowed in flight at once. */
+  /** Document calls allowed in flight at once (for a service: shared by all its models). */
   get maxDocumentCalls(): number {
-    return this.maxDocuments;
+    return this.slots ? this.slots.limit : this.maxDocuments;
   }
 
   embedQuery(text: string, options: QueryRequestOptions = {}): Promise<number[]> {
@@ -244,7 +313,13 @@ export class EmbeddingScheduler {
       return;
     }
     if (this.queries.length > 0 && this.queryCallsInFlight === 0) this.sendQueries();
-    while (this.hasDocuments() && this.documentCallsInFlight < this.maxDocuments) this.sendDocument();
+    while (this.hasDocuments() && this.acquireDocumentCall()) this.sendDocument();
+  }
+
+  /** Takes a document call: from the service's shared slots, else from this scheduler's own limit. */
+  private acquireDocumentCall(): boolean {
+    if (this.slots) return this.slots.tryAcquire();
+    return this.documentCallsInFlight < this.maxDocuments;
   }
 
   private sendQueries(): void {
@@ -313,7 +388,9 @@ export class EmbeddingScheduler {
       .finally(() => {
         this.documentCallsInFlight -= 1;
         if (this.hasDocuments() && this.documentsWaitingSince === null) this.documentsWaitingSince = this.now();
-        this.pump();
+        // Freeing a shared slot wakes the service's schedulers in turn (this one included).
+        if (this.slots) this.slots.release();
+        else this.pump();
       });
   }
 
@@ -384,6 +461,36 @@ export function getEmbeddingScheduler(
   return entry.scheduler;
 }
 
+/** One CallSlots per external embedding service (by service id), shared by all its models' schedulers. */
+const serviceSlots = new Map<string, CallSlots>();
+
+/** The service's document slots, created with `limit` on first use; a different limit is applied at once. */
+export function getServiceDocumentSlots(serviceId: string, limit: number): CallSlots {
+  let slots = serviceSlots.get(serviceId);
+  if (!slots) {
+    slots = new CallSlots(limit);
+    serviceSlots.set(serviceId, slots);
+  } else if (slots.limit !== Math.max(1, limit)) {
+    slots.setLimit(limit);
+  }
+  return slots;
+}
+
+/** Applies a service's new maxParallelRequests right away (service created or edited). No-op before first use. */
+export function setServiceDocumentLimit(serviceId: string, limit: number): void {
+  serviceSlots.get(serviceId)?.setLimit(limit);
+}
+
+/** Forgets a deleted service: its schedulers (their waiting requests are rejected) and its slots. */
+export function forgetEmbeddingService(serviceId: string, error: Error = new Error("The embedding service was deleted.")): void {
+  for (const [key, entry] of schedulers) {
+    if (entry.target.serviceId !== serviceId || entry.target.provider !== "openai-compatible") continue;
+    entry.scheduler.rejectAll(error);
+    schedulers.delete(key);
+  }
+  serviceSlots.delete(serviceId);
+}
+
 export function embeddingSchedulers(): Array<{ key: string } & RegisteredScheduler> {
   return [...schedulers.entries()].map(([key, entry]) => ({ key, ...entry }));
 }
@@ -395,4 +502,5 @@ export function clearEmbeddingSchedulers(prefix = "", error: Error = new Error("
     entry.scheduler.rejectAll(error);
     schedulers.delete(key);
   }
+  if (prefix === "" || prefix.startsWith("openai-compatible")) serviceSlots.clear();
 }

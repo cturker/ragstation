@@ -17,10 +17,23 @@ import { hashSourceFile, loadFileDocuments, type SourceFileToLoad } from "./pipe
  *   worker -> main  { type: "documents", id, documents } | { type: "hash", id, hash } | { type: "error", id, message }
  *
  * A file that cannot be read rejects with the loader's own message, exactly as in-process, so per-file fault
- * tolerance (analyzeIndexingSource) is unchanged. If the worker itself dies (for example out of memory), every
- * request waiting on it fails with a clear error and the next request starts a new worker. While reading, a build
- * skips only the file that failed; when the worker dies during chunking, the whole index job fails.
+ * tolerance (analyzeIndexingSource) is unchanged. If the worker itself dies (for example one job's huge PDF runs it
+ * out of memory), every request that was waiting on it is sent ONCE more to a new worker: the files of other jobs
+ * that were merely in flight then succeed, and only a request that kills the worker a second time fails ("the
+ * parsing worker stopped while reading this file"). While reading, a build then skips only that file; when it
+ * happens during chunking, the whole index job fails.
  */
+
+/** The worker died under a request (not a shutdown): the request may be retried once on a new worker. */
+export class ParsingWorkerCrashedError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "ParsingWorkerCrashedError";
+  }
+}
+
+/** Message of a request that killed the worker twice. */
+export const WORKER_CRASHED_TWICE_MESSAGE = "the parsing worker stopped while reading this file";
 
 /** A document as it crosses the thread boundary (class instances do not survive structured cloning). */
 export type PlainDocument = { pageContent: string; metadata: Record<string, any>; id?: string };
@@ -108,14 +121,16 @@ export function createParsingWorkerClient(options: ParsingWorkerClientOptions = 
       rejectRequestsOf(created, error);
       syncRef();
     };
-    created.on("error", (error) => stopped(new Error(`The document parsing worker failed: ${error.message}`)));
-    created.on("exit", (code) => stopped(new Error(closing.has(created)
-      ? "The document parsing worker was stopped (the server is shutting down)."
-      : `The document parsing worker stopped unexpectedly (exit code ${code}); it is started again for the next file.`)));
+    created.on("error", (error) => stopped(closing.has(created)
+      ? new Error("The document parsing worker was stopped (the server is shutting down).")
+      : new ParsingWorkerCrashedError(`The document parsing worker failed: ${error.message}`)));
+    created.on("exit", (code) => stopped(closing.has(created)
+      ? new Error("The document parsing worker was stopped (the server is shutting down).")
+      : new ParsingWorkerCrashedError(`The document parsing worker stopped unexpectedly (exit code ${code}).`)));
     return created;
   };
 
-  const request = (build: (id: number) => ParsingRequest): Promise<ParsingResponse> => new Promise((resolve, reject) => {
+  const requestOnce = (build: (id: number) => ParsingRequest): Promise<ParsingResponse> => new Promise((resolve, reject) => {
     const target = (worker ??= start());
     const id = nextId++;
     pending.set(id, { worker: target, resolve, reject });
@@ -130,6 +145,30 @@ export function createParsingWorkerClient(options: ParsingWorkerClientOptions = 
     }
     syncRef();
   });
+
+  // Retries run one at a time: when a crash hit several requests, the one that caused it crashes its retry alone,
+  // and the innocent ones (other jobs' files that were merely in flight) are not hit a second time.
+  let retryChain: Promise<unknown> = Promise.resolve();
+  const retryAlone = (build: (id: number) => ParsingRequest): Promise<ParsingResponse> => {
+    const run = retryChain.then(() => requestOnce(build));
+    retryChain = run.catch(() => undefined);
+    return run;
+  };
+
+  // A request whose worker crashed goes once more to a new worker; a second crash is that request's own failure.
+  const request = async (build: (id: number) => ParsingRequest): Promise<ParsingResponse> => {
+    try {
+      return await requestOnce(build);
+    } catch (error) {
+      if (!(error instanceof ParsingWorkerCrashedError)) throw error;
+      try {
+        return await retryAlone(build);
+      } catch (retryError) {
+        if (retryError instanceof ParsingWorkerCrashedError) throw new Error(WORKER_CRASHED_TWICE_MESSAGE);
+        throw retryError;
+      }
+    }
+  };
 
   const documentsOf = (message: ParsingResponse): Document[] => (message.type === "documents" ? message.documents.map(toDocument) : []);
 

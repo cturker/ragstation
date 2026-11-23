@@ -60,6 +60,7 @@ import {
 } from "../documents/collectionFiles.js";
 import { SUPPORTED_EXTENSIONS } from "../ingestion/pipeline.js";
 import { concurrencyLimitStates } from "../rag.js";
+import { forgetEmbeddingService, setServiceDocumentLimit } from "../embeddings/scheduler.js";
 import { builtinModelRuntimeStates } from "../embeddings/builtin.js";
 import { externalEmbeddingQueueStates } from "../embeddings/index.js";
 import { waitingForSlotMessage } from "../indexing/jobRunner.js";
@@ -491,6 +492,8 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
       notConfiguredMessage: "No server embedding service is configured (RAG_EMBEDDING_BASE_URL).",
     },
     reservedNames: [SERVER_EMBEDDING_SERVICE_NAME, BUILTIN_EMBEDDING_SERVICE_NAME],
+    onLimitChanged: (serviceId, maxParallelRequests) => setServiceDocumentLimit(serviceId, maxParallelRequests),
+    onDeleted: (serviceId) => forgetEmbeddingService(serviceId),
     managementWarning: "Admin auth is off: anyone who can reach this server can change where documents are sent for embedding. "
       + "Turn on admin auth before other people can reach it.",
     store: {

@@ -415,6 +415,28 @@ describe("embedding services API", () => {
     assert.equal(bodies.some((text) => /"apiKey"\s*:/.test(text)), false, "no response has an apiKey field");
   });
 
+  it("validates and returns maxParallelRequests (1-64, default 1); the server row names its env variable", async () => {
+    await start({ serverBaseUrl: "http://server.test/v1" });
+    const initial = await call("GET", "/v1/admin/embedding-services");
+    const server = initial.body.services.find((s: any) => s.id === "server");
+    assert.equal(server.maxParallelRequests, 1);
+    assert.equal(server.maxParallelRequestsEnv, "RAG_EMBEDDING_MAX_PARALLEL_REQUESTS");
+    const created = await call("POST", "/v1/admin/embedding-services", { name: "Ollama", baseUrl: "http://ollama.test/v1" });
+    assert.equal(created.status, 201);
+    assert.equal(created.body.service.maxParallelRequests, 1);
+    const id = created.body.service.id;
+    for (const bad of [0, 65, 1.5, "2"]) {
+      const rejected = await call("PATCH", `/v1/admin/embedding-services/${id}`, { maxParallelRequests: bad });
+      assert.equal(rejected.status, 400, `maxParallelRequests ${JSON.stringify(bad)}`);
+    }
+    assert.equal((await call("POST", "/v1/admin/embedding-services", { name: "Too many", baseUrl: "http://many.test/v1", maxParallelRequests: 65 })).status, 400);
+    const raised = await call("PATCH", `/v1/admin/embedding-services/${id}`, { maxParallelRequests: 4 });
+    assert.equal(raised.status, 200);
+    assert.equal(raised.body.service.maxParallelRequests, 4);
+    const createdWithLimit = await call("POST", "/v1/admin/embedding-services", { name: "Cloud", baseUrl: "https://cloud.test/v1", maxParallelRequests: 8 });
+    assert.equal(createdWithLimit.body.service.maxParallelRequests, 8);
+  });
+
   it("lets collections use a service, chooses a default on the server, and protects services in use", async () => {
     const registry = await start();
     assert.equal((await call("GET", "/v1/admin/models")).body.defaultEmbeddingServiceId, null, "no service: nothing to pick");

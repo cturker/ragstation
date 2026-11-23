@@ -491,7 +491,7 @@ export interface CollectionRegistry {
   updateEmbeddingService(context: RequestContext, serviceId: string, patch: UpdateEmbeddingServicePatch): Promise<EmbeddingService>;
   /** Deletes a service; throws when it does not exist. Callers check that no collection uses it. */
   deleteEmbeddingService(context: RequestContext, serviceId: string): Promise<void>;
-  /** Visible collections whose desired or active embedding uses the service ("server" includes unset ones; "builtin" = the built-in model). */
+  /** Visible collections whose desired or active embedding uses the service ("builtin" = the built-in model). */
   listCollectionsUsingEmbeddingService(context: RequestContext, serviceId: string): Promise<Array<{ id: string; displayName: string }>>;
   listChatServices(context: RequestContext): Promise<ChatService[]>;
   getChatService(context: RequestContext, serviceId: string): Promise<ChatService | null>;
@@ -546,7 +546,8 @@ export interface CollectionRegistry {
     chromaConfiguration: Record<string, unknown>;
   }): Promise<PhysicalCollectionRecord>;
   markPhysicalCollectionDeleted(name: string): Promise<void>;
-  markPhysicalCollectionCleanupFailed(name: string, error: string): Promise<void>;
+  /** Records a failed cleanup; `retryAfter` (ISO) postpones the next attempt (backoff), else it stays due. */
+  markPhysicalCollectionCleanupFailed(name: string, error: string, retryAfter?: string): Promise<void>;
   listDuePhysicalCollectionsForCleanup(nowIso: string, limit: number): Promise<PhysicalCollectionRecord[]>;
   deleteCollection(context: RequestContext, collectionId: string): Promise<string[]>;
   collectionExists(collectionId: string): Promise<boolean>;

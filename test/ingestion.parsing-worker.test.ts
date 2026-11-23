@@ -201,12 +201,39 @@ describe("document parsing worker", () => {
     const fake = createParsingWorkerClient({ workerUrl: pathToFileURL(script) });
     const file = (name: string) => ({ filePath: path.join(dir, name), extension: ".txt", sourceType: "text" });
     try {
-      await assert.rejects(fake.loadFile(file("crash.txt")), /parsing worker failed: boom/);
+      // It crashes its worker, is retried once on a new one and crashes that too: only then is it this file's failure.
+      await assert.rejects(fake.loadFile(file("crash.txt")), /parsing worker stopped while reading this file/);
       // Started right after the "error" event, before the old worker's "exit": goes to a new worker.
       const next = fake.loadFile(file("next.txt"));
       const documents = await next;
       assert.equal(documents.length, 1);
       assert.equal(documents[0].pageContent, "ok");
+      assert.equal(fake.pending(), 0);
+    } finally {
+      await fake.close();
+    }
+  });
+
+  it("a crash caused by one job's file does not fail another job's file that was in flight", async () => {
+    const script = path.join(dir, "fake-parsing-worker-2.mjs");
+    await fs.writeFile(script, `
+      import { parentPort } from "node:worker_threads";
+      parentPort.on("message", (message) => {
+        if (message.file.filePath.includes("crash")) setTimeout(() => { throw new Error("boom"); }, 20);
+        else setTimeout(() => parentPort.postMessage({ type: "documents", id: message.id, documents: [{ pageContent: "ok", metadata: {} }] }), 100);
+      });
+    `);
+    const fake = createParsingWorkerClient({ workerUrl: pathToFileURL(script) });
+    const file = (name: string) => ({ filePath: path.join(dir, name), extension: ".txt", sourceType: "text" });
+    try {
+      // Job A's file kills worker #1 while job B's file is still being read on it.
+      const jobA = fake.loadFile(file("crash.pdf"));
+      const jobB = fake.loadFile(file("innocent.txt"));
+      const [a, b] = await Promise.allSettled([jobA, jobB]);
+      assert.equal(a.status, "rejected");
+      assert.match(String((a as PromiseRejectedResult).reason), /parsing worker stopped while reading this file/);
+      assert.equal(b.status, "fulfilled");
+      assert.equal((b as PromiseFulfilledResult<unknown[]>).value.length, 1);
       assert.equal(fake.pending(), 0);
     } finally {
       await fake.close();

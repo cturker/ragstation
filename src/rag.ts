@@ -234,7 +234,7 @@ export type GenerationLimitTarget = { serviceId: string | null };
  * One semaphore per chat service: at most its maxParallelRequests answers are generated at once (what the LLM server
  * really handles is its operator's setting; RAGStation cannot check it). Requests beyond it wait here, visibly
  * (generation_queued, generationQueueMs) and bounded by limits.queueTimeoutMs; waiting tenants take turns. A changed
- * maxParallelRequests applies to the next request, without a restart.
+ * maxParallelRequests applies at once (the service routes call setGenerationLimit), without a restart.
  *
  * Query embeddings have no semaphore: the embedding scheduler queues and merges them, bounded by queueTimeoutMs.
  */
@@ -265,6 +265,16 @@ export function concurrencyLimitStates(): ConcurrencyLimitState[] {
     waiting: entry.semaphore.waiting,
     limit: entry.semaphore.limit,
   }));
+}
+
+/** Applies a chat service's new maxParallelRequests at once (created or edited): waiting requests start. */
+export function setGenerationLimit(serviceId: string, limit: number): void {
+  generationSemaphores.get(serviceId)?.semaphore.setLimit(Math.max(1, limit));
+}
+
+/** Forgets a deleted chat service's limit. */
+export function forgetGenerationLimit(serviceId: string): void {
+  generationSemaphores.delete(serviceId);
 }
 
 /** Forgets every limit (tests). */

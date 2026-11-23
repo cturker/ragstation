@@ -1,6 +1,6 @@
 import type { CollectionRegistry } from "../collections/types.js";
 import type { ResolvedConfig } from "../config.js";
-import { deletePhysicalChromaCollection } from "../collections/chromaCollections.js";
+import { deletePhysicalChromaCollection, isChromaNotFoundError } from "../collections/chromaCollections.js";
 import { emitOperationalLog, type OperationalLogSink } from "../observability/logger.js";
 
 export type DeletePhysicalCollectionFn = (input: {
@@ -75,7 +75,7 @@ export async function cleanupRetiredPhysicalCollections(input: {
 
       const message = error instanceof Error ? error.message : String(error);
       log(`Failed to clean up ${record.name}: ${message}`);
-      await registry.markPhysicalCollectionCleanupFailed(record.name, message);
+      await registry.markPhysicalCollectionCleanupFailed(record.name, message, nextCleanupAttempt(new Date(), record.retiredAt));
       emitOperationalLog(input.logEvent, {
         tenantId: record.tenantId,
         collectionId: record.collectionId,
@@ -95,7 +95,21 @@ export async function cleanupRetiredPhysicalCollections(input: {
   return cleanedCount;
 }
 
+/** First retry 10 minutes after a failed cleanup; the wait grows with the record's age (about doubling), up to 6 h. */
+export const CLEANUP_RETRY_MIN_MS = 10 * 60 * 1000;
+export const CLEANUP_RETRY_MAX_MS = 6 * 60 * 60 * 1000;
+
+/**
+ * When to try again after a failed cleanup, so an unreachable Chroma is not retried every minute: the wait is the
+ * time since the collection was retired (each failure roughly doubles its age), between 10 minutes and 6 hours.
+ */
+export function nextCleanupAttempt(now: Date, retiredAt: string | undefined): string {
+  const retired = retiredAt ? Date.parse(retiredAt) : Number.NaN;
+  const age = Number.isFinite(retired) ? Math.max(0, now.getTime() - retired) : 0;
+  const wait = Math.min(CLEANUP_RETRY_MAX_MS, Math.max(CLEANUP_RETRY_MIN_MS, age));
+  return new Date(now.getTime() + wait).toISOString();
+}
+
 function isPhysicalCollectionMissingError(error: unknown): boolean {
-  const message = error instanceof Error ? error.message : String(error);
-  return /not found|does not exist|404|could not be found/i.test(message);
+  return isChromaNotFoundError(error);
 }

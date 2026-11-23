@@ -16,6 +16,7 @@ import { describeChatReadiness } from "../readiness.js";
 import { HttpError } from "./errors.js";
 import type { RequestContext } from "./requestContext.js";
 import { registerServiceConnectionRoutes, type ServiceKind } from "./serviceRoutes.js";
+import { forgetGenerationLimit, setGenerationLimit } from "../rag.js";
 
 /**
  * Chat services (/v1/admin/chat-services) and the tenant's chat choice (/v1/admin/chat-settings): which chat
@@ -66,6 +67,8 @@ export function registerChatRoutes(
       notConfiguredMessage: "No server chat service is configured (RAG_CHAT_BASE_URL).",
     },
     reservedNames: [SERVER_CHAT_SERVICE_NAME],
+    onLimitChanged: (serviceId, maxParallelRequests) => setGenerationLimit(serviceId, maxParallelRequests),
+    onDeleted: (serviceId) => forgetGenerationLimit(serviceId),
     managementWarning: "Admin auth is off: anyone who can reach this server can change where questions and document text are "
       + "sent for answer generation. Turn on admin auth before other people can reach it.",
     store: {

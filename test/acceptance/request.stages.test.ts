@@ -222,6 +222,44 @@ describe("retrieve and query report their stages and timings", () => {
     assert.equal(log?.details?.statusCode, 409);
   });
 
+  it("a client that disconnects mid-stream aborts the work; nothing is written after close; the server keeps serving", async () => {
+    let sawAbort = false;
+    let release: () => void = () => {};
+    const aborted = new Promise<void>((resolve) => { release = resolve; });
+    embedQuery = async (_text: string, hooks: QueryEmbeddingHooks) => {
+      hooks.onStart?.();
+      // Holds the request until the client goes away, as a long model call would.
+      await new Promise<void>((resolve) => {
+        if (hooks.signal?.aborted) return resolve();
+        hooks.signal?.addEventListener("abort", () => resolve(), { once: true });
+      });
+      sawAbort = Boolean(hooks.signal?.aborted);
+      release();
+      const error = new Error("aborted");
+      error.name = "AbortError";
+      throw error;
+    };
+    const controller = new AbortController();
+    const response = await fetch(`${main.baseUrl}/v1/rag/collections/${collection.id}/retrieve`, {
+      method: "POST",
+      headers: { "content-type": "application/json", accept: "text/event-stream" },
+      body: JSON.stringify({ question: "What is alpha?" }),
+      signal: controller.signal,
+    });
+    const reader = response.body!.getReader();
+    const first = new TextDecoder().decode((await reader.read()).value);
+    assert.match(first, /event: stage/);
+    controller.abort();
+    await Promise.race([aborted, new Promise((_, reject) => setTimeout(() => reject(new Error("the work was not aborted")), 3000))]);
+    assert.equal(sawAbort, true, "the request's abort signal reached the model call");
+
+    // The failure after the close is not written anywhere (no crash), and the next stream ends with exactly one result.
+    embedQuery = defaultEmbedQuery;
+    const events = await readEvents(await post(main.baseUrl, `/v1/rag/collections/${collection.id}/retrieve`, { question: "What is alpha?" }, true));
+    assert.equal(events.filter((event) => event.event === "result" || event.event === "error").length, 1);
+    assert.equal(events.at(-1)?.event, "result");
+  });
+
   it("errors found before the work starts stay normal HTTP errors in stream mode", async () => {
     const missing = await post(main.baseUrl, "/v1/rag/collections/missing/retrieve", { question: "q" }, true);
     assert.equal(missing.status, 404);

@@ -6,9 +6,9 @@ import type { ChatTarget } from "../src/chat.js";
 import { config, type ResolvedConfig } from "../src/config.js";
 import { BuiltinEmbeddings } from "../src/embeddings/builtin.js";
 import { clearEmbeddingInstances, getEmbeddings, type EmbeddingTarget } from "../src/embeddings/index.js";
-import { embeddingSchedulers } from "../src/embeddings/scheduler.js";
+import { CallSlots, EmbeddingScheduler, embeddingSchedulers, forgetEmbeddingService, setServiceDocumentLimit } from "../src/embeddings/scheduler.js";
 import { Semaphore } from "../src/http/semaphore.js";
-import { answerQuestion, clearConcurrencyLimits, concurrencyLimitStates, RagQueryError } from "../src/rag.js";
+import { answerQuestion, clearConcurrencyLimits, concurrencyLimitStates, forgetGenerationLimit, RagQueryError, setGenerationLimit } from "../src/rag.js";
 
 /**
  * Per-service maxParallelRequests: a chat service generates at most that many answers at once (the rest wait in
@@ -229,5 +229,78 @@ describe("embedding service maxParallelRequests", () => {
     } finally {
       clearEmbeddingInstances();
     }
+  });
+});
+
+describe("per-service limits: shared by models, applied at once, forgotten on delete", () => {
+  it("two models of one service share its maxParallelRequests for index calls", async () => {
+    const slots = new CallSlots(2);
+    const held: Array<() => void> = [];
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const backend = async (texts: string[]) => {
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      await new Promise<void>((resolve) => held.push(resolve));
+      inFlight -= 1;
+      return texts.map(() => [1, 0]);
+    };
+    const modelA = new EmbeddingScheduler(backend, { exclusive: false, documentSlots: slots });
+    const modelB = new EmbeddingScheduler(backend, { exclusive: false, documentSlots: slots });
+    const batches = [
+      modelA.embedDocuments(["a1"], { jobId: "ja" }),
+      modelA.embedDocuments(["a2"], { jobId: "ja" }),
+      modelB.embedDocuments(["b1"], { jobId: "jb" }),
+      modelB.embedDocuments(["b2"], { jobId: "jb" }),
+    ];
+    await tick();
+    assert.equal(inFlight, 2, "the service gets 2 index calls at once, whatever the models");
+    // A raised limit starts a waiting call at once, without waiting for a call to finish or a new request.
+    slots.setLimit(3);
+    await tick();
+    assert.equal(inFlight, 3);
+    while (held.length > 0) {
+      held.shift()!();
+      await tick();
+    }
+    await Promise.all(batches);
+    assert.equal(maxInFlight, 3);
+  });
+
+  it("registered schedulers of one service share one limit; an edit applies at once; a delete forgets them", () => {
+    try {
+      const target = (model: string): EmbeddingTarget => ({
+        provider: "openai-compatible",
+        model,
+        serviceId: "svc-shared",
+        connection: { serviceId: "svc-shared", baseUrl: "http://shared.test/v1", version: "v1", maxParallelRequests: 2 },
+      });
+      getEmbeddings(runtimeConfig, target("model-a"));
+      getEmbeddings(runtimeConfig, target("model-b"));
+      const entries = () => embeddingSchedulers().filter((item) => item.target.serviceId === "svc-shared");
+      assert.equal(entries().length, 2);
+      setServiceDocumentLimit("svc-shared", 5);
+      assert.deepEqual(entries().map((item) => item.scheduler.maxDocumentCalls), [5, 5]);
+      forgetEmbeddingService("svc-shared");
+      assert.equal(entries().length, 0);
+    } finally {
+      clearEmbeddingInstances();
+    }
+  });
+
+  it("a chat service's edited maxParallelRequests starts waiting answers at once; a delete forgets its limit", async () => {
+    const target = chatTarget("svc-live", 1);
+    const first = ask(target);
+    await tick();
+    const waiting = [ask(target), ask(target)];
+    await tick();
+    assert.equal(inProgress.get("http://svc-live.test/v1"), 1);
+    setGenerationLimit("svc-live", 3);
+    await tick();
+    assert.equal(inProgress.get("http://svc-live.test/v1"), 3, "the waiting answers started without a new request");
+    await releaseAll();
+    await Promise.all([first, ...waiting]);
+    forgetGenerationLimit("svc-live");
+    assert.equal(concurrencyLimitStates().some((state) => state.target.serviceId === "svc-live"), false);
   });
 });

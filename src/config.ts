@@ -27,7 +27,10 @@ function availableCpus(): number {
   return detectAvailableCpus(os.availableParallelism(), readFileOrNull);
 }
 
-export const defaultConfigPath =path.resolve(process.cwd(), process.env.RAG_CONFIG_PATH?.trim() || "config/rag.config.yaml");
+export const defaultConfigPath = path.resolve(process.cwd(), process.env.RAG_CONFIG_PATH?.trim() || "config/rag.config.yaml");
+
+/** Smallest cleanup.retentionMs: a retired index outlives the searches that resolved it before a swap. */
+export const MIN_CLEANUP_RETENTION_MS = 5 * 60 * 1000;
 
 export const DISTANCE_METRICS = ["l2", "cosine", "ip"] as const;
 const distanceMetricSchema = z.enum(DISTANCE_METRICS);
@@ -147,7 +150,8 @@ export const configSchema = z.object({
     chatProbeText: z.string().trim().min(1).default("Reply with one short sentence."),
   }).strict().default({}),
   cleanup: z.object({
-    retentionMs: z.number().int().nonnegative().default(3600000),
+    // At least 5 minutes: a search that resolved the old index (before a swap) must finish before it is deleted.
+    retentionMs: z.number().int().min(MIN_CLEANUP_RETENTION_MS).default(3600000),
   }).strict().optional(),
   limits: z.object({
     /** How long a request may wait in a queue (embedding model or chat service) before 503 MODEL_BACKPRESSURE. */

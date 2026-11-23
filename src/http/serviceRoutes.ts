@@ -90,6 +90,10 @@ export type ServiceKind = {
   assertDeletable: (context: RequestContext, serviceId: string) => Promise<void>;
   /** Other read-only ids (embedding: "builtin"): the error to raise for a change or a connection test. */
   specialEntry?: (serviceId: string) => { readOnlyMessage: string; testMessage: string } | undefined;
+  /** A stored service was created or edited: apply its maxParallelRequests at once (queued requests start). */
+  onLimitChanged?: (serviceId: string, maxParallelRequests: number) => void;
+  /** A stored service was deleted: forget its queues and limits. */
+  onDeleted?: (serviceId: string) => void;
 };
 
 function capitalize(text: string): string {
@@ -214,6 +218,7 @@ export function registerServiceConnectionRoutes(
         apiKey: parsed.data.apiKey,
         maxParallelRequests: parsed.data.maxParallelRequests,
       });
+      kind.onLimitChanged?.(service.id, service.maxParallelRequests);
       res.status(201).json({ service: await serializedOne(ctx, service.id), warnings: [...helpers.managementWarnings(), ...duplicates] });
     } catch (error) {
       next(error);
@@ -231,12 +236,13 @@ export function registerServiceConnectionRoutes(
       await helpers.requireWritable(ctx, serviceId);
       if (parsed.data.name !== undefined) await helpers.assertUniqueName(ctx, parsed.data.name, serviceId);
       const duplicates = parsed.data.baseUrl !== undefined ? await helpers.duplicateUrlWarnings(ctx, parsed.data.baseUrl, serviceId) : [];
-      await kind.store.update(ctx, serviceId, {
+      const updated = await kind.store.update(ctx, serviceId, {
         displayName: parsed.data.name,
         baseUrl: parsed.data.baseUrl,
         apiKey: parsed.data.apiKey,
         maxParallelRequests: parsed.data.maxParallelRequests,
       });
+      kind.onLimitChanged?.(serviceId, updated.maxParallelRequests);
       res.json({ service: await serializedOne(ctx, serviceId), warnings: [...helpers.managementWarnings(), ...duplicates] });
     } catch (error) {
       next(error);
@@ -250,6 +256,7 @@ export function registerServiceConnectionRoutes(
       await helpers.requireWritable(ctx, serviceId);
       await kind.assertDeletable(ctx, serviceId);
       await kind.store.delete(ctx, serviceId);
+      kind.onDeleted?.(serviceId);
       res.status(204).send();
     } catch (error) {
       next(error);

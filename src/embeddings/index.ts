@@ -13,6 +13,7 @@ import {
   EmbeddingScheduler,
   embeddingSchedulers,
   getEmbeddingScheduler,
+  getServiceDocumentSlots,
   type DocumentRequestOptions,
   type EmbeddingSchedulerStatus,
 } from "./scheduler.js";
@@ -144,22 +145,21 @@ function createOpenAICompatibleEmbeddings(
     fetch: fetchImpl,
   });
   const maxParallelRequests = connection.maxParallelRequests ?? 1;
-  const createScheduler = () => new EmbeddingScheduler(backend, { exclusive: false, maxDocumentCalls: maxParallelRequests });
   // One scheduler per service and model, shared by every collection that uses them (tests with their own fetch get
-  // a private one). Its key has no URL or key version: an edited service keeps its queue and limits, and the
-  // scheduler sends the next calls with the new connection.
+  // a private one). Its key has no URL or key version: an edited service keeps its queue, and the scheduler sends the
+  // next calls with the new connection. The document slots are per SERVICE: all its models share maxParallelRequests.
   let scheduler: EmbeddingScheduler;
   if (schedulerKey) {
+    const documentSlots = getServiceDocumentSlots(connection.serviceId, maxParallelRequests);
     scheduler = getEmbeddingScheduler(
       schedulerKey,
       { provider: "openai-compatible", model: target.model, serviceId: connection.serviceId },
-      createScheduler,
+      () => new EmbeddingScheduler(backend, { exclusive: false, documentSlots }),
     );
-    // The service's URL, key or maxParallelRequests changed: the next calls use the new ones, the queue stays.
+    // The service's URL or key changed: the next calls use the new ones, the queue stays.
     scheduler.setBackend(backend);
-    scheduler.setMaxDocumentCalls(maxParallelRequests);
   } else {
-    scheduler = createScheduler();
+    scheduler = new EmbeddingScheduler(backend, { exclusive: false, maxDocumentCalls: maxParallelRequests });
   }
   return new OpenAICompatibleEmbeddings({
     model: target.model,

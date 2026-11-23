@@ -2026,12 +2026,12 @@ class SqliteCollectionRegistry implements CollectionRegistry {
     }
   }
 
-  async markPhysicalCollectionCleanupFailed(name: string, error: string): Promise<void> {
+  async markPhysicalCollectionCleanupFailed(name: string, error: string, retryAfter?: string): Promise<void> {
     const result = this.db.prepare(`
       UPDATE physical_collections
-      SET status = 'cleanup_failed', cleanup_error = @error
+      SET status = 'cleanup_failed', cleanup_error = @error, delete_after = COALESCE(@retryAfter, delete_after)
       WHERE name = @name AND status IN ('delete_pending', 'cleanup_failed')
-    `).run({ name, error });
+    `).run({ name, error, retryAfter: retryAfter ?? null });
 
     if (result.changes !== 1) {
       throw new Error(`Physical collection ${name} is not pending cleanup retry.`);
