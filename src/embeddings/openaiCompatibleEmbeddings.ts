@@ -176,6 +176,11 @@ export class OpenAICompatibleEmbeddings extends Embeddings {
     return vectors;
   }
 
+  /** Document calls the service takes at once (its maxParallelRequests, read live: an edit applies at once). */
+  get maxDocumentCalls(): number {
+    return this.scheduler.maxDocumentCalls;
+  }
+
   /** One document batch, queued by job (round-robin between jobs); `signal` takes it out of the queue. */
   embedDocumentBatch(texts: string[], options: DocumentRequestOptions = {}): Promise<number[][]> {
     return this.scheduler.embedDocuments(texts, options);

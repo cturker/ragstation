@@ -2,7 +2,7 @@
  * Load test and measurement for the concurrency work (`npm run test:load`).
  *
  * A pure HTTP client of the RAGStation API: it starts its own isolated backend (port 3030), Chroma (port 8030)
- * and a fake OpenAI-compatible embedding service (port 3031), drives the scenarios below through the public and
+ * and a fake OpenAI-compatible embedding and chat service (port 3031), drives the scenarios below through the public and
  * admin API only, samples `GET /v1/admin/runtime`, free memory and `docker stats`, and writes a report to
  * `.local/load/<timestamp>/`. It never touches the user's own stack (3010 / 8000 / data/).
  *
@@ -12,7 +12,8 @@
  *   0 baseline (readers + /health, nothing indexing)      3 three reindexes + delete + create at once
  *   1 builtin embedding, big reindex under read load      4 20 clients on one collection, 2 tenants, reindex + file delete
  *   2 same with an external embedding service             5 a 300+ page PDF being indexed
- *   6 half of the clients abort their requests
+ *     (maxParallelRequests 1, then raised to 2 live)      6 half of the clients abort their requests
+ *   7 concurrent queries on a fake chat service (maxParallelRequests 2): generation queue, queue timeout
  * Exit code is 0 (this is a measurement) unless `--strict` is given and a criterion fails.
  */
 import { spawn, execFile, execFileSync, type ChildProcess } from "node:child_process";
@@ -87,21 +88,21 @@ interface Cli {
 }
 
 function parseCli(argv: string[]): Cli {
-  const cli: Cli = { scenarios: [0, 1, 2, 3, 4, 5, 6], quick: false, strict: false, thinkMs: 3000, envDir: ENV_DIR, modelCache: MODEL_CACHE_DIR };
+  const cli: Cli = { scenarios: [0, 1, 2, 3, 4, 5, 6, 7], quick: false, strict: false, thinkMs: 3000, envDir: ENV_DIR, modelCache: MODEL_CACHE_DIR };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === "--quick") cli.quick = true;
     else if (arg === "--strict") cli.strict = true;
-    else if (arg === "--scenario") cli.scenarios = (argv[++i] ?? "").split(",").map((v) => Number(v.trim())).filter((v) => Number.isInteger(v) && v >= 0 && v <= 6);
+    else if (arg === "--scenario") cli.scenarios = (argv[++i] ?? "").split(",").map((v) => Number(v.trim())).filter((v) => Number.isInteger(v) && v >= 0 && v <= 7);
     else if (arg === "--think-ms") cli.thinkMs = Number(argv[++i]);
     else if (arg === "--env-dir") cli.envDir = path.resolve(argv[++i] ?? "");
     else if (arg === "--model-cache") cli.modelCache = path.resolve(argv[++i] ?? "");
     else if (arg === "--help" || arg === "-h") {
-      console.log("npm run test:load -- [--scenario 0,1,2,3,4,5,6] [--quick] [--strict] [--think-ms 3000] [--env-dir DIR] [--model-cache DIR]");
+      console.log("npm run test:load -- [--scenario 0,1,2,3,4,5,6,7] [--quick] [--strict] [--think-ms 3000] [--env-dir DIR] [--model-cache DIR]");
       process.exit(0);
     } else throw new Error(`Unknown argument: ${arg}`);
   }
-  if (cli.scenarios.length === 0) throw new Error("No valid scenario selected (0-6).");
+  if (cli.scenarios.length === 0) throw new Error("No valid scenario selected (0-7).");
   // The environment directory is deleted at setup and teardown: never the repository, one of its parents or a root.
   const envDir = path.resolve(cli.envDir);
   const repo = path.resolve(REPO_ROOT);
@@ -273,7 +274,7 @@ interface Timings { queueMs?: number; embeddingMs?: number; searchMs?: number; t
 
 interface Rec {
   scenario: number;
-  kind: "retrieve" | "health" | "runtime" | "admin" | "probe";
+  kind: "retrieve" | "query" | "health" | "runtime" | "admin" | "probe";
   /** What was hit: a collection role such as "readerA", or an endpoint name. */
   label: string;
   startMs: number;
@@ -357,12 +358,26 @@ function parseSse(text: string): Array<{ event: string; data: any }> {
 // Fake OpenAI-compatible embedding service (records what reaches it)
 // ---------------------------------------------------------------------------------------------------------------
 
-interface FakeCall { atMs: number; inputs: number; closedEarly: boolean; finished: boolean }
+interface FakeCall { atMs: number; endMs?: number; inputs: number; closedEarly: boolean; finished: boolean }
+
+/** Most calls in flight at the same time (calls that never ended count until now). */
+function peakConcurrency(calls: Array<{ atMs: number; endMs?: number }>): number {
+  const edges: Array<[number, number]> = [];
+  for (const c of calls) { edges.push([c.atMs, 1]); edges.push([c.endMs ?? Infinity, -1]); }
+  edges.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  let current = 0;
+  let peak = 0;
+  for (const [, delta] of edges) { current += delta; peak = Math.max(peak, current); }
+  return peak;
+}
 
 class FakeEmbeddingService {
   baseDelayMs = 300;
   perInputMs = 5;
   calls: FakeCall[] = [];
+  /** Chat completions: the fake LLM answers after this delay. */
+  chatDelayMs = 1000;
+  chatCalls: FakeCall[] = [];
   private server: http.Server | null = null;
 
   static readonly DIMS = 96;
@@ -382,7 +397,7 @@ class FakeEmbeddingService {
     this.server = http.createServer((req, res) => {
       if (req.method === "GET" && req.url?.endsWith("/models")) {
         res.setHeader("content-type", "application/json");
-        res.end(JSON.stringify({ object: "list", data: [{ id: "fake-embed", object: "model" }] }));
+        res.end(JSON.stringify({ object: "list", data: [{ id: "fake-embed", object: "model" }, { id: "fake-chat", object: "model" }] }));
         return;
       }
       if (req.method === "POST" && req.url?.endsWith("/embeddings")) {
@@ -401,10 +416,30 @@ class FakeEmbeddingService {
               return { object: "embedding", index, embedding: base64 ? Buffer.from(new Float32Array(vector).buffer).toString("base64") : vector };
             });
             call.finished = true;
+            call.endMs = nowMs();
             res.setHeader("content-type", "application/json");
             res.end(JSON.stringify({ object: "list", data, model: payload.model ?? "fake-embed", usage: { prompt_tokens: 0, total_tokens: 0 } }));
           }, this.baseDelayMs + this.perInputMs * inputs.length);
-          res.on("close", () => { if (!call.finished) { call.closedEarly = true; clearTimeout(timer); } });
+          res.on("close", () => { if (!call.finished) { call.closedEarly = true; call.endMs = nowMs(); clearTimeout(timer); } });
+        });
+        return;
+      }
+      if (req.method === "POST" && req.url?.endsWith("/chat/completions")) {
+        req.resume();
+        req.on("end", () => {
+          const call: FakeCall = { atMs: nowMs(), inputs: 1, closedEarly: false, finished: false };
+          this.chatCalls.push(call);
+          const timer = setTimeout(() => {
+            call.finished = true;
+            call.endMs = nowMs();
+            res.setHeader("content-type", "application/json");
+            res.end(JSON.stringify({
+              id: `chatcmpl-${this.chatCalls.length}`, object: "chat.completion", created: Math.floor(Date.now() / 1000), model: "fake-chat",
+              choices: [{ index: 0, finish_reason: "stop", message: { role: "assistant", content: "The documents describe this topic; this answer comes from the fake LLM." } }],
+              usage: { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 },
+            }));
+          }, this.chatDelayMs);
+          res.on("close", () => { if (!call.finished) { call.closedEarly = true; call.endMs = nowMs(); clearTimeout(timer); } });
         });
         return;
       }
@@ -491,7 +526,7 @@ async function setupEnvironment(): Promise<void> {
     "chroma:", `  url: http://localhost:${CHROMA_PORT}`,
     "embedding:", "  provider: builtin", `  cacheDir: ${MODEL_CACHE_DIR}`,
     "collectionDefaults:", `  chunkSize: ${CHUNK_SIZE}`, `  chunkOverlap: ${CHUNK_OVERLAP}`,
-    "cleanup:", "  retentionMs: 60000",
+    "cleanup:", "  retentionMs: 300000",
     "rateLimit:", "  maxRequestsPerMinute: 0",
     "adminAuth:", "  enabled: false",
     "sampleCollection:", "  enabled: false",
@@ -687,11 +722,12 @@ interface Ctx {
 const SCENARIO_NAMES: Record<number, string> = {
   0: "Baseline: readers and /health, nothing indexing",
   1: "Built-in embedding: big reindex under read load",
-  2: "External embedding service (fake, 300 ms + 5 ms/input): big reindex under read load",
+  2: "External embedding service (fake, 300 ms + 5 ms/input): big reindex under read load, maxParallelRequests 1 then 2",
   3: "Three reindexes, one delete and one create at the same time",
   4: "20 clients on one collection, 2 tenants, reindex and file delete on the same collection",
   5: "Large PDF being indexed under read load",
   6: "Half of the clients abort their requests",
+  7: "Concurrent queries on a fake chat service (maxParallelRequests 2): generation queue and queue timeout",
 };
 
 function newCtx(id: number, sizes: Sizes, cli: Cli): Ctx {
@@ -737,8 +773,8 @@ async function uploadPdf(coll: Coll, name: string, pdf: Buffer): Promise<void> {
 }
 
 /** Starts a reindex and returns a record plus a promise that resolves when the job reached a final state. */
-async function startReindex(ctx: Ctx, coll: Coll, label = coll.label): Promise<{ job: JobRec; done: Promise<JobRec> }> {
-  const res = await mustApi("POST", `/v1/admin/collections/${coll.id}/reindex`, { tenant: coll.tenant }, [202], `reindex ${coll.label}`);
+async function startReindex(ctx: Ctx, coll: Coll, label = coll.label, mode?: "auto" | "full"): Promise<{ job: JobRec; done: Promise<JobRec> }> {
+  const res = await mustApi("POST", `/v1/admin/collections/${coll.id}/reindex`, { tenant: coll.tenant, body: mode ? { mode } : undefined }, [202], `reindex ${coll.label}`);
   const job: JobRec = { label, collectionId: coll.id, jobId: res.body.job.id, startMs: nowMs(), endMs: null, durationMs: null, status: "queued", chunkCount: null, progress: [] };
   ctx.jobs.push(job);
   const done = (async () => {
@@ -814,6 +850,8 @@ interface ReaderSpec {
   expectedStatus?: number;
   userPrefix?: string;
   thinkMs?: number;
+  /** "query" sends POST /query (answer generation) instead of /retrieve. */
+  op?: "retrieve" | "query";
 }
 
 function startReaders(ctx: Ctx, specs: ReaderSpec[]): { stop: () => Promise<void>; abortUsers: Set<string> } {
@@ -822,7 +860,7 @@ function startReaders(ctx: Ctx, specs: ReaderSpec[]): { stop: () => Promise<void
   const loops: Promise<void>[] = [];
   // The think time scales with the number of clients, so 20 clients offer about the same load as 10: a built-in
   // model embeds one query at a time (about 4 per second here) and clients that never pause only measure that.
-  const loadScale = Math.max(1, specs.reduce((sum, spec) => sum + (spec.expectedStatus ? 0 : spec.count), 0) / 10);
+  const loadScale = Math.max(1, specs.reduce((sum, spec) => sum + (spec.expectedStatus || spec.op === "query" ? 0 : spec.count), 0) / 10);
   for (const spec of specs) {
     const abortClients = Math.round((spec.abortFraction ?? 0) * spec.count);
     for (let c = 0; c < spec.count; c++) {
@@ -840,7 +878,7 @@ function startReaders(ctx: Ctx, specs: ReaderSpec[]): { stop: () => Promise<void
           let abortTimer: NodeJS.Timeout | null = null;
           if (aborts) abortTimer = setTimeout(() => controller.abort(), 50 + rnd() * 150);
           const startMs = nowMs();
-          const res = await api("POST", `/v1/rag/collections/${spec.coll.id}/retrieve`, {
+          const res = await api("POST", `/v1/rag/collections/${spec.coll.id}/${spec.op ?? "retrieve"}`, {
             body: { question },
             tenant: spec.tenant ?? spec.coll.tenant,
             user,
@@ -849,7 +887,7 @@ function startReaders(ctx: Ctx, specs: ReaderSpec[]): { stop: () => Promise<void
           });
           if (abortTimer) clearTimeout(abortTimer);
           const rec: Omit<Rec, "scenario"> = {
-            kind: spec.expectedStatus ? "probe" : "retrieve",
+            kind: spec.expectedStatus ? "probe" : spec.op ?? "retrieve",
             label: spec.label,
             startMs,
             ms: res.ms,
@@ -940,24 +978,61 @@ async function scenario1(ctx: Ctx, shared: Shared) {
   await scenarioBigJob(ctx, shared, async () => ({ coll: await createCollection(ctx, { name: "s1-big", chunks: ctx.sizes.bigChunks }) }));
 }
 
-async function registerFakeService(): Promise<string> {
-  const res = await mustApi("POST", "/v1/admin/embedding-services", { body: { name: `fake-${Date.now()}`, baseUrl: `http://localhost:${FAKE_PORT}/v1` } }, [201], "register fake embedding service");
+async function registerFakeService(maxParallelRequests = 1): Promise<string> {
+  const res = await mustApi("POST", "/v1/admin/embedding-services", { body: { name: `fake-${Date.now()}`, baseUrl: `http://localhost:${FAKE_PORT}/v1`, maxParallelRequests } }, [201], "register fake embedding service");
   return res.body.service.id;
 }
 
+/**
+ * The big job runs twice on the external service: with `maxParallelRequests` 1, then raised to 2 through the API
+ * (applies at once, no restart) and rebuilt in full. The fake service records how many indexing calls overlapped.
+ */
 async function scenario2(ctx: Ctx, shared: Shared) {
-  const serviceId = await registerFakeService();
+  const serviceId = await registerFakeService(1);
   ctx.extra.fake = { baseDelayMs: fake.baseDelayMs, perInputMs: fake.perInputMs };
-  const callsBefore = fake.calls.length;
-  await scenarioBigJob(ctx, shared, async () => {
-    const ext = await createIndexed(ctx, { name: "s2-ext-reader", chunks: ctx.sizes.smallChunks * 2, provider: "openai-compatible", serviceId, model: "fake-embed" });
-    const coll = await createCollection(ctx, { name: "s2-big-ext", chunks: ctx.sizes.bigChunks * 3, provider: "openai-compatible", serviceId, model: "fake-embed" });
-    return { coll, extraReaders: [{ coll: ext, label: "extReader", count: 2, streamEvery: 2 }] };
+  const ext = await createIndexed(ctx, { name: "s2-ext-reader", chunks: ctx.sizes.smallChunks * 2, provider: "openai-compatible", serviceId, model: "fake-embed" });
+  const big = await createCollection(ctx, { name: "s2-big-ext", chunks: ctx.sizes.bigChunks * 3, provider: "openai-compatible", serviceId, model: "fake-embed" });
+  const readers = startReaders(ctx, [...readerSpecs(ctx, shared), { coll: ext, label: "extReader", count: 2, streamEvery: 2 }]);
+  const health = startHealthPoller(ctx);
+  await sleep(3000);
+
+  const passes: Array<Record<string, unknown>> = [];
+  for (const limit of [1, 2]) {
+    if (limit !== 1) {
+      await mustApi("PATCH", `/v1/admin/embedding-services/${serviceId}`, { body: { maxParallelRequests: limit } }, [200], "raise maxParallelRequests");
+    }
+    const callsBefore = fake.calls.length;
+    // The first pass builds the index (nothing to reuse); the second one is forced to rebuild everything.
+    const started = await startReindex(ctx, big, `big:limit-${limit}`, limit === 1 ? undefined : "full");
+    if (limit === 1) ctx.window.from = started.job.startMs;
+    log(`${ctx.name}: big job with maxParallelRequests ${limit} started`);
+    const job = await waitWithCap(ctx, started, ctx.sizes.jobCapMs);
+    ctx.window.to = job.endMs ?? nowMs();
+    const calls = fake.calls.slice(callsBefore);
+    const batches = calls.filter((c) => c.inputs > 2);
+    passes.push({
+      maxParallelRequests: limit,
+      status: job.status,
+      durationS: round((job.durationMs ?? NaN) / 1000),
+      chunks: job.chunkCount,
+      documentCalls: batches.length,
+      avgBatchInputs: round(batches.reduce((s, c) => s + c.inputs, 0) / Math.max(1, batches.length)),
+      peakDocumentCallsInFlight: peakConcurrency(batches),
+      searchCalls: calls.length - batches.length,
+    });
+    log(`${ctx.name}: big job ${job.status} after ${Math.round((job.durationMs ?? 0) / 1000)} s`);
+  }
+  await sleep(3000);
+  await Promise.all([readers.stop(), health.stop()]);
+  ctx.extra.passes = passes;
+  const holds = passes.every((p) => (p.peakDocumentCallsInFlight as number) <= (p.maxParallelRequests as number));
+  const raised = passes[1]?.peakDocumentCallsInFlight === 2;
+  ctx.checks.push({
+    id: "service-limit",
+    label: "The external service never gets more indexing calls at once than its maxParallelRequests, and a raised limit applies without a restart",
+    pass: holds && raised && passes.every((p) => p.status === "succeeded"),
+    detail: passes.map((p) => `limit ${p.maxParallelRequests}: peak ${p.peakDocumentCallsInFlight} calls in flight, ${p.documentCalls} calls, ${p.durationS} s`).join("; "),
   });
-  const calls = fake.calls.slice(callsBefore);
-  const queryLike = calls.filter((c) => c.inputs <= 2);
-  const batches = calls.filter((c) => c.inputs > 2);
-  ctx.extra.fakeCalls = { total: calls.length, queryLike: queryLike.length, documentBatches: batches.length, avgBatchInputs: round(batches.reduce((s, c) => s + c.inputs, 0) / Math.max(1, batches.length)), maxBatchInputs: Math.max(0, ...calls.map((c) => c.inputs)) };
 }
 
 async function scenario3(ctx: Ctx, shared: Shared) {
@@ -973,8 +1048,9 @@ async function scenario3(ctx: Ctx, shared: Shared) {
   ctx.window.from = bigStarted.job.startMs;
   log("scenario 3: big reindex started");
   await sleep(2000);
-  const s1 = await startReindex(ctx, small1, "small-1");
-  const s2 = await startReindex(ctx, small2, "small-2");
+  // "full": both are indexed and unchanged; an incremental re-index would only copy and measure nothing.
+  const s1 = await startReindex(ctx, small1, "small-1", "full");
+  const s2 = await startReindex(ctx, small2, "small-2", "full");
   await sleep(1000);
   // delete and create+index while the others run
   const delStart = nowMs();
@@ -1038,7 +1114,8 @@ async function scenario4(ctx: Ctx, shared: Shared) {
   ]);
   const health = startHealthPoller(ctx);
   await sleep(3000);
-  const started = await startReindex(ctx, hot, "hot-reindex");
+  // "full": the collection is already indexed and unchanged, so an incremental re-index would end at once.
+  const started = await startReindex(ctx, hot, "hot-reindex", "full");
   ctx.window.from = started.job.startMs;
   await sleep(3000);
 
@@ -1193,6 +1270,111 @@ async function scenario6(ctx: Ctx, shared: Shared) {
     ctx.notes.push("The background job was still running when the measurement ended; it is cancelled.");
     await api("POST", `/v1/admin/jobs/${started.job.jobId}/cancel`, { tenant: "default" });
     await started.done;
+  }
+}
+
+/** Waits until no answer is generated or waiting on any chat service (GET /v1/admin/runtime). */
+async function waitForGenerationIdle(timeoutMs: number): Promise<boolean> {
+  const started = nowMs();
+  while (nowMs() - started < timeoutMs) {
+    const rt = await api("GET", "/v1/admin/runtime");
+    const busy = (rt.body?.generation ?? []).reduce((s: number, l: any) => s + (l.inFlight ?? 0) + (l.waiting ?? 0), 0);
+    if (rt.status === 200 && busy === 0) return true;
+    await sleep(250);
+  }
+  return false;
+}
+
+/**
+ * Answer generation on a fake chat service with `maxParallelRequests` 2 (the LLM is outside RAGStation).
+ * Phase A: query clients keep the service busy for a while, readers retrieve meanwhile. RAGStation must send at most
+ * 2 answers at once, report the wait (`generation_queued`, `generationQueueMs`), and retrieve must not wait for it.
+ * Phase B: the fake LLM slows down to 12 s per answer and 8 queries arrive at once: the ones that cannot get a slot
+ * within `limits.queueTimeoutMs` (30 s) get 503 MODEL_BACKPRESSURE with Retry-After and never reach the LLM.
+ */
+async function scenario7(ctx: Ctx, shared: Shared) {
+  const limit = 2;
+  const info = await api("GET", "/v1/admin/server-info");
+  const queueTimeoutMs: number = info.body?.limits?.queueTimeoutMs?.value ?? 30_000;
+  const created = await mustApi("POST", "/v1/admin/chat-services", { body: { name: `fake-chat-${Date.now()}`, baseUrl: `http://localhost:${FAKE_PORT}/v1`, maxParallelRequests: limit } }, [201], "register fake chat service");
+  const chatServiceId: string = created.body.service.id;
+  await mustApi("PUT", "/v1/admin/chat-settings", { body: { serviceId: chatServiceId, model: "fake-chat" } }, [200, 201, 204], "choose the fake chat service");
+  const queryClients = 8;
+  fake.chatDelayMs = 1000;
+  ctx.extra.fakeChat = { maxParallelRequests: limit, delayMsPhaseA: fake.chatDelayMs, delayMsPhaseB: 12_000, queryClients, queueTimeoutMs };
+
+  try {
+    // Phase A: steady query load beside retrieve readers.
+    const chatBefore = fake.chatCalls.length;
+    const readers = startReaders(ctx, [
+      ...readerSpecs(ctx, shared),
+      { coll: shared.readerA, label: "query", op: "query", count: queryClients, streamEvery: 2, thinkMs: 200, userPrefix: "q" },
+    ]);
+    const health = startHealthPoller(ctx);
+    ctx.window.from = nowMs();
+    await sleep(ctx.cli.quick ? 20_000 : 45_000);
+    ctx.window.to = nowMs();
+    await Promise.all([readers.stop(), health.stop()]);
+    const phaseACalls = fake.chatCalls.slice(chatBefore);
+    const queries = records.filter((r) => r.scenario === ctx.id && r.kind === "query");
+    const okQueries = queries.filter((r) => isOk(r) && r.timings);
+    const streamed = queries.filter((r) => r.mode === "stream" && r.stages);
+    const sawQueued = streamed.filter((r) => r.stages?.includes("generation_queued")).length;
+    const phaseAPeak = peakConcurrency(phaseACalls);
+    ctx.extra.phaseA = {
+      queries: latencyStats(queries),
+      timings: Object.fromEntries(["queueMs", "embeddingMs", "searchMs", "generationQueueMs", "generationMs", "totalMs"].map((f) => [f, dist(okQueries.map((r) => r.timings?.[f] ?? NaN))])),
+      streamedQueries: streamed.length,
+      streamedWithGenerationQueued: sawQueued,
+      llmCalls: phaseACalls.length,
+      peakLlmCallsInFlight: phaseAPeak,
+    };
+    ctx.checks.push({
+      id: "generation-limit",
+      label: `The LLM gets at most the chat service's maxParallelRequests (${limit}) answers at once; the rest wait visibly in RAGStation's queue`,
+      pass: phaseAPeak === limit && sawQueued > 0 && okQueries.length > 0,
+      detail: `peak ${phaseAPeak} LLM calls in flight over ${phaseACalls.length} calls; ${okQueries.length} answers; ${sawQueued} of ${streamed.length} streamed queries had a generation_queued stage; generationQueueMs p50 ${dist(okQueries.map((r) => r.timings?.generationQueueMs ?? NaN)).p50} ms`,
+    });
+
+    // Phase B: more answers than fit in queueTimeoutMs.
+    if (!(await waitForGenerationIdle(60_000))) ctx.notes.push("Answers from phase A were still running when phase B started.");
+    fake.chatDelayMs = 12_000;
+    const burstBefore = fake.chatCalls.length;
+    const burst = await Promise.all(Array.from({ length: 8 }, async (_, i) => {
+      const startMs = nowMs();
+      const res = await api("POST", `/v1/rag/collections/${shared.readerA.id}/query`, { body: { question: shared.readerA.questions[i % shared.readerA.questions.length] }, tenant: shared.readerA.tenant, user: `burst-${i}` });
+      const backpressure = res.status === 503 && res.body?.code === "MODEL_BACKPRESSURE";
+      record(ctx, { kind: "probe", label: "timeout-burst", startMs, ms: res.ms, status: res.status, code: res.body?.code, timings: res.body?.timings, expectedStatus: backpressure ? 503 : undefined });
+      return { status: res.status, code: res.body?.code as string | undefined, stage: res.body?.details?.stage as string | undefined, retryAfter: res.headers.get("retry-after"), ms: res.ms, generationQueueMs: res.body?.timings?.generationQueueMs as number | undefined };
+    }));
+    const burstCalls = fake.chatCalls.slice(burstBefore);
+    const answered = burst.filter((b) => b.status === 200);
+    const timedOut = burst.filter((b) => b.status === 503 && b.code === "MODEL_BACKPRESSURE");
+    ctx.extra.phaseB = {
+      answered: answered.length,
+      timedOut: timedOut.length,
+      other: burst.filter((b) => b.status !== 200 && !(b.status === 503 && b.code === "MODEL_BACKPRESSURE")).map((b) => `${b.status} ${b.code ?? ""}`),
+      timedOutStages: [...new Set(timedOut.map((b) => b.stage))],
+      retryAfter: [...new Set(timedOut.map((b) => b.retryAfter))],
+      timedOutAfterMs: dist(timedOut.map((b) => b.ms)),
+      answeredGenerationQueueMs: dist(answered.map((b) => b.generationQueueMs ?? NaN)),
+      llmCalls: burstCalls.length,
+      peakLlmCallsInFlight: peakConcurrency(burstCalls),
+    };
+    ctx.checks.push({
+      id: "generation-queue-timeout",
+      label: `Answers that cannot start within limits.queueTimeoutMs (${queueTimeoutMs} ms) get 503 MODEL_BACKPRESSURE (stage generation_queued, Retry-After) and never reach the LLM`,
+      pass: timedOut.length > 0
+        && answered.length + timedOut.length === burst.length
+        && timedOut.every((b) => b.stage === "generation_queued" && b.retryAfter !== null)
+        && burstCalls.length === answered.length
+        && peakConcurrency(burstCalls) <= limit,
+      detail: `8 queries at once: ${answered.length} answered, ${timedOut.length} x 503 after ${dist(timedOut.map((b) => b.ms)).p50} ms (Retry-After ${[...new Set(timedOut.map((b) => b.retryAfter))].join(",")} s); the LLM received ${burstCalls.length} calls, at most ${peakConcurrency(burstCalls)} at once`,
+    });
+  } finally {
+    fake.chatDelayMs = 1000;
+    await api("DELETE", "/v1/admin/chat-settings");
+    await api("DELETE", `/v1/admin/chat-services/${chatServiceId}`);
   }
 }
 
@@ -1433,7 +1615,7 @@ async function main(): Promise<void> {
     await sleep(3000);
 
     const table: Record<number, (ctx: Ctx, shared: Shared) => Promise<void>> = {
-      0: scenarioBaseline, 1: scenario1, 2: scenario2, 3: scenario3, 4: scenario4, 5: scenario5, 6: scenario6,
+      0: scenarioBaseline, 1: scenario1, 2: scenario2, 3: scenario3, 4: scenario4, 5: scenario5, 6: scenario6, 7: scenario7,
     };
     for (const id of cli.scenarios) {
       const ctx = newCtx(id, sizes, cli);

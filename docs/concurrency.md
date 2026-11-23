@@ -20,7 +20,7 @@ RAGStation serves many collections, tenants and users from one backend process, 
 **Search goes first, and indexing still finishes.**
 - Every embedding model or service has one scheduler, shared by all collections that use it.
 - Searches go ahead of indexing work, and searches that wait together are embedded in one call (up to 16). Searches that arrive while the model is busy cost one more model round together, not one round each.
-- On an external embedding service the search call goes beside the indexing calls, so searches do not wait behind indexing there. The service gets at most its `maxParallelRequests` indexing calls at once.
+- On an external embedding service the search call goes beside the indexing calls, so searches do not wait behind indexing there. The service gets at most its `maxParallelRequests` indexing calls at once, from one job or shared by several; a single job sends that many at once, so raising the value speeds up even one big re-index on a service that really works in parallel.
 - Index jobs take turns batch by batch, so a small job is not stuck behind a big one.
 - A starvation guard keeps indexing moving under constant search load.
 
@@ -93,13 +93,22 @@ data: {"question":"…","sources":[…],"timings":{"queueMs":409,"embeddingMs":2
 
 ## Measured
 
-These numbers come from `npm run test:load` on one development machine with 12 logical cores and the built-in model, in runs of 2026-11-21. They show the shape, not a promise for other hardware, and only runs of the same size are compared directly. Later changes have not been measured yet; the next short measurement updates them.
+These numbers come from `npm run test:load` on one development machine with 12 logical cores and the built-in model. They show the shape, not a promise for other hardware, and only runs of the same size are compared directly. The built-in model's latencies are from runs of 2026-11-21; the behaviour checks with fake external services are from short runs of 2026-11-24 (below).
 
 - **Search on another collection while one is indexed** (short run: 4 clients, a 250-chunk re-index): about 0.62-0.67 s at p50 and 0.96-1.05 s at p95 now, against 0.88-0.94 s and 1.9-2.2 s with the same run before the thread and batch-size changes. The heavier baseline from before all of this work (10 clients, 1100 chunks) had about 1 s at p50 and 1.7 s at p95.
-- **Main thread:** the event loop lag peaked at 62 ms in the current short run of the search-while-indexing scenario (text files) and at about 110-185 ms in the other short scenarios; `/health` p95 was 13 ms there and 20-28 ms in the others. Before document parsing moved to a worker thread it reached 0.57-0.69 s when a job started; the 360-page PDF case has not been measured again since.
+- **Main thread:** the event loop lag peaked at 62 ms in the current short run of the search-while-indexing scenario (text files) and at about 110-185 ms in the other short scenarios; `/health` p95 was 13 ms there and 20-28 ms in the others. Before document parsing moved to a worker thread it reached 0.57-0.69 s when a job started; the 360-page PDF case was measured again only at quick size (60 pages, 2026-11-24, below).
 - **Small re-index next to a big one:** 2-5x slower than alone, against 8-9x before (different run sizes).
 - **Aborted searches that still reached an external embedding service:** 0 of 191 now; 150 of 190 in the same short run before.
 - **Unexpected errors:** none in any run.
+
+Short runs of 2026-11-24 (`--quick`, scenarios 2, 4, 5 and 7). These check behaviour that does not depend on the machine's speed, with fake external services:
+
+- **External embedding service, `maxParallelRequests`:** at 1 the service never had more than 1 indexing call in flight and a 741-chunk re-index took 12.3 s; raised to 2 through the API while the server ran, it had 2 in flight and the same re-index took 7.6 s. Searches on a collection of that service, meanwhile: p50 0.44 s, p95 0.67 s (the fake service answers in 300 ms).
+- **Answer generation, chat service with `maxParallelRequests` 2:** the LLM never got more than 2 answers at once. With 8 clients asking in a loop (fake LLM: 1 s per answer), the others waited in RAGStation's queue (`generationQueueMs` p50 0.85 s, p95 3.8 s; 9 of 12 streamed queries showed `generation_queued`). With 8 queries at once and 12 s per answer, 6 were answered and 2 got `503 MODEL_BACKPRESSURE` (stage `generation_queued`, `Retry-After` 3 s) after their 30 s in the chat queue; those 2 never reached the LLM.
+- **Two tenants on one collection that is re-indexed:** 485 of 485 cross-tenant reads answered 403; uploading and deleting files of that collection during its job answered 409.
+- **A PDF being indexed** (60 pages at this size): `/health` p95 29 ms.
+- **Unexpected errors:** 0 of about 5,300 requests.
+- **The built-in model was much slower on that day** for reasons outside RAGStation: the model alone, without RAGStation, took 1.5-3.9 s for one search (about 0.24 s on 2026-11-21). Searches with it took 4-7 s at p50 and the main thread lagged up to about 1 s (when a re-index started next to 20 clients), roughly that same factor slower than on 2026-11-21. Those numbers describe the machine's state, so they are not compared with the ones above.
 
 The full table is in [operations.md](./operations.md#concurrency-model). Run `npm run test:load -- --quick` to measure your own machine; it uses its own backend, Chroma and data, and removes them afterwards.
 
@@ -107,7 +116,7 @@ The full table is in [operations.md](./operations.md#concurrency-model). Run `np
 
 - **Not zero delay.** The CPU, the built-in model and Chroma are physically shared: a search on a model that is indexing waits for the call that is running (a batch of 4 texts with the built-in model) and the calls ahead of it.
   - For large document sets or many users, use an external embedding service such as Ollama on a GPU or a cloud API.
-  - An external service's `maxParallelRequests` lets a service that serves requests in parallel take more indexing work.
+  - An external service's `maxParallelRequests` lets a service that serves requests in parallel take more indexing work, also from a single job.
 - **Load from outside RAGStation** on the same embedding service, or heavy CPU use by other programs on the same machine, is outside the scheduler's control.
 - **One backend process.** Rate limits, sessions and queues are kept in memory; horizontal scaling over several processes is not supported yet.
 - **Uploading or deleting documents** of a collection is refused (`409`) while that collection's own index job is queued or running, so a job always reads a stable set of files.

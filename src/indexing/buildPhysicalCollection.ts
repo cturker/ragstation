@@ -24,13 +24,33 @@ import { hashSourceFile } from "../ingestion/pipeline.js";
 import { INDEX_FORMAT_VERSION, indexFormatFingerprint } from "../ingestion/chunking.js";
 import { decideIndexMode, groupReusableFiles, normalizeEmbeddingEndpoint, type ReusableFile } from "./incremental.js";
 import type { ResolvedConfig } from "../config.js";
-import { connectionForTarget, documentEmbeddingBatchSize, embedDocumentBatch, getEmbeddings, type EmbeddingTarget } from "../embeddings/index.js";
+import { connectionForTarget, documentCallsAtOnce, documentEmbeddingBatchSize, embedDocumentBatch, getEmbeddings, type EmbeddingTarget } from "../embeddings/index.js";
 import { emitOperationalLog, type OperationalLogSink } from "../observability/logger.js";
 import { Document } from "@langchain/core/documents";
 
 const JOB_PHASE_COUNT = 6;
 /** Chunks embedded and then written together in step 5 (a slice is written only once it is fully embedded). */
 export const WRITE_SLICE_SIZE = 64;
+
+/**
+ * Runs `run(start)` for each slice start (0, size, 2 * size, ... below `total`), at most `limit()` at once. The limit is
+ * read before each slice starts, so a changed limit applies to the next one. The first error stops new slices; it is
+ * thrown once the slices already running have ended, so none of them still writes after the build failed.
+ */
+export async function runSlices(total: number, size: number, limit: () => number, run: (start: number) => Promise<void>): Promise<void> {
+  const running = new Set<Promise<void>>();
+  let failure: { error: unknown } | null = null;
+  for (let start = 0; start < total && !failure; start += size) {
+    while (running.size >= Math.max(1, limit())) await Promise.race(running);
+    if (failure) break;
+    const task: Promise<void> = run(start)
+      .catch((error: unknown) => { failure ??= { error }; })
+      .finally(() => { running.delete(task); });
+    running.add(task);
+  }
+  await Promise.all(running);
+  if (failure) throw (failure as { error: unknown }).error;
+}
 /** Step 5 progress events: at most one per this many ms, unless progress grew by PROGRESS_EVENT_MIN_GROWTH of the total. */
 export const PROGRESS_EVENT_MIN_INTERVAL_MS = 2000;
 export const PROGRESS_EVENT_MIN_GROWTH = 0.05;
@@ -439,7 +459,9 @@ export async function buildPhysicalCollection(input: {
 
     // The build embeds the chunks itself (the same instance and target the vector store uses), so it can report
     // progress while a slow model works. Per slice of WRITE_SLICE_SIZE chunks: embed in groups of the provider's
-    // batch size, then write the vectors. Same chunks, ids, order and stored vectors as vectorStore.addDocuments.
+    // batch size, then write the vectors. Same chunks, ids and stored vectors as vectorStore.addDocuments. On an
+    // external service, as many slices run at once as the service takes calls (its maxParallelRequests), so a single
+    // job uses what the service allows; the built-in model takes one slice at a time.
     const embeddings = embeddingsFactory(runtimeConfig, embeddingTarget);
     const groupSize = documentEmbeddingBatchSize(embeddingTarget.provider);
     const total = indexedChunks.length;
@@ -487,6 +509,9 @@ export async function buildPhysicalCollection(input: {
     let copied = 0;
     let embeddedCount = 0;
     let fellBack = 0;
+    // Chunks copied or embedded so far (all slices), and chunks written to the vector store.
+    let progressed = 0;
+    let written = 0;
     /** `count`: chunks done in step 5 (copied or embedded); it moves the progress bar. */
     const reportProgress = async (code: "CHUNKS_REUSED" | "CHUNKS_EMBEDDED" | "CHUNKS_WRITTEN", count: number) => {
       if (count >= total) return;
@@ -504,12 +529,12 @@ export async function buildPhysicalCollection(input: {
           ? `Copying unchanged chunks (${copied} of ${toCopy}).`
           : code === "CHUNKS_EMBEDDED"
             ? `Embedding chunks (${embeddedCount} of ${toEmbed}).`
-            : `Writing chunks into the vector store (${count} of ${total}).`,
+            : `Writing chunks into the vector store (${written} of ${total}).`,
         details: code === "CHUNKS_REUSED"
           ? { chunkCount: total, chunksCopied: copied }
           : code === "CHUNKS_EMBEDDED"
             ? { chunkCount: total, chunksEmbedded: embeddedCount }
-            : { chunkCount: total, chunksWritten: count },
+            : { chunkCount: total, chunksWritten: written },
         progress: {
           phase: 5,
           phaseCount: JOB_PHASE_COUNT,
@@ -520,11 +545,10 @@ export async function buildPhysicalCollection(input: {
       });
     };
 
-    for (let start = 0; start < total; start += WRITE_SLICE_SIZE) {
+    const processSlice = async (start: number): Promise<void> => {
       if (signal?.aborted) throw new Error("Build aborted");
       const slice = indexedChunks.slice(start, start + WRITE_SLICE_SIZE);
       const vectors: Array<number[] | undefined> = new Array(slice.length);
-      let done = 0;
       // Copied chunks: their stored text and vector, read from the active index by id (no model involved).
       const reusedInSlice = slice.flatMap((chunk, index) => {
         const info = reusedInfoOf.get(chunk);
@@ -547,7 +571,7 @@ export async function buildPhysicalCollection(input: {
           if (hit?.embedding) {
             vectors[index] = hit.embedding;
             copied += 1;
-            done += 1;
+            progressed += 1;
           } else {
             notCopied += 1;
           }
@@ -566,7 +590,7 @@ export async function buildPhysicalCollection(input: {
           });
         }
         if (signal?.aborted) throw new Error("Build aborted");
-        await reportProgress("CHUNKS_REUSED", start + done);
+        await reportProgress("CHUNKS_REUSED", progressed);
       }
       // The rest (and any copied chunk whose vector was not found) is embedded.
       const toEmbed = slice.map((_, index) => index).filter((index) => !vectors[index]);
@@ -578,18 +602,20 @@ export async function buildPhysicalCollection(input: {
         group.forEach((index, position) => {
           vectors[index] = embedded[position];
         });
-        done += group.length;
+        progressed += group.length;
         embeddedCount += group.length;
         if (signal?.aborted) throw new Error("Build aborted");
-        await reportProgress("CHUNKS_EMBEDDED", start + done);
+        await reportProgress("CHUNKS_EMBEDDED", progressed);
       }
       if (signal?.aborted) throw new Error("Build aborted");
       await vectorStore.addVectors(vectors as number[][], slice, {
         ids: slice.map((chunk) => `${chunk.metadata.documentId}:${chunk.metadata.chunkIndex}`),
       });
-      // The slice is fully embedded, so the written count equals the embedded count (percent never goes back).
-      await reportProgress("CHUNKS_WRITTEN", start + slice.length);
-    }
+      written += slice.length;
+      // The bar follows the chunks done (copied or embedded), so the percent never goes back.
+      await reportProgress("CHUNKS_WRITTEN", progressed);
+    };
+    await runSlices(total, WRITE_SLICE_SIZE, () => documentCallsAtOnce(embeddings), processSlice);
     if (fellBack > 0) {
       // Copies that were embedded instead do not count as reused.
       reusedChunkCount -= fellBack;

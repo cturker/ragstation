@@ -211,6 +211,15 @@ export async function embedDocumentBatch(
   return embeddings.embedDocuments(texts);
 }
 
+/**
+ * How many document batches one index job may have in flight: an external service's maxParallelRequests (live),
+ * 1 for the built-in model (it runs one call at a time anyway). The scheduler still enforces the service's limit
+ * across all jobs; this only lets a single job use what the service allows.
+ */
+export function documentCallsAtOnce(embeddings: Embeddings): number {
+  return embeddings instanceof OpenAICompatibleEmbeddings ? Math.max(1, embeddings.maxDocumentCalls) : 1;
+}
+
 export type ExternalEmbeddingQueueState = {
   target: { provider: "openai-compatible"; model: string; serviceId: string | null };
   status: EmbeddingSchedulerStatus;
