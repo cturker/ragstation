@@ -6,7 +6,7 @@ Every setting has a default, so the config file is optional. Settings come from 
 2. The YAML file [config/rag.config.yaml](../config/rag.config.yaml) (or the path in `RAG_CONFIG_PATH`). The shipped file lists every setting with its default value and a comment (a test keeps it equal to the schema defaults). If the file does not exist, the defaults are used and the server logs `No config file at ...`.
 3. Environment variables `RAG_*` (in Docker: the `.env` file next to `docker-compose.yml`). They are applied when the server or a CLI loads its config and are never written back to the YAML.
 
-The config is read at startup; restart the server after changing it (`docker compose restart backend`, or restart `npm run dev`).
+The config is read at startup; restart the server after changing it (`docker compose restart backend`, or restart `npm run dev`). Unknown keys stop the server with an error. A key that an earlier version had and this one removed stops it too, with a message naming the replacement (see [Changed in this version](./README.md#changed-in-this-version)).
 
 ## Settings and defaults
 
@@ -44,7 +44,7 @@ readiness:
   embeddingProbeText: Hello         # onboarding's test embedding
   chatProbeText: Reply with one short sentence.
 cleanup:
-  retentionMs: 3600000              # how long retired indexes are kept before deletion
+  retentionMs: 3600000              # how long retired indexes are kept before deletion (at least 300000 = 5 min)
 limits:                             # server-wide: they apply to every tenant
   queueTimeoutMs: 30000             # longest wait in a queue (embedding model, not a first model load; or a chat service): 503 MODEL_BACKPRESSURE + Retry-After
   maxConcurrentIndexJobs: 2         # index jobs running at once; more wait in a queue (status queued)
@@ -120,7 +120,7 @@ Onboarding is the interactive way to write the config when you run the backend w
 By default it asks only the main choices:
 
 - the embedding provider for new collections (and, for `openai-compatible`, the base URL, model and API key); an external service is checked and runs one test embedding, a built-in model is only reported (it downloads on the first indexing)
-- whether to enable a chat model for answer generation (and its base URL, model and API key); it is checked and answers one test prompt
+- whether to enable a chat model for answer generation (and its base URL, model, API key and `chat.maxParallelRequests`: how many answers that LLM server generates at once; RAGStation cannot check it); it is checked and answers one test prompt
 - whether to enable admin auth (session secret, first admin user and password; only a scrypt hash of the password is saved)
 
 Every other setting is kept. Flags:
@@ -136,4 +136,4 @@ It does not create, edit, index or monitor collections (use the admin panel or t
 
 ## Running on another machine
 
-Paths inside the project are stored relative to the project root (for example `collectionDefaults.sourcePath: data` and collection source paths such as `data/my-docs`), so you can clone or move the repo anywhere and run it from the project root. Collections that still point at an absolute path inside the project are rewritten to relative paths when the server starts. Paths outside the project stay absolute.
+Paths inside the project are stored relative to the project root (for example `collectionDefaults.sourcePath: data` and collection source paths such as `data/my-docs`), so you can clone or move the repo anywhere and run it from the project root. New collection source paths inside the project are stored relative; paths outside the project stay absolute.

@@ -71,7 +71,7 @@ Every part of this is visible through the API. The admin panel only displays it.
 |---|---|
 | Where a search's time went | `timings` on every retrieve and query response: `queueMs`, `embeddingMs`, `searchMs`, `generationQueueMs`, `generationMs`, `totalMs` |
 | What a request is doing right now | send `Accept: text/event-stream` and read the `stage` events: `queued` (with `waitingFor`: `indexing`, `other_requests` or `model_loading`), `embedding`, `searching`, `generation_queued`, `generating`; then one `result` or `error` event with the normal body |
-| How far an index job is | `GET /v1/admin/jobs/:id`: `progress` with step, `stage` (`embedding` / `writing`), `itemsCompleted` of `itemsTotal` chunks and `updatedAt`; on the job itself `queuePosition` while it waits, and `mode`, `fullReason` and reuse counts for incremental re-index |
+| How far an index job is | `GET /v1/admin/jobs/:id`: `progress` with step, `stage` (`copying` / `embedding` / `writing`), `itemsCompleted` of `itemsTotal` (`unit`: chunks) and `updatedAt`; on the job itself `queuePosition` while it waits, and `mode`, `fullReason` and reuse counts for incremental re-index |
 | What the server is busy with | `GET /v1/admin/runtime`: queues per embedding model or service (with each service's `maxParallelRequests` and calls in flight), running and queued jobs, answers in progress and waiting per chat service, and the process's CPU, memory and event loop lag |
 | The settings in force | `GET /v1/admin/server-info` → `limits` (value, source and env variable of each) |
 
@@ -93,10 +93,10 @@ data: {"question":"…","sources":[…],"timings":{"queueMs":409,"embeddingMs":2
 
 ## Measured
 
-These numbers come from `npm run test:load` on one development machine with 12 logical cores and the built-in model. They show the shape, not a promise for other hardware, and only runs of the same size are compared directly.
+These numbers come from `npm run test:load` on one development machine with 12 logical cores and the built-in model, in runs of 2026-11-21. They show the shape, not a promise for other hardware, and only runs of the same size are compared directly. Later changes have not been measured yet; the next short measurement updates them.
 
 - **Search on another collection while one is indexed** (short run: 4 clients, a 250-chunk re-index): about 0.62-0.67 s at p50 and 0.96-1.05 s at p95 now, against 0.88-0.94 s and 1.9-2.2 s with the same run before the thread and batch-size changes. The heavier baseline from before all of this work (10 clients, 1100 chunks) had about 1 s at p50 and 1.7 s at p95.
-- **Main thread:** the event loop lag peaked at 62 ms in the current short run with text files. Before document parsing moved to a worker thread it reached 0.57-0.69 s when a job started; the 360-page PDF case has not been measured again since.
+- **Main thread:** the event loop lag peaked at 62 ms in the current short run of the search-while-indexing scenario (text files) and at about 110-185 ms in the other short scenarios; `/health` p95 was 13 ms there and 20-28 ms in the others. Before document parsing moved to a worker thread it reached 0.57-0.69 s when a job started; the 360-page PDF case has not been measured again since.
 - **Small re-index next to a big one:** 2-5x slower than alone, against 8-9x before (different run sizes).
 - **Aborted searches that still reached an external embedding service:** 0 of 191 now; 150 of 190 in the same short run before.
 - **Unexpected errors:** none in any run.

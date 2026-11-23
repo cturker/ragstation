@@ -17,7 +17,7 @@ Who it is for:
 
 ![RAGStation features: multi-collection management, per-collection embedding models, web admin panel, built-in or external embeddings, REST API for apps and agents, and optional grounded answers](assets/brand/github-feature-highlights-1536x1024.png)
 
-**Many collections, many users, one server.** Each collection is isolated, with its own documents, index and embedding model. A re-index builds the new version next to the active one, so search keeps working, and an incremental re-index embeds only the files that changed. Searches go ahead of indexing work and are merged into shared model calls, index jobs wait in a queue, and tenants take turns for capacity. Every request reports where its time went (`timings`, and live stages with `Accept: text/event-stream`), and `GET /v1/admin/runtime` shows what the server is busy with. Details, measured numbers and limits: [docs/concurrency.md](docs/concurrency.md).
+**Many collections, many users, one server.** Each collection is isolated, with its own documents, index and embedding model. A re-index builds the new version next to the active one, so search keeps working, and an incremental re-index embeds only the files that changed. Searches go ahead of indexing work and are merged into shared model calls, index jobs wait in a queue and take turns batch by batch, and tenants take turns for answer generation. Every request reports where its time went (`timings`, and live stages with `Accept: text/event-stream`), and `GET /v1/admin/runtime` shows what the server is busy with. Details, measured numbers and limits: [docs/concurrency.md](docs/concurrency.md).
 
 The guide below goes from the quickest start to the more advanced setups. Stop at the level you need.
 

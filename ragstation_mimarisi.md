@@ -44,7 +44,7 @@ Bu repo Vanilla RAG'i backend olarak şu prensiplerle kuruyor:
 - İndeksleme akışı ile query akışı birbirinden ayrılıyor.
 - LangChain, retrieval ve model entegrasyon katmanı olarak kullanılıyor.
 - Chroma, vector store olarak kullanılıyor.
-- Embedding'ler LangChain `Embeddings` arayüzü üzerinden iki provider'dan birinden gelir: `builtin` (varsayılan; `onnx-community/embeddinggemma-2-ONNX`, q8, tokenizer ile ~346 MB, transformers.js v4 ile backend process'i içinde CPU'da çalışır, ilk kullanımda `embedding.cacheDir` klasörüne bir kez indirilir; harici servis gerekmez) veya `openai-compatible` (`OpenAIEmbeddings` ile herhangi bir OpenAI uyumlu `/v1/embeddings` API'si: Ollama `http://localhost:11434/v1`, OpenAI, LM Studio, vLLM...). Backend artık Ollama'ya bağımlı değildir; Ollama sadece `openai-compatible` provider'ın (veya chat LLM'in) olası hedeflerinden biridir.
+- Embedding'ler LangChain `Embeddings` arayüzü üzerinden iki provider'dan birinden gelir: `builtin` (varsayılan; `onnx-community/embeddinggemma-2-ONNX`, q8, tokenizer ile ~346 MB, transformers.js v4 ile backend process'i içinde CPU'da çalışır, ilk kullanımda `embedding.cacheDir` klasörüne bir kez indirilir; harici servis gerekmez) veya `openai-compatible` (projenin kendi `OpenAICompatibleEmbeddings` istemcisi ile herhangi bir OpenAI uyumlu `/v1/embeddings` API'si: Ollama `http://localhost:11434/v1`, OpenAI, LM Studio, vLLM...). Backend artık Ollama'ya bağımlı değildir; Ollama sadece `openai-compatible` provider'ın (veya chat LLM'in) olası hedeflerinden biridir.
 - Cevap üretimi (generation) opsiyoneldir: chat LLM, LangChain `ChatOpenAICompletions` (`@langchain/openai`) ile herhangi bir OpenAI uyumlu chat completions API'sine (Ollama `http://localhost:11434/v1`, LM Studio, vLLM, OpenAI, OpenRouter...) bağlanır. Chat LLM koleksiyona değil tenant'a aittir: `/query`'yi tenant'ın seçimi (`/v1/admin/chat-settings`: bir chat servisi ya da `server` + model) yanıtlar; seçim yoksa `.env` / config'teki salt okunur `server` chat LLM'i (`RAG_CHAT_*`), o da yoksa hiçbiri (retrieve-only). Chat servisleri (`/v1/admin/chat-services`) embedding servisleriyle aynı API sözleşmesini ve ortak route kodunu kullanır; seçilen servis silinmişse başka bir servise düşülmez, `/query` sebebiyle birlikte `503 CHAT_NOT_CONFIGURED` döner. Varsayılan (shipped) config retrieve-only'dir.
 - Konfigürasyon merkezi bir `config` objesi ile yönetiliyor.
 
@@ -333,7 +333,7 @@ Maksat:
 - Seçilen mantıksal (logical) koleksiyon üzerinden kullanıcı sorusunu alıp retrieval + generation akışını çalıştırmak
 - Sonucu answer + sources şeklinde JSON olarak döndürmek
 
-Bu endpoint opsiyoneldir: global chat LLM yapılandırılmamışsa (varsayılan) body doğrulamasından ve koleksiyon lookup'ından önce `503 CHAT_NOT_CONFIGURED` döner (`Retry-After` header'ı yoktur; bu geçici bir yük değil, bir konfigürasyon durumudur). Bu durumda istemci `/retrieve` kullanmalıdır.
+Bu endpoint opsiyoneldir: tenant'ın seçtiği ya da sunucunun chat LLM'i yoksa (varsayılan) body doğrulamasından ve koleksiyon lookup'ından önce `503 CHAT_NOT_CONFIGURED` döner (`Retry-After` header'ı yoktur; bu geçici bir yük değil, bir konfigürasyon durumudur). Bu durumda istemci `/retrieve` kullanmalıdır.
 
 Girdi:
 
@@ -439,7 +439,7 @@ Aşağıdaki API rotaları Çoklu-Koleksiyon (Multi-Collection) konsepti gereği
 - `POST /v1/admin/collections`: Zod doğrulamasından geçerek yeni bir logical koleksiyon metadata'sı yaratır (Henüz endekslemez). Body'de opsiyonel `embeddingProvider` (`builtin` | `openai-compatible`) ve `embeddingModel` alanları vardır; verilmezse yapılandırılmış varsayılan kullanılır. Varsayılandan farklı bir provider model olmadan seçilirse `builtin` kendi varsayılan built-in modelini alır, `openai-compatible` ise açık bir model ister (`422 UNAVAILABLE_MODEL`).
 - `PATCH /v1/admin/collections/:collectionId`: Varolan bir koleksiyonun yapılandırmasını günceller (embedding provider/modeli, metrikler vb.). `embeddingProvider` ve `embeddingModel` reindex'e bağlı alanlardır: değişiklik index snapshot'ında (`embeddingProvider` artık snapshot'ın parçasıdır) `reindex_required` üretir. Koleksiyonların chat modeli yoktur; body'de `chatModel` gönderilirse `400 INVALID_REQUEST_BODY` döner.
 - Create ve reindex preflight'ı sadece embedding'i kontrol eder ve hiçbir zaman model indirmez veya embedding çalıştırmaz: `builtin` için sadece katalog kontrolü yapılır (henüz indirilmemiş model sorun değildir, indexing başında indirilir); `openai-compatible` için `embedding.baseUrl` yapılandırılmış mı diye bakılır ve ücretsiz bir `GET {baseUrl}/models` isteği atılır. Hata kodları: `422 UNAVAILABLE_MODEL` (model yok, built-in katalog dışı model ya da servisin sunmadığı model; `details.availableModels`), `422 EMBEDDING_PROVIDER_NOT_CONFIGURED`, `503 EMBEDDING_PROVIDER_UNREACHABLE` (`details.embeddingBaseUrl`). Eski `OLLAMA_UNREACHABLE` kodu kaldırılmıştır.
-- `GET /v1/admin/config/defaults`: Create formu için default'ları (`modelDefaults.embeddingProvider`, `modelDefaults.embeddingModel`; sadece yeni koleksiyonlar için) ve salt okunur global chat LLM durumunu (`chat: { enabled, baseUrl, model, apiKeyConfigured }`) döner; API key asla dönmez.
+- `GET /v1/admin/config/defaults`: Create formu için default'ları (`modelDefaults.embeddingProvider`, `modelDefaults.embeddingModel`; sadece yeni koleksiyonlar için) ve sunucunun salt okunur chat LLM durumunu (`chat: { enabled, baseUrl, model, apiKeyConfigured }`; tenant'lar kendi seçimini `/v1/admin/chat-settings` ile yapar) döner; API key asla dönmez.
 - `GET /v1/admin/models`: Provider bazlı embedding model önerileri: `{ default, providers: { builtin: { models, cacheDir } }, embeddingServices: [{ id, name, reachable, models }], defaultEmbeddingServiceId, chatServices }`. Built-in modeller sabit katalogdan, her embedding servisinin modelleri kendi `GET /models` listesinden gelir.
 - `POST /v1/admin/collections/:collectionId/reindex`: O koleksiyon için arka planda asenkron çalışacak, eski veriyi kesintiye uğratmadan yeni bir fiziksel tabloya (`rag_tenant_..._version`) data yazacak olan `Index Job`'u tetikler. Job, koleksiyonun kaydedilmiş embedding çiftiyle (`targetEmbeddingProvider` / `targetEmbeddingModel`) build eder; başarılı swap bu çifti `activeEmbeddingProvider` / `activeEmbeddingModel` olarak kaydeder.
 - `GET /v1/admin/jobs/:jobId`: İlgili işin durumunu döner.
@@ -455,9 +455,9 @@ Teorik rol:
 Repodaki implementasyon:
 
 - Bu katman [src/rag.ts](src/rag.ts) içindedir.
-- `answerQuestion(question, { collectionName, retrievalK, runtimeConfig, embeddingProvider, embeddingModel, retrievalDistanceThreshold, context, abortSignal })` bu mimarinin ana generation orkestrasyon fonksiyonudur. Chat modeli parametre değildir; global `runtimeConfig.chat` kullanılır.
+- `answerQuestion(question, { collectionName, retrievalK, runtimeConfig, embeddingProvider, embeddingModel, retrievalDistanceThreshold, context, abortSignal })` bu mimarinin ana generation orkestrasyon fonksiyonudur. Chat LLM `chatTarget` parametresiyle gelir: router onu `resolveChatTarget` ile çözer (tenant'ın seçimi, yoksa sunucunun chat LLM'i).
 - `retrieveSources(question, { collectionName, k, runtimeConfig, embeddingProvider, embeddingModel, retrievalDistanceThreshold, context, abortSignal })` retrieval katmanını ayrı yardımcı olarak açar.
-- Embedding istemcisi [src/embeddings/](src/embeddings/) altındadır: `getEmbeddings(runtimeConfig, { provider, model })` `builtin` için kendi `BuiltinEmbeddings` sınıfını ([src/embeddings/builtin.ts](src/embeddings/builtin.ts); transformers.js v4, CPU, query prefix'i `task: search result | query: `, doküman prefix'i `title: none | text: `), `openai-compatible` için `OpenAIEmbeddings` döndürür; ikisi de LangChain `Embeddings` arayüzündedir. Built-in model kataloğu [src/embeddings/models.ts](src/embeddings/models.ts) içindedir. Chat ve embedding, OpenAI uyumlu servis kontrollerini [src/providers/openaiCompatible.ts](src/providers/openaiCompatible.ts) üzerinden paylaşır.
+- Embedding istemcisi [src/embeddings/](src/embeddings/) altındadır: `getEmbeddings(runtimeConfig, { provider, model })` `builtin` için kendi `BuiltinEmbeddings` sınıfını ([src/embeddings/builtin.ts](src/embeddings/builtin.ts); transformers.js v4, CPU, query prefix'i `task: search result | query: `, doküman prefix'i `title: none | text: `), `openai-compatible` için projenin kendi `OpenAICompatibleEmbeddings` sınıfını ([src/embeddings/openaiCompatibleEmbeddings.ts](src/embeddings/openaiCompatibleEmbeddings.ts); LangChain'in `OpenAIEmbeddings`'i çağrı başına iptal sinyali alamadığı için) döndürür; ikisi de LangChain `Embeddings` arayüzündedir. Built-in model kataloğu [src/embeddings/models.ts](src/embeddings/models.ts) içindedir. Chat ve embedding, OpenAI uyumlu servis kontrollerini [src/providers/openaiCompatible.ts](src/providers/openaiCompatible.ts) üzerinden paylaşır.
 
 Bu katman sırayla şunları yapar:
 
@@ -615,8 +615,8 @@ Bir istemci `POST /v1/rag/collections/:collectionId/query` çağırdığında bu
 7. Chunk'lar `distanceScore` alanı ile sıralanır ve collection threshold üstündekiler elenir.
 8. Hiç chunk kalmazsa `422 NO_RELEVANT_CONTEXT` hatası döner.
 9. Chunk'lar prompt içinde birleştirilir (`chat.maxContextTokens` ayarlıysa bu bütçeye sığacak kadarı).
-10. Soru + system prompt, `ChatOpenAICompletions` üzerinden global chat LLM'e verilir.
-11. Model cevabı alınır ve boş cevap / yasaklı fallback / no-answer sinyali backend tarafından doğrulanır.
+10. Soru + system prompt, `ChatOpenAICompletions` üzerinden tenant'ın chat LLM'ine (seçimi yoksa sunucununkine) verilir; chat servisinin `maxParallelRequests` sınırı aşılırsa istek RAGStation'ın sırasında bekler.
+11. Model cevabı alınır ve boş cevap / no-answer sinyali backend tarafından doğrulanır.
 12. Başarılıysa `{ answer, distanceScoreThreshold, sources, collectionId, collectionDisplayName, activeVersion, chatModel, embeddingProvider, embeddingModel }` JSON cevabı döner; başarısızsa typed hata üretilir (chat API hataları `CHAT_PROVIDER_UNREACHABLE` / `CHAT_PROVIDER_ERROR`).
 
 Bu akışta backend'in görevi, retrieval ile LLM arasında bir bağlam kontratı oluşturmaktır.
@@ -874,16 +874,16 @@ Dolayısıyla readiness implement edilmiştir; fakat gerçek RAG çağrısına d
 
 Her re-index, koleksiyonun `sourcePath` klasöründeki (alt klasörler dahil) desteklenen tüm dosyaları (`txt`, `md`, `pdf`, `doc`, `docx`) endeksler; örnekleme (sample) limiti yoktur. Registry SQLite dosyası kaynak klasörde olsa bile atlanır.
 
-### 11.6 Incremental indexing yok
+### 11.6 Artımlı (incremental) re-index
 
-Her re-index işlemi yeni bir fiziksel koleksiyonu sıfırdan build eder.
+Her re-index yeni bir fiziksel koleksiyon build eder, ama varsayılan olarak artımlıdır (`mode: "auto"`, [src/indexing/incremental.ts](src/indexing/incremental.ts)): yolu ve SHA-256'sı değişmemiş dosyaların chunk'ları ve vektörleri aktif indeksten kopyalanır, yalnızca değişen ve yeni dosyalar okunup embed edilir. Embedding (provider, model, servis ya da adresi), chunk ayarları, mesafe ölçüsü veya okuma/chunk'lama parmak izi değiştiyse ya da aktif indeks eksik okunursa iş tam yeniden kurulur ve nedeni `fullReason` alanına yazılır; `mode: "full"` (CLI'da `--full`) her şeyi baştan yapar.
 
 Bu şu anlama gelir:
 
-- Backend basit
-- Ama incremental update yerine full rebuild tercih edildiği için operasyonel maliyet daha yüksektir
+- Tek dosya değişince re-index o dosyanın süresi + bir Chroma kopyası kadar sürer
+- Kopyalama sonucu tam re-index ile birebir aynıdır (id, metin, metadata, vektör); bunu testler sınar
 
-Vanilla RAG için kabul edilebilir. Ancak aktif koleksiyon yerinde silinmez; tüm işlemler yeni yaratılan versiyonlu fiziksel koleksiyon (zero-downtime pointer swap) üzerine inşa edilir, başarı halinde pointer değişir ve eski hedef `cleanup.retentionMs` sonrasında otomatik temizlenir.
+Aktif koleksiyon yerinde silinmez; tüm işlemler yeni yaratılan versiyonlu fiziksel koleksiyon (zero-downtime pointer swap) üzerine inşa edilir, başarı halinde pointer değişir ve eski hedef `cleanup.retentionMs` sonrasında otomatik temizlenir.
 
 ### 11.7 API hardening durumu
 
@@ -893,7 +893,7 @@ Vanilla RAG için kabul edilebilir. Ancak aktif koleksiyon yerinde silinmez; tü
 - auth/tenant (hazırlık var, sahte olarak `default` tenant çalışıyor)
 - versioning (`/v1` endpointleri aktif)
 - structured logging (HTTP, query/retrieve, admin reindex/job, index build/job runner ve cleanup akışları aynı event shape'i kullanır)
-- concurrency & backpressure (Embeddings ve generation için asenkron semaphore mekanizması eklendi)
+- concurrency & backpressure (embedding'ler için hedef başına zamanlayıcı: sorgular önce ve birleştirilerek, indeksleme işleri sırayla, servis başına `maxParallelRequests`; generation için chat servisi başına semafor; bekleme `limits.queueTimeoutMs` ile sınırlı)
 - payload limit (`1mb` JSON sınır aşımında HTML yerine düzgün `413` hatası dönülüyor)
 - request rate limiter (`tenantId:userId:collectionId:operation` anahtarıyla `429 RATE_LIMIT_EXCEEDED`)
 - timings contract (her retrieve/query response `timings` döndürür)
@@ -938,15 +938,15 @@ Kayıp:
 
 Seçilen yol:
 
-- koleksiyonu silip baştan yazmak
+- her re-index yeni bir versiyon kurar (blue/green), ama değişmemiş dosyaları aktif versiyondan kopyalar (artımlı); uygunluk koşulları tutmazsa tam yeniden kurulur
 
 Kazanç:
 
-- deterministik ve sade ingestion
+- deterministik sonuç (artımlı sonuç tam re-index ile aynıdır) ve büyük koleksiyonlarda kısa re-index
 
 Kayıp:
 
-- veri büyüdükçe maliyetli
+- uygunluk kuralları (embedding, chunk ayarları, okuma/chunk'lama parmak izi) bakım ister; okuma veya chunk'lama davranışı değişince `INDEX_FORMAT_VERSION` artırılmalıdır
 
 ### Trade-off 4: Lokal model bağımlılığı vs taşınabilirlik
 

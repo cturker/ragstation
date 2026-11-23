@@ -213,7 +213,7 @@ curl.exe -s `
   "$BASE_URL/v1/admin/config/defaults"
 ```
 
-Use this response to show the backend defaults in the create form before the user saves anything. Its `chat` object (`enabled`, `baseUrl`, `model`, `apiKeyConfigured`) describes the global, optional chat LLM; it is read-only and not part of the collection form.
+Use this response to show the backend defaults in the create form before the user saves anything. Its `chat` object (`enabled`, `baseUrl`, `model`, `apiKeyConfigured`) describes the optional server chat LLM from .env / config (each tenant can choose its own with `PUT /v1/admin/chat-settings`); it is read-only and not part of the collection form.
 
 ### Inspect model discovery for the create form
 

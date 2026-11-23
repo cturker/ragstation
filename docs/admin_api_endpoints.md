@@ -411,6 +411,7 @@ Example `422` response:
   "error": "Request failed",
   "code": "UNAVAILABLE_MODEL",
   "message": "Collection cannot be created. Embedding model 'bge-m3' is not offered by the embedding service.",
+  "status": 422,
   "requestId": "req_123",
   "details": {
     "embeddingProvider": "openai-compatible",

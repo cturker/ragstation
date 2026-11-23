@@ -163,6 +163,7 @@ type ApiError = {
   error: string;
   code: string;
   message: string;
+  status: number; // the HTTP status, also inside a text/event-stream "error" event (whose response status is 200)
   requestId?: string;
   details?: Record<string, unknown>;
 };

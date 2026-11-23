@@ -7,8 +7,9 @@ info:
     This spec covers the versioned public RAG API, admin API, job API, and the
     system health/readiness endpoints. Admin auth is opt-in and uses a signed
     session cookie plus short-lived action tokens for protected mutations.
-    Answer generation (/query) is optional: it needs a single global chat LLM reached through any
-    OpenAI-compatible chat completions API. Without one the backend is retrieve-only (retrieve and
+    Answer generation (/query) is optional: it uses the tenant's chosen chat LLM (a chat service and
+    model, PUT /v1/admin/chat-settings), else the server chat LLM from .env / config, reached through
+    any OpenAI-compatible chat completions API. Without one the backend is retrieve-only (retrieve and
     indexing work, /query returns 503 CHAT_NOT_CONFIGURED). Embeddings come from one of two
     providers: builtin (default; an ONNX model running inside the backend on CPU, downloaded once on
     first use) or openai-compatible (any OpenAI-compatible /v1/embeddings API such as Ollama, OpenAI,
@@ -243,8 +244,9 @@ paths:
       operationId: queryCollection
       summary: Retrieve context, generate a grounded answer, and return model metadata
       description: >-
-        Answer generation is optional. It uses the single global chat LLM (any OpenAI-compatible chat
-        completions API, e.g. Ollama /v1, LM Studio, vLLM, OpenAI, OpenRouter). Without a configured chat LLM
+        Answer generation is optional. It uses the tenant's chosen chat LLM, else the server chat LLM from
+        .env / config (any OpenAI-compatible chat completions API, e.g. Ollama /v1, LM Studio, vLLM, OpenAI,
+        OpenRouter). Without a chat LLM
         the backend is retrieve-only and this endpoint returns 503 CHAT_NOT_CONFIGURED before validating the
         body or looking up the collection. The answer is grounded only in the retrieved context and written in
         the language of the question.
@@ -858,6 +860,12 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ReindexAcceptedResponse"
+        "400":
+          description: INVALID_REQUEST_BODY - the body has an unknown field or a mode other than "auto" / "full".
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiErrorResponse"
         "401":
           $ref: "#/components/responses/ApiError"
         "403":
@@ -2954,8 +2962,8 @@ components:
         queueMs:
           type: integer
           description: >-
-            Waiting before the query embedding started: a free embedding slot, the built-in model loading, or the
-            model's queue (an indexing batch or other searches ahead).
+            Waiting before the query embedding started: the built-in model loading, or the model's queue (an
+            indexing batch or other searches ahead).
         embeddingMs:
           type: integer
         searchMs:
@@ -2963,7 +2971,9 @@ components:
           description: The vector search in Chroma.
         totalMs:
           type: integer
-          description: The whole request, including the checks before the stages above.
+          description: >-
+            The whole request, from its arrival: the collection and readiness checks before the stages above
+            included.
     QueryTimings:
       allOf:
         - $ref: "#/components/schemas/RetrievalTimings"

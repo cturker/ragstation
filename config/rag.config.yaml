@@ -67,7 +67,7 @@ readiness:
   chatProbeText: Reply with one short sentence.
 
 cleanup:
-  # How long retired physical collections are kept after a re-index swap, in ms.
+  # How long retired physical collections are kept after a re-index swap, in ms (at least 300000 = 5 minutes).
   retentionMs: 3600000
 
 # Server-wide limits: they apply to every tenant (shown read-only in GET /v1/admin/server-info and the panel).

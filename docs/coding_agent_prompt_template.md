@@ -102,7 +102,7 @@ Non-negotiable backend rules:
 - Use public RAG endpoints for end-user interactions and admin endpoints for editable settings.
 - Use GET /v1/rag/collections/:collectionId/ready as the capability gate for query and retrieve.
 - If the UI includes a create form, load `GET /v1/admin/config/defaults` and `GET /v1/admin/models` before rendering backend defaults or autocomplete suggestions.
-- Collections have no chat model field; the optional chat LLM is global and read-only (`chat` in `GET /v1/admin/config/defaults`).
+- Collections have no chat model field; the optional chat LLM is chosen per tenant (`PUT /v1/admin/chat-settings`), else the read-only server chat LLM (`chat` in `GET /v1/admin/config/defaults`).
 - Reindex is asynchronous and returns 202.
 - If admin auth is enabled, use cookie-backed admin sessions and short-lived action tokens for protected admin mutations.
 - Delete and cancel endpoints return 204 with no JSON body.

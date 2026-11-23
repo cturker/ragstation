@@ -544,7 +544,7 @@ Every `retrieve` and `query` response has `timings` (milliseconds), so a client 
 | `searchMs` | The vector search in Chroma |
 | `generationQueueMs` | `query` only: waiting in RAGStation's queue for the chat service (more requests than its `maxParallelRequests`) |
 | `generationMs` | `query` only: generating the answer, as long as the LLM server takes (including any wait inside it) |
-| `totalMs` | The whole request, including the checks before these stages |
+| `totalMs` | The whole request, from its arrival: the collection and readiness checks before these stages included |
 
 The same `timings` are written to the operational log (`details.timings`).
 

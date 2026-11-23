@@ -13,7 +13,7 @@
 # POST /v1/admin/collections/<id>/files); they are stored in ./data/collections.
 # Optional config file: ./config/rag.config.yaml (every setting has a default; after editing it, run
 # `docker compose restart backend`).
-# Settings go in a .env file next to this file (.env.example in the repository lists every variable):
+# Settings go in a .env file next to this file (.env.example in the repository lists them):
 #   BACKEND_HOST_PORT / CHROMA_HOST_PORT   host ports (default 3010 / 8000)
 #
 # Embedding services: add them in the admin panel (Embedding services) without editing this file or

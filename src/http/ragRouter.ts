@@ -130,6 +130,7 @@ export function createRagRouter(deps: AppDependencies, runtimeConfig: ResolvedCo
   // With `Accept: text/event-stream` the work is streamed: stage events, then one result or error event.
   // Errors found before the work starts (body, access, readiness) are normal HTTP errors in both modes.
   router.post("/collections/:collectionId/retrieve", requireRegistry, async (req, res, next) => {
+    const requestStartedAt = Date.now();
     let stream: StageStream | null = null;
     try {
       const parsed = retrieveSchema.safeParse(req.body);
@@ -173,6 +174,7 @@ export function createRagRouter(deps: AppDependencies, runtimeConfig: ResolvedCo
         onStage: stream?.stage,
         // resolveCollection already checked that the active physical collection is readable in Chroma.
         collectionVerified: true,
+        requestStartedAt,
       });
       const publicResult = result;
 
@@ -199,6 +201,7 @@ export function createRagRouter(deps: AppDependencies, runtimeConfig: ResolvedCo
   }).strict();
 
   router.post("/collections/:collectionId/query", requireRegistry, async (req, res, next) => {
+    const requestStartedAt = Date.now();
     let stream: StageStream | null = null;
     try {
       const context = res.locals.requestContext as RequestContext;
@@ -249,6 +252,7 @@ export function createRagRouter(deps: AppDependencies, runtimeConfig: ResolvedCo
         onStage: stream?.stage,
         // resolveCollection already checked that the active physical collection is readable in Chroma.
         collectionVerified: true,
+        requestStartedAt,
       });
       const { chatModel, chatServiceId, embeddingProvider, embeddingModel, ...publicResult } = result;
 

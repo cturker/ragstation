@@ -648,10 +648,12 @@ export async function retrieveSources(
      * the check is not repeated (one Chroma round-trip less per request).
      */
     collectionVerified?: boolean;
+    /** When the HTTP request started: timings.totalMs then also counts the checks done before this call. */
+    requestStartedAt?: number;
   },
 ): Promise<RetrievalResult & { timings: RetrievalTimings }> {
   const runtimeConfig = options.runtimeConfig;
-  const startedAt = Date.now();
+  const startedAt = options.requestStartedAt ?? Date.now();
   const k = options.k ?? runtimeConfig.retrievalK;
   const settings = resolveCollectionRuntimeSettings(runtimeConfig, {
     embeddingProvider: options.embeddingProvider,
@@ -841,6 +843,8 @@ export async function answerQuestion(question: string, options: {
   onStage?: StageListener;
   /** See retrieveSources: the physical collection was already checked. */
   collectionVerified?: boolean;
+  /** See retrieveSources: totalMs counts from the start of the HTTP request. */
+  requestStartedAt?: number;
 }): Promise<{
   answer: string;
   embeddingProvider: EmbeddingProvider;
@@ -853,7 +857,7 @@ export async function answerQuestion(question: string, options: {
   timings?: QueryTimings;
 }> {
   const runtimeConfig = options.runtimeConfig;
-  const startedAt = Date.now();
+  const startedAt = options.requestStartedAt ?? Date.now();
   const chatTarget = options.chatTarget ?? serverChatTarget(runtimeConfig);
   if (!isChatTargetReady(chatTarget)) {
     throw new RagQueryError("CHAT_NOT_CONFIGURED", chatNotConfiguredMessage(chatTarget), 503);
