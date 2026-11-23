@@ -196,7 +196,42 @@ export function readConfigFile(configPath = defaultConfigPath): unknown {
   }
 }
 
+/**
+ * Settings removed in this version, with what replaces them. A config file that still has one fails with one message
+ * that names them all (instead of zod's bare "Unrecognized key"); they are not translated.
+ */
+const REMOVED_CONFIG_KEYS: ReadonlyArray<{ path: [string, string]; replacement: string }> = [
+  { path: ["limits", "maxConcurrentEmbeddings"], replacement: "nothing: searches are queued and merged per embedding model; bound the wait with limits.queueTimeoutMs" },
+  { path: ["limits", "maxConcurrentGenerations"], replacement: "the chat service's maxParallelRequests (RAG_CHAT_MAX_PARALLEL_REQUESTS / chat.maxParallelRequests for the server one)" },
+  { path: ["limits", "maxConcurrentDocumentBatches"], replacement: "the embedding service's maxParallelRequests (RAG_EMBEDDING_MAX_PARALLEL_REQUESTS / embedding.maxParallelRequests for the server one)" },
+  { path: ["rateLimit", "enabled"], replacement: "rateLimit.maxRequestsPerMinute (0 = off)" },
+  { path: ["rateLimit", "windowMs"], replacement: "rateLimit.maxRequestsPerMinute (the window is always one minute)" },
+  { path: ["rateLimit", "maxRequestsPerWindow"], replacement: "rateLimit.maxRequestsPerMinute" },
+  { path: ["observability", "includeDebugTimings"], replacement: "nothing: every retrieve and query response has timings" },
+  { path: ["collectionDefaults", "ozelgeDataPath"], replacement: "nothing (removed)" },
+  { path: ["collectionDefaults", "indexSampleSize"], replacement: "nothing (removed)" },
+];
+
+function removedConfigKeysIn(rawConfig: unknown): string[] {
+  if (!rawConfig || typeof rawConfig !== "object") return [];
+  const found: string[] = [];
+  for (const { path: [section, key], replacement } of REMOVED_CONFIG_KEYS) {
+    const sectionValue = (rawConfig as Record<string, unknown>)[section];
+    if (sectionValue && typeof sectionValue === "object" && Object.hasOwn(sectionValue, key)) {
+      found.push(`- ${section}.${key}: removed; use ${replacement}`);
+    }
+  }
+  return found;
+}
+
 export function parseConfig(rawConfig: unknown, configPath = defaultConfigPath): RawConfig {
+  const removed = removedConfigKeysIn(rawConfig);
+  if (removed.length > 0) {
+    throw new Error(
+      `Invalid config file at ${configPath}: it has settings that this version removed:\n${removed.join("\n")}\n`
+      + "Delete them (see docs/README.md, \"Changed in this version\").",
+    );
+  }
   const parsedConfig = configSchema.safeParse(rawConfig);
 
   if (!parsedConfig.success) {

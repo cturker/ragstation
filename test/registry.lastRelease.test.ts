@@ -43,8 +43,22 @@ describe("a registry created by the last release", () => {
 
     // Build today's schema, then remove what this version added: the registry the last release left behind.
     const fresh = createSqliteCollectionRegistry({ dbPath });
+    const serverCollection = await fresh.createCollection(context, {
+      displayName: "On the server service",
+      sourcePath: "data/sample",
+      embeddingProvider: "openai-compatible",
+      embeddingServiceId: "server",
+      embeddingModel: "bge-m3",
+      distanceMetric: "l2",
+      chunkSize: 500,
+      chunkOverlap: 50,
+      retrievalK: 5,
+      retrievalDistanceThreshold: 1,
+    });
     fresh.close?.();
     const old = new Database(dbPath);
+    // The last release stored no id for a collection on the "server" embedding service.
+    old.prepare("UPDATE collections SET embedding_service_id = NULL, active_embedding_provider = 'openai-compatible', active_embedding_service_id = NULL WHERE id = ?").run(serverCollection.id);
     for (const [table, column] of ADDED_COLUMNS) old.exec(`ALTER TABLE ${table} DROP COLUMN ${column}`);
     old.close();
     for (const [table, column] of ADDED_COLUMNS) assert.equal(columnsOf(dbPath, table).includes(column), false);
@@ -52,6 +66,10 @@ describe("a registry created by the last release", () => {
     const registry: CollectionRegistry = createSqliteCollectionRegistry({ dbPath });
     try {
       for (const [table, column] of ADDED_COLUMNS) assert.ok(columnsOf(dbPath, table).includes(column), `${table}.${column}`);
+
+      const migrated = await registry.getVisibleCollection(context, serverCollection.id);
+      assert.equal(migrated?.embeddingServiceId, "server");
+      assert.equal(migrated?.activeEmbeddingServiceId, "server");
 
       const collection = await registry.createCollection(context, {
         displayName: "Old registry",

@@ -82,6 +82,20 @@ describe("BuiltinEmbeddings", () => {
     assert.equal(loads.count, 1);
   });
 
+  it("a cancelled index job stops waiting for a slow first model load at once", async () => {
+    let finishLoad: () => void = () => {};
+    const loader: BuiltinModelLoader = () => new Promise((resolve) => {
+      finishLoad = () => resolve({ embed: async (texts) => texts.map(() => [1, 0]) });
+    });
+    const embeddings = new BuiltinEmbeddings({ model: BUILTIN, cacheDir: "slow-load", loader });
+    const controller = new AbortController();
+    const batch = embeddings.embedDocumentBatch(["a"], { signal: controller.signal });
+    controller.abort();
+    await assert.rejects(batch, (error: unknown) => (error as Error).name === "AbortError");
+    finishLoad(); // the load itself goes on and serves later requests
+    assert.deepEqual(await embeddings.embedQuery("q"), [1, 0]);
+  });
+
   it("passes the configured onnxruntime thread count to the model loader", async () => {
     const seen: Array<number | undefined> = [];
     const loader: BuiltinModelLoader = async (_spec, _cacheDir, options) => {

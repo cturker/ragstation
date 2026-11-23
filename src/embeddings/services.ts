@@ -27,7 +27,7 @@ export function deletedServiceMessage(serviceId: string): string {
 
 /**
  * Turns a collection's embedding (provider, model, service id) into a target with its connection.
- * builtin needs none; "server" (or no id) is the service from .env / config; any other id is read from
+ * builtin needs none; "server" is the service from .env / config; any other id is read from
  * the tenant's embedding services. A missing service yields connection: null, never the "server" one,
  * so documents are never sent to a service the collection did not choose.
  */

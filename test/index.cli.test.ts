@@ -103,6 +103,8 @@ describe("CLI indexing command contract", () => {
     assert.deepEqual(parseIndexCliArgs(["--collection-id", "abc", "--full"]), { collectionId: "abc", mode: "full" });
     assert.deepEqual(parseIndexCliArgs(["--full", "--collection-id", "abc"]), { collectionId: "abc", mode: "full" });
     assert.deepEqual(parseIndexCliArgs([]), { collectionId: undefined, mode: "auto" });
+    assert.throws(() => parseIndexCliArgs(["--collection-id", "--full"]), /Usage: npm run index/);
+    assert.throws(() => parseIndexCliArgs(["--collection-id"]), /needs a collection id/);
   });
 
   it("runs the job in auto mode by default and in full mode with mode: \"full\" (--full)", async () => {

@@ -5,6 +5,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { after, before, describe, it } from "node:test";
 import JSZip from "jszip";
+import { Document } from "@langchain/core/documents";
 import { analyzeIndexingSource } from "../src/ingestion/pipeline.js";
 import { closeParsingWorker, createParsingWorkerClient, inProcessParser } from "../src/ingestion/parsingWorkerHost.js";
 import { buildPhysicalCollection } from "../src/indexing/buildPhysicalCollection.js";
@@ -209,6 +210,20 @@ describe("document parsing worker", () => {
       assert.equal(fake.pending(), 0);
     } finally {
       await fake.close();
+    }
+  });
+
+  it("a request that cannot be sent to the worker fails and does not stay pending", async () => {
+    const client = createParsingWorkerClient();
+    try {
+      // A function in the metadata cannot be structured-cloned: postMessage throws (DataCloneError).
+      const documents = [new Document({ pageContent: "text", metadata: { bad: () => 1 } as Record<string, unknown> })];
+      await assert.rejects(client.splitDocuments(documents, { chunkSize: 100, chunkOverlap: 10 }));
+      assert.equal(client.pending(), 0);
+      const file = { filePath: path.join(dir, "a.txt"), extension: ".txt", sourceType: "text" };
+      assert.equal((await client.loadFile(file)).length, 1);
+    } finally {
+      await client.close();
     }
   });
 

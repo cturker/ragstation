@@ -311,7 +311,8 @@ export class BuiltinEmbeddings extends Embeddings {
 
   /** One document batch, queued by job (round-robin between jobs); `signal` takes it out of the queue. */
   async embedDocumentBatch(texts: string[], options: DocumentRequestOptions = {}): Promise<number[][]> {
-    await loadOnce(this.spec, this.cacheDir, this.loader, this.loadOptions);
+    // A cancelled job stops waiting for a first load or download at once (the load itself goes on for others).
+    await abortable(loadOnce(this.spec, this.cacheDir, this.loader, this.loadOptions), options.signal);
     return this.scheduler().embedDocuments(texts, options);
   }
 

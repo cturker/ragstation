@@ -465,6 +465,30 @@ describe("embedding services API", () => {
     assert.equal((await call("DELETE", `/v1/admin/embedding-services/${one}`)).status, 204);
   });
 
+  it("answers 400, never 500, when an update would leave an openai-compatible collection without a service", async () => {
+    const registry = await start({ serverBaseUrl: "http://server.test/v1" });
+    const created = await call("POST", "/v1/admin/collections", {
+      displayName: "On the server service",
+      embeddingProvider: "openai-compatible",
+      embeddingModel: "m",
+      embeddingServiceId: "server",
+    });
+    assert.equal(created.status, 201);
+    // A collection whose stored service id is missing (the registry guard would otherwise throw a plain Error).
+    const getVisible = registry.getVisibleCollection.bind(registry);
+    registry.getVisibleCollection = async (context, collectionId) => {
+      const collection = await getVisible(context, collectionId);
+      return collection ? { ...collection, embeddingServiceId: undefined } : collection;
+    };
+    const patched = await call("PATCH", `/v1/admin/collections/${created.body.collection.id}`, {
+      embeddingProvider: "openai-compatible",
+      embeddingModel: "m2",
+    });
+    assert.equal(patched.status, 400);
+    assert.equal(patched.body.code, "INVALID_REQUEST_BODY");
+    assert.match(patched.body.message, /embeddingServiceId/);
+  });
+
   it("reports the server service as the default when .env / config sets one", async () => {
     await start({ serverBaseUrl: "http://server.test/v1" });
     await call("POST", "/v1/admin/embedding-services", { name: "Ollama", baseUrl: "http://ollama.test/v1" });

@@ -33,6 +33,32 @@ describe("removed config keys", () => {
     );
   });
 
+  it("names every removed setting of the last release and what replaces it, in one message", () => {
+    const lastReleaseSections = {
+      limits: { maxConcurrentEmbeddings: 5, maxConcurrentGenerations: 2 },
+      rateLimit: { enabled: true, windowMs: 60000, maxRequestsPerWindow: 60 },
+      observability: { includeDebugTimings: false },
+    };
+    assert.throws(
+      () => parseConfig({ ...baseRawConfig, ...lastReleaseSections }, "old.yaml"),
+      (error: unknown) => {
+        const message = (error as Error).message;
+        for (const key of [
+          "limits.maxConcurrentEmbeddings",
+          "limits.maxConcurrentGenerations",
+          "rateLimit.enabled",
+          "rateLimit.windowMs",
+          "rateLimit.maxRequestsPerWindow",
+          "observability.includeDebugTimings",
+        ]) assert.match(message, new RegExp(key.replace(".", "\\.")), key);
+        assert.match(message, /rateLimit\.maxRequestsPerMinute/);
+        assert.match(message, /RAG_CHAT_MAX_PARALLEL_REQUESTS/);
+        assert.match(message, /Changed in this version/);
+        return true;
+      },
+    );
+  });
+
   it("still rejects other unknown collectionDefaults keys", () => {
     assert.throws(
       () => parseConfig({

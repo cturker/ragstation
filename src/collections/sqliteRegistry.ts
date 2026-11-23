@@ -418,6 +418,15 @@ function migrateSchema(db: SqliteDatabase): void {
   // Per-service concurrency.
   ensureColumn(db, "embedding_services", "max_parallel_requests", "INTEGER NOT NULL DEFAULT 1");
   ensureColumn(db, "chat_services", "max_parallel_requests", "INTEGER NOT NULL DEFAULT 1");
+  // The last release stored no id for an openai-compatible collection on the "server" service; every one now names it.
+  db.exec(`
+    UPDATE collections SET embedding_service_id = 'server'
+    WHERE embedding_provider = 'openai-compatible' AND embedding_service_id IS NULL;
+    UPDATE collections SET active_embedding_service_id = 'server'
+    WHERE active_embedding_provider = 'openai-compatible' AND active_embedding_service_id IS NULL;
+    UPDATE index_jobs SET target_embedding_service_id = 'server'
+    WHERE target_embedding_provider = 'openai-compatible' AND target_embedding_service_id IS NULL;
+  `);
 }
 
 function ensureColumn(db: SqliteDatabase, tableName: string, columnName: string, definition: string): void {

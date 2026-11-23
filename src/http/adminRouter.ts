@@ -663,7 +663,17 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
       patch.embeddingServiceId,
       switchingToExternal ? "create" : "update",
     );
-    return chosen && chosen !== patch.embeddingServiceId ? { ...patch, embeddingServiceId: chosen } : patch;
+    const next = chosen && chosen !== patch.embeddingServiceId ? { ...patch, embeddingServiceId: chosen } : patch;
+    // An openai-compatible collection always names its service: a validation error here, never a registry 500.
+    const effectiveServiceId = next.embeddingServiceId !== undefined ? next.embeddingServiceId : existing.embeddingServiceId;
+    if (provider === "openai-compatible" && !effectiveServiceId) {
+      throw new HttpError(
+        400,
+        "INVALID_REQUEST_BODY",
+        `An openai-compatible collection needs an embeddingServiceId ("${SERVER_EMBEDDING_SERVICE_ID}" or the id of one of your embedding services).`,
+      );
+    }
+    return next;
   }
 
   router.post("/collections", requireRegistry, async (req, res, next) => {

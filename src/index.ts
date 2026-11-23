@@ -135,8 +135,12 @@ async function main(): Promise<void> {
 /** `--collection-id <id>` picks the collection; `--full` rebuilds everything (default: incremental when possible). */
 export function parseIndexCliArgs(argv: string[]): { collectionId: string | undefined; mode: IndexJobRequestedMode } {
   const index = argv.indexOf("--collection-id");
+  const value = index === -1 ? undefined : argv[index + 1];
+  if (index !== -1 && (value === undefined || value.startsWith("--"))) {
+    throw new Error("Usage: npm run index -- --collection-id <id> [--full]  (--collection-id needs a collection id)");
+  }
   return {
-    collectionId: index === -1 ? undefined : argv[index + 1],
+    collectionId: value,
     mode: argv.includes("--full") ? "full" : "auto",
   };
 }

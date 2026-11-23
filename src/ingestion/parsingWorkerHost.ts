@@ -119,7 +119,15 @@ export function createParsingWorkerClient(options: ParsingWorkerClientOptions = 
     const target = (worker ??= start());
     const id = nextId++;
     pending.set(id, { worker: target, resolve, reject });
-    target.postMessage(build(id));
+    try {
+      target.postMessage(build(id));
+    } catch (error) {
+      // e.g. a DataCloneError: the request never reached the worker, so it must not stay pending (and keep it ref'd).
+      pending.delete(id);
+      syncRef();
+      reject(error instanceof Error ? error : new Error(String(error)));
+      return;
+    }
     syncRef();
   });
 
