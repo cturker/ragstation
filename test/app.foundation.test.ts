@@ -1,6 +1,7 @@
 ﻿import assert from "node:assert/strict";
 import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";
+import os from "node:os";
 import { after, before, describe, it } from "node:test";
 import { createApp, type AppDependencies } from "../src/app.js";
 import type { CollectionRegistry, RequestContext } from "../src/collections/types.js";
@@ -249,6 +250,20 @@ describe("app foundation", () => {
     assert.equal(body.alive, true);
   });
 
+  it("serves the admin panel and the browser example wherever the server is started from", async () => {
+    const original = process.cwd();
+    process.chdir(os.tmpdir());
+    try {
+      for (const route of ["/admin/", "/admin/js/main.js", "/test-frontend/"]) {
+        const response = await request(route);
+        assert.equal(response.status, 200, route);
+        await response.text();
+      }
+    } finally {
+      process.chdir(original);
+    }
+  });
+
   it("points root callers to the versioned multi-collection API", async () => {
     const response = await request("/");
     const body = await response.json() as {
@@ -380,7 +395,8 @@ describe("app foundation", () => {
     assert.ok(Array.isArray(body.blockers));
     assert.ok(Array.isArray(body.warnings));
     assert.equal((body.dependencies as any)?.registry?.ok, true);
-    assert.equal(typeof (body.operations as any)?.runtime?.rateLimit?.enabled, "boolean");
+    assert.equal(typeof (body.operations as any)?.runtime?.rateLimit?.maxRequestsPerMinute, "number");
+    assert.equal((body.operations as any)?.runtime?.rateLimit?.windowMs, undefined);
     assert.equal(typeof (body.operations as any)?.runtime?.concurrency?.maxConcurrentIndexJobs, "number");
     assert.equal(typeof (body.operations as any)?.runtime?.timeouts?.readinessMs, "number");
     assert.ok(Array.isArray(body.operationalAlerts));

@@ -527,11 +527,12 @@ describe("v1 admin and rag api endpoints", () => {
     assert.equal(readyBody.activeVersion, null);
     assert.deepEqual(readyBody.activeJob, { id: activeJobId, status: "queued" });
     assert.equal(readyBody.chromaReadable, false);
-    assert.equal(readyBody.chromaCount, -1);
+    assert.equal(readyBody.chromaCount, null);
+    // The first index is on its way: the blocker says so instead of advising a re-index.
     assert.deepEqual(readyBody.blockers, [{
       code: "COLLECTION_NO_ACTIVE_PHYSICAL_COLLECTION",
-      message: "No active physical collection exists. Run re-index first.",
-      recommendedAction: "Run re-index for this collection.",
+      message: `No active physical collection exists yet. Index job ${activeJobId} is building the first one.`,
+      recommendedAction: "Wait for the current indexing job to finish before changing settings or starting another re-index.",
     }]);
     assert.deepEqual(readyBody.warnings, [{
       code: "COLLECTION_INDEX_JOB_ACTIVE",
@@ -539,7 +540,6 @@ describe("v1 admin and rag api endpoints", () => {
       recommendedAction: "Wait for the current indexing job to finish before changing settings or starting another re-index.",
     }]);
     assert.deepEqual(readyBody.recommendedActions, [
-      "Run re-index for this collection.",
       "Wait for the current indexing job to finish before changing settings or starting another re-index.",
     ]);
     assert.deepEqual(readyBody.capabilities, {
@@ -3099,9 +3099,9 @@ describe("v1 admin and rag api endpoints", () => {
     });
     assert.equal(cancelRes.status, 204);
     
-    // 4. Verify collection status is restored to 'failed' (since it was the first job)
+    // 4. The first job was cancelled, not failed: the collection is back to "not indexed yet"
     const restored = await registry.getVisibleCollection(ctx, created.id);
-    assert.equal(restored?.status, 'failed');
+    assert.equal(restored?.status, 'creating');
     
     const cancelledJob = await registry.getJob(jobId);
     assert.equal(cancelledJob?.status, 'cancelled');

@@ -1507,7 +1507,8 @@ class SqliteCollectionRegistry implements CollectionRegistry {
           SET status = @status, updated_at = @updatedAt
           WHERE tenant_id = @tenantId AND id = @collectionId
         `).run({
-          status: collection.active_physical_collection ? "ready" : "failed",
+          // A cancel is not a failure: without an active index the collection is simply not indexed yet.
+          status: collection.active_physical_collection ? "ready" : "creating",
           tenantId: existing.tenant_id,
           collectionId: existing.collection_id,
           updatedAt: now,

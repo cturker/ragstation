@@ -21,7 +21,8 @@ export type CollectionReadinessPayload = {
   activeVersion: string | null;
   activeJob: Pick<IndexJob, "id" | "status"> | null;
   chromaReadable: boolean;
-  chromaCount: number;
+  /** Chunks in the active index; null when there is none or it cannot be read. */
+  chromaCount: number | null;
   modelAvailability: {
     /** The embedding the active index was built with (what reads use). */
     embeddingProvider: EmbeddingProvider;
@@ -92,7 +93,7 @@ export async function buildCollectionReadinessPayload(
   const chatProvider = await (healthChecks?.checkChatProvider ?? checkChatProvider)(runtimeConfig, { target: chatTarget });
   const chatModelAvailable = chatProvider.ok;
 
-  let chromaCount = -1;
+  let chromaCount: number | null = null;
   let chromaReadable = false;
 
   if (collection.activePhysicalCollection) {
@@ -102,19 +103,28 @@ export async function buildCollectionReadinessPayload(
     );
     chromaReadable = health.details?.collectionReadable === true;
     if (chromaReadable) {
-      chromaCount = (health.details?.collectionCount as number | undefined) ?? -1;
+      chromaCount = (health.details?.collectionCount as number | undefined) ?? null;
     }
   }
 
   const blockers: CollectionReadinessIssue[] = [];
   const warnings: CollectionReadinessIssue[] = [];
 
+  const jobInProgress = activeJob && (activeJob.status === "queued" || activeJob.status === "running") ? activeJob : null;
   if (!hasActivePhysicalCollection) {
-    blockers.push(makeIssue(
-      "COLLECTION_NO_ACTIVE_PHYSICAL_COLLECTION",
-      "No active physical collection exists. Run re-index first.",
-      runtimeConfig,
-    ));
+    // While the first index is being built, "run re-index" would be the wrong advice: say that it is coming.
+    blockers.push(jobInProgress
+      ? makeIssue(
+        "COLLECTION_NO_ACTIVE_PHYSICAL_COLLECTION",
+        `No active physical collection exists yet. Index job ${jobInProgress.id} is building the first one.`,
+        runtimeConfig,
+        recommendedActionFor("COLLECTION_INDEX_JOB_ACTIVE", runtimeConfig),
+      )
+      : makeIssue(
+        "COLLECTION_NO_ACTIVE_PHYSICAL_COLLECTION",
+        "No active physical collection exists. Run re-index first.",
+        runtimeConfig,
+      ));
   } else if (!chromaReadable) {
     blockers.push(makeIssue(
       "COLLECTION_ACTIVE_PHYSICAL_UNREADABLE",
@@ -138,12 +148,12 @@ export async function buildCollectionReadinessPayload(
     warnings.push(makeIssue(chatReadiness.code, chatReadiness.message, runtimeConfig));
   }
 
-  if (activeJob && (activeJob.status === "queued" || activeJob.status === "running")) {
+  if (jobInProgress) {
     warnings.push(makeIssue(
       "COLLECTION_INDEX_JOB_ACTIVE",
-      activeJob.status === "running"
-        ? `Index job ${activeJob.id} is running.`
-        : `Index job ${activeJob.id} is queued.`,
+      jobInProgress.status === "running"
+        ? `Index job ${jobInProgress.id} is running.`
+        : `Index job ${jobInProgress.id} is queued.`,
       runtimeConfig,
     ));
   }

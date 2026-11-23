@@ -1,7 +1,9 @@
 import { apiRequest, normalizeError } from "../api.js";
 import { appendJsonDetails, appendText, clearNode, createBadge, createEl, createMetaItem, formatBoolean, formatCount, formatDateTime, formatDurationSeconds, getStatusColor, isRecord, showErrorToast, stringifyForDisplay } from "../dom.js";
 import { API, elements, state } from "../state.js";
+import { chatServiceName } from "./chatSettings.js";
 import { renderCollections } from "./collections.js";
+import { embeddingServiceName } from "./editor.js";
 
 /** `quiet` (background refresh): no "refreshing" banners and no toasts. */
 export async function loadHealth({ quiet = false } = {}) {
@@ -242,9 +244,7 @@ export function renderOperationsDetail(container, operations) {
     ]);
 
     appendMetricSection(container, "Runtime Limits", [
-        ["Rate limit enabled", formatBoolean(operations.runtime?.rateLimit?.enabled)],
-        ["Rate limit window", operations.runtime?.rateLimit?.windowMs !== undefined ? `${operations.runtime.rateLimit.windowMs} ms` : "-"],
-        ["Max requests / window", formatCount(operations.runtime?.rateLimit?.maxRequestsPerWindow)],
+        ["Requests per minute", operations.runtime?.rateLimit?.maxRequestsPerMinute === 0 ? "off" : formatCount(operations.runtime?.rateLimit?.maxRequestsPerMinute)],
         ["Queue timeout", operations.runtime?.concurrency?.queueTimeoutMs !== undefined ? `${operations.runtime.concurrency.queueTimeoutMs} ms` : "-"],
         ["Index jobs at once", formatCount(operations.runtime?.concurrency?.maxConcurrentIndexJobs)],
         ["Readiness timeout", operations.runtime?.timeouts?.readinessMs !== undefined ? `${operations.runtime.timeouts.readinessMs} ms` : "-"],
@@ -382,7 +382,7 @@ export function renderRuntimeCard(grid, runtime) {
     queues.forEach((queue) => {
         const busy = queue.busyWith ? `busy with ${BUSY_LABELS[queue.busyWith] ?? queue.busyWith}` : "idle";
         const waiting = `${formatCount(queue.queued?.query)} searches and ${formatCount(queue.queued?.document)} indexing batches waiting`;
-        const service = queue.target?.serviceId ? ` (${queue.target.serviceId})` : "";
+        const service = queue.target?.serviceId ? ` (${embeddingServiceName(queue.target.serviceId)})` : "";
         const jobs = queue.waitingJobs ? `, from ${formatCount(queue.waitingJobs)} index job${queue.waitingJobs === 1 ? "" : "s"}` : "";
         const threads = queue.threads ? `, ${formatCount(queue.threads)} CPU threads` : "";
         // External services: index calls in flight of the service's maxParallelRequests (the search call goes beside).
@@ -401,7 +401,7 @@ export function renderRuntimeCard(grid, runtime) {
     const generation = Array.isArray(runtime.generation) ? runtime.generation : [];
     generation.forEach((entry) => {
         addRow(
-            `Answer generation, chat service ${entry.target?.serviceId ?? "-"}`,
+            `Answer generation, chat service ${entry.target?.serviceId ? chatServiceName(entry.target.serviceId) : "-"}`,
             `${formatCount(entry.inFlight)} of ${formatCount(entry.maxParallelRequests)} at once, ${formatCount(entry.waiting)} waiting`,
         );
     });

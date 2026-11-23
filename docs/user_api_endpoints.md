@@ -147,9 +147,7 @@ Default summary response shape:
     },
     "runtime": {
       "rateLimit": {
-        "enabled": true,
-        "windowMs": 60000,
-        "maxRequestsPerWindow": 60
+        "maxRequestsPerMinute": 60
       },
       "concurrency": {
         "queueTimeoutMs": 30000,
@@ -334,7 +332,7 @@ Example: collection has no active physical collection yet, but a job is queued:
     "status": "queued"
   },
   "chromaReadable": false,
-  "chromaCount": -1,
+  "chromaCount": null,
   "modelAvailability": {
     "embeddingProvider": "builtin",
     "embeddingModel": "onnx-community/embeddinggemma-2-ONNX",

@@ -1165,6 +1165,7 @@ Rules:
 - Allowed only for `queued` or `running`.
 - If the job is already terminal, the backend returns `400 INVALID_JOB_STATUS`.
 - After cancellation, refetch collection detail and public readiness because collection status can change immediately.
+- A cancel is not a failure: the collection goes back to `ready` when it has an active index, otherwise to `creating` (not indexed yet).
 
 ## Admin Error Codes
 

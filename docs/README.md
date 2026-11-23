@@ -17,7 +17,8 @@ This version keeps no backward compatibility with earlier ones:
 - **Concurrency settings:** `limits.maxConcurrentEmbeddings` and `limits.maxConcurrentGenerations` are gone. Searches are bounded by the embedding queue and `limits.queueTimeoutMs`; each embedding and chat service has its own `maxParallelRequests` (API, admin panel; `RAG_EMBEDDING_MAX_PARALLEL_REQUESTS` / `RAG_CHAT_MAX_PARALLEL_REQUESTS` for the `server` services).
 - **Rate limit:** `rateLimit.enabled`, `rateLimit.windowMs` and `rateLimit.maxRequestsPerWindow` are replaced by `rateLimit.maxRequestsPerMinute` (`0` = off; `RAG_RATE_LIMIT_PER_MINUTE`).
 - **`GET /v1/admin/server-info` → `limits`:** each server-wide setting is `{ value, source, env }`, plus `generation.note`.
-- **`GET /ready`:** `operations.runtime.concurrency` is now `{ queueTimeoutMs, maxConcurrentIndexJobs }` (it was `{ maxConcurrentEmbeddings, maxConcurrentGenerations }`).
+- **`GET /ready`:** `operations.runtime.concurrency` is now `{ queueTimeoutMs, maxConcurrentIndexJobs }` (it was `{ maxConcurrentEmbeddings, maxConcurrentGenerations }`), and `operations.runtime.rateLimit` is `{ maxRequestsPerMinute }` (`0` = off; it was `{ enabled, windowMs, maxRequestsPerWindow }`).
+- **`GET /v1/rag/collections/:collectionId/ready`:** `chromaCount` is `null` (it was `-1`) when the collection has no active index or it cannot be read.
 - **`POST /v1/admin/collections/:id/reindex`:** the body is checked strictly: only `{ "mode": "auto" | "full" }` (or no body); an unknown field is `400 INVALID_REQUEST_BODY`.
 - **New env variables:** `RAG_QUEUE_TIMEOUT_MS`, `RAG_MAX_CONCURRENT_INDEX_JOBS`, `RAG_RATE_LIMIT_PER_MINUTE`, `RAG_EMBEDDING_BUILTIN_THREADS`, `RAG_EMBEDDING_MAX_PARALLEL_REQUESTS`, `RAG_CHAT_MAX_PARALLEL_REQUESTS` (see [.env.example](../.env.example)).
 

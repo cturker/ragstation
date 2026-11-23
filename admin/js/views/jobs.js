@@ -27,6 +27,13 @@ export function jobModeText(job) {
     return null;
 }
 
+/** What a running job is doing right now, as the server reports it ("Embedding chunks (296 of 481) · 61%"); null otherwise. */
+export function jobProgressText(job) {
+    if (job?.status !== "running" || !job.progress) return null;
+    const percent = Number.isFinite(job.progress.percent) ? `${job.progress.percent}%` : null;
+    return [job.progress.message, percent].filter(Boolean).join(" · ") || null;
+}
+
 /** A finished-badly job whose collection can be re-indexed from here: the server says the collection exists and this is its newest job. */
 export function canReindexFromJob(job) {
     return job?.status === "failed"
@@ -401,7 +408,7 @@ export function renderJobs() {
         selectionCell.appendChild(checkbox);
         row.appendChild(selectionCell);
 
-        const idNode = createEl("span", "font-mono text-slate-700");
+        const idNode = createEl("span", "whitespace-nowrap font-mono text-slate-700");
         idNode.title = job.id;
         appendText(idNode, shortId(job.id));
         appendCell(row, "", idNode);
@@ -418,6 +425,9 @@ export function renderJobs() {
             statusNode.appendChild(createEl("div", "text-[11px] text-slate-500", `Queue position ${job.queuePosition}`));
             if (job.progress?.message) statusNode.appendChild(createEl("div", "text-[11px] text-slate-500", job.progress.message));
         }
+        // A running job's step and percent; a finished one's build mode (incremental or full, with the reason).
+        const statusDetail = jobProgressText(job) ?? jobModeText(job);
+        if (statusDetail && !job.queuePosition) statusNode.appendChild(createEl("div", "text-[11px] text-slate-500", statusDetail));
         appendCell(row, "", statusNode);
 
         const target = createEl("div", "space-y-1 break-all-words text-slate-600");
@@ -453,7 +463,8 @@ export function renderJobs() {
         if (state.auth.enabled && !canCancelJob && !canDeleteJob) {
             actions.appendChild(createEl("span", "text-xs text-slate-500", "Read-only role"));
         }
-        appendCell(row, "text-right", actions);
+        // The actions stay in view when the table scrolls sideways on a narrow screen.
+        appendCell(row, "sticky right-0 bg-white text-right shadow-[-8px_0_8px_-8px_rgba(15,23,42,0.15)]", actions);
         tbody.appendChild(row);
     });
 
@@ -519,6 +530,7 @@ export function renderJobDetail() {
         job.startedAt ? `Started ${formatDateTime(job.startedAt)}` : `Created ${formatDateTime(job.createdAt)}`,
         job.finishedAt ? `finished ${formatDateTime(job.finishedAt)}` : null,
         counts || null,
+        jobProgressText(job),
         job.queuePosition ? `Queue position ${job.queuePosition}: ${job.progress?.message ?? "waiting for a free index slot"}` : null,
         job.progress?.updatedAt ? `Last update ${formatTime(job.progress.updatedAt)}` : null,
         jobModeText(job),

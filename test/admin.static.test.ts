@@ -172,7 +172,7 @@ describe("admin panel static contract", () => {
     assert.ok(html.includes('id="collectionIndexStateSummary"'));
     assert.ok(html.includes('id="collectionIndexStateContent"'));
     assert.ok(html.includes('id="btnReindex"'));
-    assert.ok(html.includes("Re-index Collection"));
+    assert.ok(html.includes("Re-index collection"));
   });
 
   it("uses backend validation endpoints before save and re-index actions", async () => {
@@ -453,6 +453,16 @@ describe("admin panel static contract", () => {
     // The panel never compares snapshots or hashes itself.
     assert.ok(!js.includes("formatVersion"));
     assert.ok(!js.includes("sourceHash"));
+  });
+
+  it("shows a running job's progress and a finished job's build mode in the jobs list, with the actions always in view", async () => {
+    const [html, js] = await Promise.all([readAdminFile("index.html"), readAdminScripts()]);
+    assert.ok(js.includes("export function jobProgressText(job)"));
+    assert.ok(js.includes("jobProgressText(job) ?? jobModeText(job)"));
+    assert.ok(html.includes('class="sticky right-0 bg-slate-50 px-4 py-4 text-right">Actions'));
+    // The load card names services instead of showing their ids.
+    assert.ok(js.includes("chatServiceName(entry.target.serviceId)"));
+    assert.ok(js.includes("embeddingServiceName(queue.target.serviceId)"));
   });
 
   it("shows a waiting job's queue position and message as the server reports them", async () => {

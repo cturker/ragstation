@@ -12,6 +12,7 @@ import { createAdminRouter } from "./http/adminRouter.js";
 import type { deleteSourceChunks } from "./collections/chromaCollections.js";
 import { createRagRouter } from "./http/ragRouter.js";
 import { appVersion } from "./version.js";
+import { fileURLToPath } from "node:url";
 import {
   createConsoleLogSink,
   createOperationalHttpLogger,
@@ -38,6 +39,12 @@ import {
 } from "./rag.js";
 import { checkEmbeddingTarget, defaultEmbeddingTarget, listConnectionModels, listEmbeddingModels } from "./embeddings/index.js";
 import type { IndexJobRunner } from "./indexing/jobRunner.js";
+
+// The admin panel and the browser example ship with the code (src/ or dist/ sits next to them), so they are found
+// wherever the server is started from; data paths (registry, documents) stay relative to the working directory.
+const APP_ROOT = fileURLToPath(new URL("..", import.meta.url));
+const ADMIN_DIR = path.join(APP_ROOT, "admin");
+const TEST_FRONTEND_DIR = path.join(APP_ROOT, "test_frontend");
 
 export type AppDependencies = {
   runtimeConfig?: ResolvedConfig;
@@ -103,9 +110,8 @@ type OperationalAlert = {
 type ReadyOperationsSummary = SystemOperationsAggregateSummary & {
   runtime: {
     rateLimit: {
-      enabled: boolean;
-      windowMs: number;
-      maxRequestsPerWindow: number;
+      /** Requests per minute per tenant, user, collection and operation; 0 = off. */
+      maxRequestsPerMinute: number;
     };
     concurrency: {
       queueTimeoutMs: number;
@@ -206,9 +212,7 @@ function buildReadyOperationsSummary(
     ...aggregate,
     runtime: {
       rateLimit: {
-        enabled: runtimeConfig.rateLimitEnabled,
-        windowMs: runtimeConfig.rateLimitWindowMs,
-        maxRequestsPerWindow: runtimeConfig.rateLimitMaxRequestsPerWindow,
+        maxRequestsPerMinute: runtimeConfig.rateLimitEnabled ? runtimeConfig.rateLimitMaxRequestsPerWindow : 0,
       },
       concurrency: {
         queueTimeoutMs: runtimeConfig.queueTimeoutMs,
@@ -269,7 +273,7 @@ function configureApp(app: Express): void {
   const runtimeConfig = deps.runtimeConfig ?? config;
   const logEvent = deps.logEvent ?? createConsoleLogSink();
   const adminAuth = deps.adminAuth;
-  const adminShellPath = path.resolve(process.cwd(), "admin", "index.html");
+  const adminShellPath = path.join(ADMIN_DIR, "index.html");
 
   app.use((req, res, next) => {
     res.locals.requestContext = createRequestContext(req);
@@ -360,8 +364,8 @@ function configureApp(app: Express): void {
     res.sendFile(adminShellPath);
   });
 
-  app.use("/admin", express.static(path.resolve(process.cwd(), "admin")));
-  app.use("/test-frontend", express.static(path.resolve(process.cwd(), "test_frontend")));
+  app.use("/admin", express.static(ADMIN_DIR));
+  app.use("/test-frontend", express.static(TEST_FRONTEND_DIR));
 
 async function getReadinessPayload(registry: CollectionRegistry | undefined, context: RequestContext) {
   const healthChecks = deps.healthChecks;

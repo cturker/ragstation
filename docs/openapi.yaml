@@ -2428,16 +2428,11 @@ components:
       properties:
         rateLimit:
           type: object
-          required: [enabled, windowMs, maxRequestsPerWindow]
+          required: [maxRequestsPerMinute]
           properties:
-            enabled:
-              type: boolean
-              description: false when rateLimit.maxRequestsPerMinute is 0.
-            windowMs:
+            maxRequestsPerMinute:
               type: integer
-              description: Always 60000 (one minute).
-            maxRequestsPerWindow:
-              type: integer
+              description: rateLimit.maxRequestsPerMinute (RAG_RATE_LIMIT_PER_MINUTE); 0 = off.
         concurrency:
           type: object
           required: [queueTimeoutMs, maxConcurrentIndexJobs]
@@ -2862,7 +2857,8 @@ components:
         chromaReadable:
           type: boolean
         chromaCount:
-          type: integer
+          type: [integer, "null"]
+          description: Chunks in the active index; null when the collection has no active index or it cannot be read.
         modelAvailability:
           $ref: "#/components/schemas/CollectionReadinessModelAvailability"
         capabilities:

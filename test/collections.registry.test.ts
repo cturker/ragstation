@@ -925,10 +925,11 @@ describe("sqlite collection registry", () => {
 
     assert.deepEqual(summary.collections, {
       total: 7,
-      creating: 1,
+      // The collection whose first job was cancelled is "not indexed yet" (creating), not failed.
+      creating: 2,
       indexing: 2,
       ready: 1,
-      failed: 2,
+      failed: 1,
       archived: 1,
     });
     assert.deepEqual(summary.jobs, {
@@ -1026,7 +1027,7 @@ describe("sqlite collection registry", () => {
     assert.equal(failedBuild?.cleanupError, "build failed");
   });
 
-  it("restores collection to 'failed' when the first queued job is cancelled", async () => {
+  it("returns the collection to 'creating' (not indexed yet, not failed) when its first job is cancelled", async () => {
     const collection = await registry.createCollection(context, collectionInput);
     const job = await registry.beginIndexJob(context, collection.id);
     
@@ -1040,7 +1041,8 @@ describe("sqlite collection registry", () => {
     const restored = await registry.getVisibleCollection(context, collection.id);
     
     assert.equal(cancelledJob?.status, "cancelled");
-    assert.equal(restored?.status, "failed");
+    // A cancel is not a failure: the panel must not show "Indexing failed" with no error to open.
+    assert.equal(restored?.status, "creating");
   });
 
   it("restores collection to 'ready' when a reindex queued job is cancelled", async () => {
