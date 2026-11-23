@@ -58,13 +58,14 @@ export type ParsingWorkerClientOptions = {
 };
 
 export type ParsingWorkerClient = SourceParser & {
-  /** Stops the worker; requests still waiting are rejected. A later request starts a new one. */
+  /** Stops the worker; requests still waiting on it are rejected. A later request starts a new one. */
   close(): Promise<void>;
   /** Requests waiting for an answer (tests, diagnostics). */
   pending(): number;
 };
 
-type Pending = { resolve: (message: ParsingResponse) => void; reject: (error: Error) => void };
+/** A request waiting for its answer, and the worker it was sent to (only that worker's end can fail it). */
+type Pending = { worker: Worker; resolve: (message: ParsingResponse) => void; reject: (error: Error) => void };
 
 const toDocument = (plain: PlainDocument) => new Document(plain);
 const toPlain = (document: Document): PlainDocument => ({ pageContent: document.pageContent, metadata: document.metadata, id: document.id });
@@ -82,10 +83,14 @@ export function createParsingWorkerClient(options: ParsingWorkerClientOptions = 
     else worker.unref();
   };
 
-  const rejectAll = (error: Error) => {
-    const waiting = [...pending.values()];
-    pending.clear();
-    waiting.forEach((item) => item.reject(error));
+  // A worker that ends fails only the requests it was given; requests already sent to a newer worker (started after
+  // an "error" but before the old worker's "exit") or made while it was being stopped are not touched.
+  const rejectRequestsOf = (ended: Worker, error: Error) => {
+    for (const [id, item] of pending) {
+      if (item.worker !== ended) continue;
+      pending.delete(id);
+      item.reject(error);
+    }
   };
 
   const start = (): Worker => {
@@ -100,7 +105,8 @@ export function createParsingWorkerClient(options: ParsingWorkerClientOptions = 
     });
     const stopped = (error: Error) => {
       if (worker === created) worker = null;
-      rejectAll(error);
+      rejectRequestsOf(created, error);
+      syncRef();
     };
     created.on("error", (error) => stopped(new Error(`The document parsing worker failed: ${error.message}`)));
     created.on("exit", (code) => stopped(new Error(closing.has(created)
@@ -110,10 +116,10 @@ export function createParsingWorkerClient(options: ParsingWorkerClientOptions = 
   };
 
   const request = (build: (id: number) => ParsingRequest): Promise<ParsingResponse> => new Promise((resolve, reject) => {
-    worker ??= start();
+    const target = (worker ??= start());
     const id = nextId++;
-    pending.set(id, { resolve, reject });
-    worker.postMessage(build(id));
+    pending.set(id, { worker: target, resolve, reject });
+    target.postMessage(build(id));
     syncRef();
   });
 
@@ -137,7 +143,7 @@ export function createParsingWorkerClient(options: ParsingWorkerClientOptions = 
       if (!current) return;
       closing.add(current);
       await current.terminate();
-      rejectAll(new Error("The document parsing worker was stopped (the server is shutting down)."));
+      rejectRequestsOf(current, new Error("The document parsing worker was stopped (the server is shutting down)."));
     },
     pending: () => pending.size,
   };

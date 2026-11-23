@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { after, before, describe, it } from "node:test";
 import JSZip from "jszip";
 import { analyzeIndexingSource } from "../src/ingestion/pipeline.js";
@@ -182,6 +183,32 @@ describe("document parsing worker", () => {
       assert.equal((await crashing.loadFile(file)).length, 1);
     } finally {
       await crashing.close();
+    }
+  });
+
+  it("a dead worker's late exit fails only its own requests, not those already sent to the new worker", async () => {
+    // A stand-in worker: "crash" files throw (the worker emits "error", and "exit" follows later); other files are
+    // answered after a delay, so a request on the new worker is still waiting when the old worker's exit arrives.
+    const script = path.join(dir, "fake-parsing-worker.mjs");
+    await fs.writeFile(script, `
+      import { parentPort } from "node:worker_threads";
+      parentPort.on("message", (message) => {
+        if (message.file.filePath.includes("crash")) setTimeout(() => { throw new Error("boom"); }, 0);
+        else setTimeout(() => parentPort.postMessage({ type: "documents", id: message.id, documents: [{ pageContent: "ok", metadata: {} }] }), 300);
+      });
+    `);
+    const fake = createParsingWorkerClient({ workerUrl: pathToFileURL(script) });
+    const file = (name: string) => ({ filePath: path.join(dir, name), extension: ".txt", sourceType: "text" });
+    try {
+      await assert.rejects(fake.loadFile(file("crash.txt")), /parsing worker failed: boom/);
+      // Started right after the "error" event, before the old worker's "exit": goes to a new worker.
+      const next = fake.loadFile(file("next.txt"));
+      const documents = await next;
+      assert.equal(documents.length, 1);
+      assert.equal(documents[0].pageContent, "ok");
+      assert.equal(fake.pending(), 0);
+    } finally {
+      await fake.close();
     }
   });
 

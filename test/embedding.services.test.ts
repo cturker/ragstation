@@ -12,6 +12,7 @@ import {
   checkEmbeddingTarget,
   clearEmbeddingInstances,
   connectionForTarget,
+  defaultEmbeddingTarget,
   EmbeddingProviderNotConfiguredError,
   getEmbeddings,
 } from "../src/embeddings/index.js";
@@ -210,6 +211,25 @@ describe("embedding service connections", () => {
 
     const builtin = await resolveEmbeddingTarget({ registry, runtimeConfig, context: tenantA, target: { provider: "builtin", model: "x", serviceId: service.id } });
     assert.equal(builtin.connection, undefined);
+  });
+
+  it("treats an openai-compatible default embedding as the 'server' service (readiness and onboarding checks)", async () => {
+    const openaiDefault: ResolvedConfig = {
+      ...runtimeConfig,
+      embedding: { ...runtimeConfig.embedding, provider: "openai-compatible", model: "bge-m3" },
+    };
+    const target = defaultEmbeddingTarget(openaiDefault);
+    assert.equal(target.serviceId, "server");
+    assert.equal(connectionForTarget(openaiDefault, target)?.baseUrl, "http://server.test/v1");
+
+    const requests: Array<{ url: string; auth: string | null; redirect?: RequestInit["redirect"] }> = [];
+    const status = await checkEmbeddingTarget(openaiDefault, target, { fetch: recordingFetch(requests), useCache: false });
+    assert.equal(status.configured, true);
+    assert.equal(status.ok, true);
+    assert.deepEqual(requests.map((request) => request.url), ["http://server.test/v1/models"]);
+
+    // A built-in default carries no service.
+    assert.equal(defaultEmbeddingTarget(runtimeConfig).serviceId, undefined);
   });
 
   it("embeds and checks through the service's own URL and key, without following redirects", async () => {

@@ -45,10 +45,10 @@ export type EmbeddingConnection = {
 export type EmbeddingTarget = {
   provider: EmbeddingProvider;
   model: string;
-  /** openai-compatible: the collection's embedding service (null/undefined = "server"). */
+  /** openai-compatible: the embedding service ("server" or a registered service id); required, never implied. */
   serviceId?: string | null;
   /**
-   * The resolved connection (see resolveEmbeddingTarget). undefined = the "server" service from config;
+   * The resolved connection (see resolveEmbeddingTarget). undefined = look it up from serviceId (only "server" can be);
    * null = no usable connection (for example a deleted service), never a silent fallback to "server".
    */
   connection?: EmbeddingConnection | null;
@@ -93,8 +93,12 @@ export function desiredEmbeddingTarget(
   };
 }
 
+/** The default embedding for new collections; an openai-compatible default is always the "server" service. */
 export function defaultEmbeddingTarget(runtimeConfig: ResolvedConfig): EmbeddingTarget {
-  return { provider: runtimeConfig.embedding.provider, model: runtimeConfig.embedding.model };
+  const { provider, model } = runtimeConfig.embedding;
+  return provider === "openai-compatible"
+    ? { provider, model, serviceId: SERVER_EMBEDDING_SERVICE_ID }
+    : { provider, model };
 }
 
 /** The "server" service (embedding.baseUrl / RAG_EMBEDDING_BASE_URL), or null when none is configured. */

@@ -241,8 +241,8 @@ export async function buildPhysicalCollection(input: {
     // stand-in document per loaded document, replaced by the stored chunks after chunking.
     const hashFile = parser.hashFile?.bind(parser) ?? hashSourceFile;
     const reusedByDocumentId = new Map<string, ReusableFile["documents"][number]["chunks"]>();
-    /** The copied files, to read one again if its stored texts cannot be read later. */
-    const reusedFiles = new Map<string, Parameters<typeof parser.loadFile>[0]>();
+    /** The copied files and the hash they were copied under, to read one again if its stored texts cannot be read. */
+    const reusedFiles = new Map<string, { file: Parameters<typeof parser.loadFile>[0]; sourceHash: string }>();
     let reusedFileCount = 0;
     let reusedChunkCount = 0;
     const loadFile = async (file: Parameters<typeof parser.loadFile>[0]): Promise<Document[]> => {
@@ -250,7 +250,7 @@ export async function buildPhysicalCollection(input: {
       if (reusable && await hashFile(file.filePath) === reusable.sourceHash) {
         reusedFileCount += 1;
         reusedChunkCount += reusable.chunkCount;
-        reusedFiles.set(file.filePath, file);
+        reusedFiles.set(file.filePath, { file, sourceHash: reusable.sourceHash });
         return reusable.documents.map(({ documentId, chunks }) => {
           reusedByDocumentId.set(documentId, chunks);
           return new Document({
@@ -451,11 +451,16 @@ export async function buildPhysicalCollection(input: {
     const reparsedTextOf = async (info: ReusedChunkInfo): Promise<string> => {
       let texts = reparsed.get(info.sourcePath);
       if (!texts) {
-        const file = reusedFiles.get(info.sourcePath);
+        const reused = reusedFiles.get(info.sourcePath);
         texts = (async () => {
           const byDocument = new Map<string, string[]>();
-          if (!file) return byDocument;
-          const loaded = await parser.loadFile(file);
+          if (!reused) return byDocument;
+          const loaded = await parser.loadFile(reused.file);
+          // The file must still be the one whose vectors are copied; edited since it was hashed, its text would be
+          // paired with vectors of the old content.
+          if (loaded.some((document) => document.metadata.sourceHash !== reused.sourceHash)) {
+            throw new Error(`${info.sourcePath} changed during indexing; re-index again.`);
+          }
           const chunks = await splitDocuments(loaded, { chunkSize: indexSettings.chunkSize, chunkOverlap: indexSettings.chunkOverlap });
           for (const chunk of chunks) {
             const key = String(chunk.metadata.documentId);

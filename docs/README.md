@@ -6,7 +6,7 @@ This documentation set is written for both humans and coding agents that need to
 
 This version keeps no backward compatibility with earlier ones:
 
-- **Registry:** a registry (`data/registry.sqlite`) created by an earlier version is not upgraded. Delete it and re-create the collections.
+- **Registry:** a registry (`data/registry.sqlite`) from the previous release opens and gets this version's new columns at startup. Registries from much older versions (before per-collection embedding services) are no longer repaired: delete one and re-create the collections. An openai-compatible collection without an embedding service id in such a registry cannot be read.
 - **Responses:** `debug.latency` and the `observability.includeDebugTimings` setting are gone. Every retrieve and query response has `timings`.
 - **`GET /v1/admin/models`:** `providers["openai-compatible"]` is gone. The `server` service is one of the `embeddingServices`.
 - **Embedding service:** an `openai-compatible` collection always names its service with `embeddingServiceId` (`"server"` or a stored service id). A missing id no longer means `"server"`.

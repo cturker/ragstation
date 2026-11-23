@@ -404,10 +404,18 @@ function initializeSchema(db: SqliteDatabase): void {
 }
 
 /**
- * Columns added after a release go here as ensureColumn calls, so existing registries open. Every current column is
- * in CREATE TABLE above; registries from before this version are not upgraded (recreate data/registry.sqlite).
+ * Columns added after a release go here as ensureColumn calls, so registries created by that release open and work.
+ * Every current column is also in CREATE TABLE above. Only the repairs for registries older than the last release
+ * (the Ozelge era) were dropped; such a registry is recreated (delete data/registry.sqlite).
  */
 function migrateSchema(db: SqliteDatabase): void {
+  // Incremental re-index (mode, full rebuild reason, reuse counts).
+  ensureColumn(db, "index_jobs", "requested_mode", "TEXT NOT NULL DEFAULT 'auto'");
+  ensureColumn(db, "index_jobs", "index_mode", "TEXT");
+  ensureColumn(db, "index_jobs", "full_reason", "TEXT");
+  ensureColumn(db, "index_jobs", "reused_file_count", "INTEGER");
+  ensureColumn(db, "index_jobs", "reused_chunk_count", "INTEGER");
+  // Per-service concurrency.
   ensureColumn(db, "embedding_services", "max_parallel_requests", "INTEGER NOT NULL DEFAULT 1");
   ensureColumn(db, "chat_services", "max_parallel_requests", "INTEGER NOT NULL DEFAULT 1");
 }

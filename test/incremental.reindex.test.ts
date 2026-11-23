@@ -596,6 +596,28 @@ describe("incremental re-index: more cases", () => {
     assert.deepEqual(incremental.target.records, full.target.records);
   });
 
+  it("fails instead of pairing new text with old vectors when a copied file changed during the build", async () => {
+    const source = path.join(dir, "changed-during-build");
+    await fs.mkdir(source);
+    const filePath = path.join(source, "a.txt");
+    await fs.writeFile(filePath, paragraph("alpha", 5));
+    const collection = baseCollection(source);
+    const first = await runBuild({ collection, version: "v1" });
+    const active = memoryStore([...first.target.records]);
+    const read = active.reader.getChunks.bind(active.reader);
+    // The file is edited after the build hashed it as unchanged, and its stored texts cannot be read.
+    active.reader.getChunks = async (ids, signal) => {
+      await fs.writeFile(filePath, paragraph("edited", 5));
+      return new Map([...(await read(ids, signal))].map(([id, stored]) => [id, { ...stored, document: null }]));
+    };
+    const deleted: string[] = [];
+    await assert.rejects(
+      runBuild({ collection: indexedCollection(collection, "v1"), version: "v2", active, deleted }),
+      /a\.txt changed during indexing; re-index again/,
+    );
+    assert.deepEqual(deleted, ["rag_v2"], "the half-built version is deleted");
+  });
+
   it("builds with the distance metric the job was created with", async () => {
     const source = path.join(dir, "metric");
     await fs.mkdir(source);

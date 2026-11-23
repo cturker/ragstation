@@ -29,6 +29,7 @@ import { checkChromaHealth, checkEmbeddingHealth } from "../rag.js";
 import {
   builtinEmbeddingModelIds,
   checkEmbeddingTarget,
+  defaultEmbeddingTarget,
   DEFAULT_BUILTIN_EMBEDDING_MODEL,
   EMBEDDING_PROVIDERS,
   getBuiltinEmbeddingModelSpec,
@@ -689,7 +690,7 @@ async function runDependencyChecks(runtimeConfig: ResolvedConfig): Promise<Setup
  */
 async function runEmbeddingChecks(runtimeConfig: ResolvedConfig): Promise<SetupIssue[]> {
   const embedding = runtimeConfig.embedding;
-  const target = { provider: embedding.provider, model: embedding.model };
+  const target = defaultEmbeddingTarget(runtimeConfig);
   const status = await checkEmbeddingTarget(runtimeConfig, target, { useCache: false });
 
   if (embedding.provider === "builtin") {
