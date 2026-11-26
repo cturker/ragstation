@@ -388,7 +388,7 @@ export function renderJobs() {
         const isSelected = state.selectedJobIds.has(job.id) && isSelectable;
         const canCancelJob = canAdminAction("cancelJob");
         const canDeleteJob = canAdminAction("deleteJob");
-        const row = createEl("tr", isSelected ? "group bg-indigo-50/50 hover:bg-slate-50" : "group hover:bg-slate-50");
+        const row = createEl("tr", isSelected ? "group bg-indigo-50 hover:bg-slate-50" : "group hover:bg-slate-50");
 
         const selectionCell = createEl("td", "px-4 py-4 align-top");
         const checkbox = createEl("input", "h-4 w-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500 disabled:cursor-not-allowed");

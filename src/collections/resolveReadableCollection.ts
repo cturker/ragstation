@@ -29,7 +29,7 @@ export async function resolveReadableCollection(
     throw new HttpError(500, "INTERNAL_ERROR", "Request context is missing.");
   }
 
-  const collection = await deps.registry.getVisibleCollection(context, collectionId);
+  let collection = await deps.registry.getVisibleCollection(context, collectionId);
   if (!collection) {
     // Check if it exists globally
     const exists = await deps.registry.collectionExists(collectionId);
@@ -41,27 +41,32 @@ export async function resolveReadableCollection(
 
   if (!collection.activePhysicalCollection) {
     // Only a queued or running job means "indexing, try again later" (503). Without one (never indexed, or the first
-    // job was cancelled) nothing is on its way: 404 COLLECTION_NOT_READY, so clients do not retry forever.
-    const job = collection.status === "creating" || collection.status === "indexing"
-      ? await deps.registry.getActiveJobForCollection(context, collectionId).catch(() => null)
-      : null;
-    const jobStatus = job && (job.status === "queued" || job.status === "running") ? job.status : null;
-    if (job && jobStatus) {
+    // job was cancelled or failed) nothing is on its way: 404 COLLECTION_NOT_READY, so clients do not retry forever.
+    // A registry error here is a server error, not a reason to tell the client to re-index.
+    const mayBeIndexing = collection.status === "creating" || collection.status === "indexing";
+    const job = mayBeIndexing ? await deps.registry.getActiveJobForCollection(context, collectionId) : null;
+    if (job && (job.status === "queued" || job.status === "running")) {
       // Says whether the first index job is running or still waiting for a slot (and its place in the queue).
-      const queuePosition = jobStatus === "queued" ? options?.jobQueuePosition?.(job.id) ?? null : null;
+      const queuePosition = job.status === "queued" ? options?.jobQueuePosition?.(job.id) ?? null : null;
       throw new HttpError(503, "COLLECTION_INDEXING", "Collection has no active indexed version yet and is currently indexing. Try again when the index job finishes.", {
         collectionId,
-        jobStatus,
+        jobStatus: job.status,
         queuePosition,
       });
     }
-    throw new HttpError(404, "COLLECTION_NOT_READY", "Collection has no active indexed version yet. Re-index it to make it searchable.", { collectionId });
+    // The first job may have finished between the two reads: read again before answering "not ready".
+    const latest = mayBeIndexing ? await deps.registry.getVisibleCollection(context, collectionId) : null;
+    if (!latest?.activePhysicalCollection) {
+      throw new HttpError(404, "COLLECTION_NOT_READY", "Collection has no active indexed version yet. Re-index it to make it searchable.", { collectionId });
+    }
+    collection = latest;
   }
+  const activePhysicalCollection = collection.activePhysicalCollection as string;
 
   try {
     const assertFn = options?.assertChromaCollectionReadable ?? assertChromaCollectionReadable;
     await assertFn({
-      name: collection.activePhysicalCollection,
+      name: activePhysicalCollection,
       runtimeConfig,
       timeoutMs: options?.timeoutMs,
       abortSignal: options?.abortSignal,
