@@ -226,8 +226,9 @@ paths:
             EMBEDDING_PROVIDER_NOT_CONFIGURED (the collection uses the openai-compatible provider but
             embedding.baseUrl is not configured), EMBEDDING_PROVIDER_UNREACHABLE (the embedding service cannot be
             reached, or the built-in model cannot be downloaded or loaded), MODEL_BACKPRESSURE (timeout, abort,
-            overload or embedding queue timeout), COLLECTION_INDEXING (details { collectionId, jobStatus: queued |
-            running | null, queuePosition }), or COLLECTION_STORAGE_INCONSISTENT.
+            overload or embedding queue timeout), COLLECTION_INDEXING (a queued or running index job is building
+            the first version; details { collectionId, jobStatus: queued | running, queuePosition }), or
+            COLLECTION_STORAGE_INCONSISTENT.
             A request that waited longer than limits.queueTimeoutMs in the embedding model's queue (a first
             built-in model load does not count) gets MODEL_BACKPRESSURE with a Retry-After header and
             details { stage: "queued", waitedMs, retryAfterSeconds }.

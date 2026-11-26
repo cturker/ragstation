@@ -363,7 +363,8 @@ interface FakeCall { atMs: number; endMs?: number; inputs: number; closedEarly: 
 /** Most calls in flight at the same time (calls that never ended count until now). */
 function peakConcurrency(calls: Array<{ atMs: number; endMs?: number }>): number {
   const edges: Array<[number, number]> = [];
-  for (const c of calls) { edges.push([c.atMs, 1]); edges.push([c.endMs ?? Infinity, -1]); }
+  // A call that never ended counts until the end (a large finite time, so the sort never compares Infinity - Infinity).
+  for (const c of calls) { edges.push([c.atMs, 1]); edges.push([c.endMs ?? Number.MAX_SAFE_INTEGER, -1]); }
   edges.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
   let current = 0;
   let peak = 0;
@@ -997,33 +998,37 @@ async function scenario2(ctx: Ctx, shared: Shared) {
   await sleep(3000);
 
   const passes: Array<Record<string, unknown>> = [];
-  for (const limit of [1, 2]) {
-    if (limit !== 1) {
-      await mustApi("PATCH", `/v1/admin/embedding-services/${serviceId}`, { body: { maxParallelRequests: limit } }, [200], "raise maxParallelRequests");
+  try {
+    for (const limit of [1, 2]) {
+      if (limit !== 1) {
+        await mustApi("PATCH", `/v1/admin/embedding-services/${serviceId}`, { body: { maxParallelRequests: limit } }, [200], "raise maxParallelRequests");
+      }
+      const callsBefore = fake.calls.length;
+      // The first pass builds the index (nothing to reuse); the second one is forced to rebuild everything.
+      const started = await startReindex(ctx, big, `big:limit-${limit}`, limit === 1 ? undefined : "full");
+      if (limit === 1) ctx.window.from = started.job.startMs;
+      log(`${ctx.name}: big job with maxParallelRequests ${limit} started`);
+      const job = await waitWithCap(ctx, started, ctx.sizes.jobCapMs);
+      ctx.window.to = job.endMs ?? nowMs();
+      const calls = fake.calls.slice(callsBefore);
+      const batches = calls.filter((c) => c.inputs > 2);
+      passes.push({
+        maxParallelRequests: limit,
+        status: job.status,
+        durationS: round((job.durationMs ?? NaN) / 1000),
+        chunks: job.chunkCount,
+        documentCalls: batches.length,
+        avgBatchInputs: round(batches.reduce((s, c) => s + c.inputs, 0) / Math.max(1, batches.length)),
+        peakDocumentCallsInFlight: peakConcurrency(batches),
+        searchCalls: calls.length - batches.length,
+      });
+      log(`${ctx.name}: big job ${job.status} after ${Math.round((job.durationMs ?? 0) / 1000)} s`);
     }
-    const callsBefore = fake.calls.length;
-    // The first pass builds the index (nothing to reuse); the second one is forced to rebuild everything.
-    const started = await startReindex(ctx, big, `big:limit-${limit}`, limit === 1 ? undefined : "full");
-    if (limit === 1) ctx.window.from = started.job.startMs;
-    log(`${ctx.name}: big job with maxParallelRequests ${limit} started`);
-    const job = await waitWithCap(ctx, started, ctx.sizes.jobCapMs);
-    ctx.window.to = job.endMs ?? nowMs();
-    const calls = fake.calls.slice(callsBefore);
-    const batches = calls.filter((c) => c.inputs > 2);
-    passes.push({
-      maxParallelRequests: limit,
-      status: job.status,
-      durationS: round((job.durationMs ?? NaN) / 1000),
-      chunks: job.chunkCount,
-      documentCalls: batches.length,
-      avgBatchInputs: round(batches.reduce((s, c) => s + c.inputs, 0) / Math.max(1, batches.length)),
-      peakDocumentCallsInFlight: peakConcurrency(batches),
-      searchCalls: calls.length - batches.length,
-    });
-    log(`${ctx.name}: big job ${job.status} after ${Math.round((job.durationMs ?? 0) / 1000)} s`);
+    await sleep(3000);
+  } finally {
+    // Also when a pass fails: no reader keeps running into the next scenario.
+    await Promise.all([readers.stop(), health.stop()]);
   }
-  await sleep(3000);
-  await Promise.all([readers.stop(), health.stop()]);
   ctx.extra.passes = passes;
   const holds = passes.every((p) => (p.peakDocumentCallsInFlight as number) <= (p.maxParallelRequests as number));
   const raised = passes[1]?.peakDocumentCallsInFlight === 2;
@@ -1311,10 +1316,13 @@ async function scenario7(ctx: Ctx, shared: Shared) {
       { coll: shared.readerA, label: "query", op: "query", count: queryClients, streamEvery: 2, thinkMs: 200, userPrefix: "q" },
     ]);
     const health = startHealthPoller(ctx);
-    ctx.window.from = nowMs();
-    await sleep(ctx.cli.quick ? 20_000 : 45_000);
-    ctx.window.to = nowMs();
-    await Promise.all([readers.stop(), health.stop()]);
+    try {
+      ctx.window.from = nowMs();
+      await sleep(ctx.cli.quick ? 20_000 : 45_000);
+      ctx.window.to = nowMs();
+    } finally {
+      await Promise.all([readers.stop(), health.stop()]);
+    }
     const phaseACalls = fake.chatCalls.slice(chatBefore);
     const queries = records.filter((r) => r.scenario === ctx.id && r.kind === "query");
     const okQueries = queries.filter((r) => isOk(r) && r.timings);

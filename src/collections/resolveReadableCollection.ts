@@ -40,11 +40,15 @@ export async function resolveReadableCollection(
   }
 
   if (!collection.activePhysicalCollection) {
-    if (collection.status === "creating" || collection.status === "indexing") {
+    // Only a queued or running job means "indexing, try again later" (503). Without one (never indexed, or the first
+    // job was cancelled) nothing is on its way: 404 COLLECTION_NOT_READY, so clients do not retry forever.
+    const job = collection.status === "creating" || collection.status === "indexing"
+      ? await deps.registry.getActiveJobForCollection(context, collectionId).catch(() => null)
+      : null;
+    const jobStatus = job && (job.status === "queued" || job.status === "running") ? job.status : null;
+    if (job && jobStatus) {
       // Says whether the first index job is running or still waiting for a slot (and its place in the queue).
-      const job = await deps.registry.getActiveJobForCollection(context, collectionId).catch(() => null);
-      const jobStatus = job && (job.status === "queued" || job.status === "running") ? job.status : null;
-      const queuePosition = job && jobStatus === "queued" ? options?.jobQueuePosition?.(job.id) ?? null : null;
+      const queuePosition = jobStatus === "queued" ? options?.jobQueuePosition?.(job.id) ?? null : null;
       throw new HttpError(503, "COLLECTION_INDEXING", "Collection has no active indexed version yet and is currently indexing. Try again when the index job finishes.", {
         collectionId,
         jobStatus,

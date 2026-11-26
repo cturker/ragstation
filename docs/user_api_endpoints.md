@@ -349,8 +349,8 @@ Example: collection has no active physical collection yet, but a job is queued:
   "blockers": [
     {
       "code": "COLLECTION_NO_ACTIVE_PHYSICAL_COLLECTION",
-      "message": "No active physical collection exists. Run re-index first.",
-      "recommendedAction": "Run re-index for this collection."
+      "message": "No active physical collection exists yet. Index job job_001 is building the first one.",
+      "recommendedAction": "Wait for the current indexing job to finish before changing settings or starting another re-index."
     }
   ],
   "warnings": [
@@ -361,7 +361,6 @@ Example: collection has no active physical collection yet, but a job is queued:
     }
   ],
   "recommendedActions": [
-    "Run re-index for this collection.",
     "Wait for the current indexing job to finish before changing settings or starting another re-index."
   ]
 }
@@ -582,7 +581,7 @@ data: { ...the same body as the JSON response... }
 | `COLLECTION_FORBIDDEN` | `403` | Collection exists but is not visible to the current tenant |
 | `COLLECTION_NOT_FOUND` | `404` | Collection does not exist |
 | `COLLECTION_NOT_READY` | `404` | Collection exists but has no active indexed version and is not indexing |
-| `COLLECTION_INDEXING` | `503` | Collection is still indexing and has no active indexed version yet. `details`: `collectionId`, `jobStatus` (`queued` = waiting for a free index slot, `running`, or `null`) and `queuePosition` (`1` = next to start; `null` unless queued) |
+| `COLLECTION_INDEXING` | `503` | Collection is still indexing and has no active indexed version yet. `details`: `collectionId`, `jobStatus` (`queued` = waiting for a free index slot, or `running`) and `queuePosition` (`1` = next to start; `null` unless queued) |
 | `NO_RELEVANT_CONTEXT` | `422` | Retrieval did not find acceptable chunks |
 | `ANSWER_NOT_IN_RETRIEVED_CONTEXT` | `422` | Chunks were retrieved but cannot support a grounded answer |
 | `EMPTY_MODEL_RESPONSE` | `502` | Model returned an empty answer |

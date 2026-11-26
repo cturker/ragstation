@@ -487,9 +487,10 @@ describe("v1 admin and rag api endpoints", () => {
     });
 
     const body = await response.json() as any;
-    // status is 'creating', activePhysicalCollection is undefined -> should be 503 COLLECTION_INDEXING
-    assert.equal(response.status, 503);
-    assert.equal(body.code, "COLLECTION_INDEXING");
+    // status is 'creating', no active version and no job on its way -> 404 COLLECTION_NOT_READY (re-index it);
+    // 503 COLLECTION_INDEXING only while a job is queued or running (tested below), so clients do not retry forever.
+    assert.equal(response.status, 404);
+    assert.equal(body.code, "COLLECTION_NOT_READY");
   });
 
   it("old /rag/query and /rag/retrieve -> 404", async () => {

@@ -388,7 +388,7 @@ export function renderJobs() {
         const isSelected = state.selectedJobIds.has(job.id) && isSelectable;
         const canCancelJob = canAdminAction("cancelJob");
         const canDeleteJob = canAdminAction("deleteJob");
-        const row = createEl("tr", isSelected ? "bg-indigo-50/50 hover:bg-slate-50" : "hover:bg-slate-50");
+        const row = createEl("tr", isSelected ? "group bg-indigo-50/50 hover:bg-slate-50" : "group hover:bg-slate-50");
 
         const selectionCell = createEl("td", "px-4 py-4 align-top");
         const checkbox = createEl("input", "h-4 w-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500 disabled:cursor-not-allowed");
@@ -464,7 +464,8 @@ export function renderJobs() {
             actions.appendChild(createEl("span", "text-xs text-slate-500", "Read-only role"));
         }
         // The actions stay in view when the table scrolls sideways on a narrow screen.
-        appendCell(row, "sticky right-0 bg-white text-right shadow-[-8px_0_8px_-8px_rgba(15,23,42,0.15)]", actions);
+        // Opaque (it covers the cells scrolled under it) and in the row's colour: selected, hovered or plain.
+        appendCell(row, `sticky right-0 ${isSelected ? "bg-indigo-50" : "bg-white"} group-hover:bg-slate-50 text-right shadow-[-8px_0_8px_-8px_rgba(15,23,42,0.15)]`, actions);
         tbody.appendChild(row);
     });
 

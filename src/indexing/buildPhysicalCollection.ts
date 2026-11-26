@@ -33,18 +33,34 @@ const JOB_PHASE_COUNT = 6;
 export const WRITE_SLICE_SIZE = 64;
 
 /**
- * Runs `run(start)` for each slice start (0, size, 2 * size, ... below `total`), at most `limit()` at once. The limit is
- * read before each slice starts, so a changed limit applies to the next one. The first error stops new slices; it is
- * thrown once the slices already running have ended, so none of them still writes after the build failed.
+ * Runs `run(start, signal)` for each slice start (0, size, 2 * size, ... below `total`), at most `limit()` at once. The
+ * limit is read before each slice starts, so a changed limit applies to the next one. The first error stops new slices
+ * and aborts `signal` for the ones running (their waiting calls leave the queue); it is thrown once they have ended,
+ * so none of them still writes after the build failed.
  */
-export async function runSlices(total: number, size: number, limit: () => number, run: (start: number) => Promise<void>): Promise<void> {
+export async function runSlices(
+  total: number,
+  size: number,
+  limit: () => number,
+  run: (start: number, signal: AbortSignal) => Promise<void>,
+): Promise<void> {
   const running = new Set<Promise<void>>();
+  const controller = new AbortController();
   let failure: { error: unknown } | null = null;
+  const atOnce = () => {
+    const value = limit();
+    return Number.isFinite(value) && value >= 1 ? Math.floor(value) : 1;
+  };
   for (let start = 0; start < total && !failure; start += size) {
-    while (running.size >= Math.max(1, limit())) await Promise.race(running);
+    while (running.size >= atOnce()) await Promise.race(running);
     if (failure) break;
-    const task: Promise<void> = run(start)
-      .catch((error: unknown) => { failure ??= { error }; })
+    const task: Promise<void> = run(start, controller.signal)
+      .catch((error: unknown) => {
+        if (!failure) {
+          failure = { error };
+          controller.abort();
+        }
+      })
       .finally(() => { running.delete(task); });
     running.add(task);
   }
@@ -545,8 +561,13 @@ export async function buildPhysicalCollection(input: {
       });
     };
 
-    const processSlice = async (start: number): Promise<void> => {
-      if (signal?.aborted) throw new Error("Build aborted");
+    // The job's cancel, or a sibling slice that failed (its error is the one the build reports). The pool has one
+    // signal for all slices, so the combined signal is made once, not once per slice.
+    let combinedSignal: AbortSignal | null = null;
+    const processSlice = async (start: number, poolSignal: AbortSignal): Promise<void> => {
+      combinedSignal ??= signal ? AbortSignal.any([signal, poolSignal]) : poolSignal;
+      const sliceSignal = combinedSignal;
+      if (sliceSignal.aborted) throw new Error("Build aborted");
       const slice = indexedChunks.slice(start, start + WRITE_SLICE_SIZE);
       const vectors: Array<number[] | undefined> = new Array(slice.length);
       // Copied chunks: their stored text and vector, read from the active index by id (no model involved).
@@ -558,9 +579,9 @@ export async function buildPhysicalCollection(input: {
         let stored: Map<string, StoredChunk> | null = null;
         let readError: string | null = null;
         try {
-          stored = activeIndex ? await activeIndex.getChunks(reusedInSlice.map(({ info }) => info.id), signal) : null;
+          stored = activeIndex ? await activeIndex.getChunks(reusedInSlice.map(({ info }) => info.id), sliceSignal) : null;
         } catch (error) {
-          if (signal?.aborted) throw new Error("Build aborted");
+          if (sliceSignal.aborted) throw new Error("Build aborted");
           readError = error instanceof Error ? error.message : String(error);
         }
         let notCopied = 0;
@@ -589,7 +610,7 @@ export async function buildPhysicalCollection(input: {
             details: { chunkCount: notCopied, ...(readError ? { error: readError } : {}) },
           });
         }
-        if (signal?.aborted) throw new Error("Build aborted");
+        if (sliceSignal.aborted) throw new Error("Build aborted");
         await reportProgress("CHUNKS_REUSED", progressed);
       }
       // The rest (and any copied chunk whose vector was not found) is embedded.
@@ -598,16 +619,16 @@ export async function buildPhysicalCollection(input: {
         const group = toEmbed.slice(groupStart, groupStart + groupSize);
         // Through the model's scheduler: batches of concurrent jobs take turns, searches go first, and a cancelled
         // job's waiting batch leaves the queue.
-        const embedded = await embedDocumentBatch(embeddings, group.map((index) => slice[index]!.pageContent), { jobId: input.jobId, signal });
+        const embedded = await embedDocumentBatch(embeddings, group.map((index) => slice[index]!.pageContent), { jobId: input.jobId, signal: sliceSignal });
         group.forEach((index, position) => {
           vectors[index] = embedded[position];
         });
         progressed += group.length;
         embeddedCount += group.length;
-        if (signal?.aborted) throw new Error("Build aborted");
+        if (sliceSignal.aborted) throw new Error("Build aborted");
         await reportProgress("CHUNKS_EMBEDDED", progressed);
       }
-      if (signal?.aborted) throw new Error("Build aborted");
+      if (sliceSignal.aborted) throw new Error("Build aborted");
       await vectorStore.addVectors(vectors as number[][], slice, {
         ids: slice.map((chunk) => `${chunk.metadata.documentId}:${chunk.metadata.chunkIndex}`),
       });

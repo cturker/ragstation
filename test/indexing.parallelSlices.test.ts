@@ -47,26 +47,44 @@ describe("runSlices (one index job's slices on an external service)", () => {
     assert.equal(state.peak, 4);
   });
 
-  it("starts no new slice after one failed and throws its error once the running ones ended", async () => {
+  it("after one slice failed: starts no new slice, aborts the running ones, and throws its error once they ended", async () => {
     const started: number[] = [];
+    const abortedSiblings: number[] = [];
     let running = 0;
     let runningWhenThrown = -1;
-    const run = async (start: number) => {
+    const run = async (start: number, signal: AbortSignal) => {
       started.push(start);
       running += 1;
       try {
-        await new Promise((resolve) => setTimeout(resolve, start === 64 ? 5 : 30));
-        if (start === 64) throw new Error("embedding failed");
+        if (start === 64) {
+          await new Promise((resolve) => setTimeout(resolve, 5));
+          throw new Error("embedding failed");
+        }
+        // A sibling waits for its (slow) call until the pool aborts it.
+        await new Promise<void>((resolve) => {
+          const timer = setTimeout(resolve, 2000);
+          signal.addEventListener("abort", () => { clearTimeout(timer); abortedSiblings.push(start); resolve(); }, { once: true });
+        });
+        if (signal.aborted) throw new Error("Build aborted");
       } finally {
         running -= 1;
       }
     };
+    const startedAt = Date.now();
     await assert.rejects(
       runSlices(20 * 64, 64, () => 2, run).catch((error) => { runningWhenThrown = running; throw error; }),
       /embedding failed/,
     );
     assert.equal(runningWhenThrown, 0);
-    assert.ok(started.length < 20, `started ${started.length} slices`);
+    assert.deepEqual(started, [0, 64]);
+    assert.deepEqual(abortedSiblings, [0]);
+    assert.ok(Date.now() - startedAt < 1000, "the sibling was aborted, not waited for");
+  });
+
+  it("treats a limit that is not a positive number as 1", async () => {
+    const { state, run } = tracker(1);
+    await runSlices(4 * 64, 64, () => Number.NaN, run);
+    assert.equal(state.peak, 1);
   });
 });
 
