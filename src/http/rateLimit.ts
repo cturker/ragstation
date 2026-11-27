@@ -147,9 +147,12 @@ export function createRateLimitMiddleware(input: {
       ...(context?.accessKey ? { accessKeyId: context.accessKey.id, maxRequests: context.accessKey.maxRequestsPerMinute } : {}),
     });
 
-    res.setHeader("X-RateLimit-Limit", String(decision.limit));
-    res.setHeader("X-RateLimit-Remaining", String(decision.remaining));
-    res.setHeader("X-RateLimit-Reset", decision.resetAt);
+    // An access key without a limit has nothing to report.
+    if (!(context?.accessKey && context.accessKey.maxRequestsPerMinute === 0)) {
+      res.setHeader("X-RateLimit-Limit", String(decision.limit));
+      res.setHeader("X-RateLimit-Remaining", String(decision.remaining));
+      res.setHeader("X-RateLimit-Reset", decision.resetAt);
+    }
 
     if (decision.allowed) {
       next();

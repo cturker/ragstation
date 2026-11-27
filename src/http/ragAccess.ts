@@ -107,9 +107,10 @@ export function createRagAccessMiddleware(deps: {
       const context = res.locals.requestContext as RequestContext;
       const authorization = readHeader(req.headers.authorization);
 
-      if (authorization !== undefined) {
+      // Only a Bearer token is an access key; other schemes (a proxy's Basic auth) are not ours to judge.
+      if (authorization !== undefined && /^Bearer(\s|$)/i.test(authorization)) {
         // An access key error is readable by the page that caused it: it says why, and reveals nothing.
-        if (origin !== undefined && foreignOrigin) res.setHeader("Access-Control-Allow-Origin", origin);
+        if (origin !== undefined && foreignOrigin) allowOrigin(res, origin);
         const match = /^Bearer\s+(\S+)\s*$/i.exec(authorization);
         const key = match && deps.registry ? await deps.registry.findAccessKeyBySecret(match[1]!) : null;
         if (!key) {
@@ -123,14 +124,17 @@ export function createRagAccessMiddleware(deps: {
               `This access key may not be used by pages of ${origin}. Add the website to the key's allowed websites.`,
               { origin });
           }
-          allowOrigin(res, origin);
         }
 
+        // A key without a limit of its own (0, allowed only while the server's limit was off) gets the server's
+        // limit once that is on.
+        const serverLimit = deps.runtimeConfig.rateLimitEnabled ? deps.runtimeConfig.rateLimitMaxRequestsPerWindow : 0;
+        const maxRequestsPerMinute = key.maxRequestsPerMinute > 0 ? key.maxRequestsPerMinute : serverLimit;
         res.locals.requestContext = {
           ...context,
           tenantId: key.tenantId,
           userId: "access-key",
-          accessKey: { id: key.id, collectionId: key.collectionId, maxRequestsPerMinute: key.maxRequestsPerMinute },
+          accessKey: { id: key.id, collectionId: key.collectionId, maxRequestsPerMinute },
         } satisfies RequestContext;
         touch(key.id);
 
@@ -147,7 +151,7 @@ export function createRagAccessMiddleware(deps: {
       }
 
       if (origin !== undefined && foreignOrigin) {
-        res.setHeader("Access-Control-Allow-Origin", origin);
+        allowOrigin(res, origin);
         throw new HttpError(403, "ACCESS_KEY_REQUIRED",
           `Pages of other websites (${origin}) need a collection access key: send 'Authorization: Bearer <access key>'.`,
           { origin });

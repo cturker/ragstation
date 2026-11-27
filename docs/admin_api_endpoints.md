@@ -969,7 +969,7 @@ Access key object:
 ```
 
 - `allowedOrigins`: websites whose pages may use the key, as `https://host[:port]` (no path; normalized to lower case, duplicates dropped), or `*` for every website (also pages opened from a file). Empty: no web page of another website, only server-side apps (curl, Python) and this server's own pages. At most 20.
-- `maxRequestsPerMinute`: 0-10000; default: the server's `rateLimit.maxRequestsPerMinute`. `0` (no limit of its own) is only accepted while the server's limit is off.
+- `maxRequestsPerMinute`: 0-10000; default: the server's `rateLimit.maxRequestsPerMinute`. `0` (no limit of its own, and no `X-RateLimit-*` headers) is only accepted while the server's limit is off; once that is turned on, such a key gets the server's limit.
 - `lastUsedAt`: written at most once a minute.
 
 ### `GET /v1/admin/collections/:collectionId/access-keys`

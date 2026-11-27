@@ -142,7 +142,7 @@ function serializeJob(
 }
 
 export function createAdminRouter(deps: AppDependencies, runtimeConfig: ResolvedConfig = deps.runtimeConfig ?? config) {
-  const router = express.Router();
+  const router = express.Router({ caseSensitive: true });
 
   /** Server-side progress of a queued or running job (from its events); finished jobs have none. */
   async function loadActiveJobProgress(context: RequestContext, job: IndexJob): Promise<IndexJobProgressSummary | undefined> {

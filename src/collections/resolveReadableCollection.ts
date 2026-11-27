@@ -15,6 +15,10 @@ export async function requireVisibleRagCollection(
   context: RequestContext,
   collectionId: string,
 ): Promise<RagCollection> {
+  // A request with an access key reads only the key's collection; any other is "not found" (not revealed).
+  if (context.accessKey && context.accessKey.collectionId !== collectionId) {
+    throw new HttpError(404, "COLLECTION_NOT_FOUND", `Collection not found: ${collectionId}`, { collectionId });
+  }
   const collection = await registry.getVisibleCollection(context, collectionId);
   if (collection) return collection;
   if (await registry.collectionExists(collectionId)) {

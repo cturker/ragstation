@@ -207,9 +207,43 @@ describe("the public RAG API with access keys", () => {
     const wrong = await call("GET", "/v1/rag/collections", { headers: { authorization: "Bearer rsk_not-a-key" } });
     assert.equal(wrong.status, 401);
     assert.equal(wrong.body.code, "ACCESS_KEY_INVALID");
-    const malformed = await call("GET", "/v1/rag/collections", { headers: { authorization: "Basic abc" } });
-    assert.equal(malformed.status, 401);
-    assert.equal(malformed.body.code, "ACCESS_KEY_INVALID");
+    const emptyBearer = await call("GET", "/v1/rag/collections", { headers: { authorization: "Bearer" } });
+    assert.equal(emptyBearer.status, 401);
+    assert.equal(emptyBearer.body.code, "ACCESS_KEY_INVALID");
+    // Another scheme (a proxy's Basic auth) is not an access key: the request is keyless, as without the header.
+    const basic = await call("GET", "/v1/rag/collections", { headers: { authorization: "Basic abc", "x-tenant-id": "tenant-a" } });
+    assert.equal(basic.status, 200);
+  });
+
+  it("paths match exactly: another spelling of a path neither escapes a key's collection nor its limit", async () => {
+    const { registry: reg } = await start();
+    const { own, other, bearer } = await seed(reg, { maxRequestsPerMinute: 10 });
+    for (const path of [`/v1/rag/COLLECTIONS/${other.id}/retrieve`, `/V1/RAG/collections/${other.id}/retrieve`, `/v1/rag/Collections/${own.id}/retrieve`]) {
+      const response = await call("POST", path, { body: { question: "q" }, headers: bearer });
+      assert.equal(response.status, 404, path);
+      assert.equal(response.body?.sources, undefined, path);
+    }
+    const ok = await call("POST", `/v1/rag/collections/${own.id}/retrieve`, { body: { question: "q" }, headers: bearer });
+    assert.equal(ok.status, 200);
+    // Requests that reach /v1/rag with the key count, refused ones too; /V1/RAG/... reaches nothing (no work, no count).
+    assert.equal(ok.headers.get("x-ratelimit-remaining"), "7");
+  });
+
+  it("a key without a limit of its own sends no rate-limit headers, and gets the server's limit once that is on", async () => {
+    const { registry: reg } = await start();
+    const { own, key, bearer } = await seed(reg, { maxRequestsPerMinute: 0 });
+    const response = await call("GET", `/v1/rag/collections/${own.id}`, { headers: bearer });
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get("x-ratelimit-limit"), String(config.rateLimitMaxRequestsPerWindow), "the server's limit is on in the shipped config");
+    assert.ok(key.maxRequestsPerMinute === 0);
+  });
+
+  it("a key without a limit while the server has none sends no rate-limit headers", async () => {
+    const { registry: reg } = await start({ overrides: { rateLimitEnabled: false, rateLimitMaxRequestsPerWindow: 0 } });
+    const { own, bearer } = await seed(reg, { maxRequestsPerMinute: 0 });
+    const response = await call("GET", `/v1/rag/collections/${own.id}`, { headers: bearer });
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get("x-ratelimit-limit"), null);
   });
 
   it("a deleted key stops working at once and lastUsedAt records use", async () => {
@@ -320,6 +354,11 @@ describe("the public RAG API with access keys", () => {
     for (const role of ["viewer", "operator"]) {
       const cookie = await login(role);
       assert.equal((await call("GET", listPath, { headers: { cookie } })).status, 403, role);
+      for (const variant of [listPath.replace("/v1/admin", "/V1/admin"), listPath.replace("/admin/", "/Admin/"), listPath.replace("access-keys", "Access-Keys")]) {
+        const response = await call("GET", variant, { headers: { cookie } });
+        assert.ok(response.status === 403 || response.status === 404, `${role} ${variant}: ${response.status}`);
+        assert.equal(response.body?.accessKeys, undefined, "no keys through another spelling");
+      }
     }
 
     const admin = await login("admin");

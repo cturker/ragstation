@@ -1,7 +1,8 @@
-import type { RequestHandler, Response, Router } from "express";
+import type { NextFunction, Request, RequestHandler, Response, Router } from "express";
 import { z } from "zod";
 import type { AccessKey, CollectionRegistry, RagCollection } from "../collections/types.js";
 import type { ResolvedConfig } from "../config.js";
+import { hasAdminCapability, type AdminRole } from "./adminAuth.js";
 import { HttpError } from "./errors.js";
 import type { RequestContext } from "./requestContext.js";
 
@@ -87,6 +88,14 @@ export function registerAccessKeyRoutes(
   options: { middleware: RequestHandler[]; adminAuthEnabled: () => boolean },
 ) {
   const context = (res: Response) => res.locals.requestContext as RequestContext;
+  // Besides the admin route guard: only a session whose role may manage keys gets past (fail closed).
+  const requireManageKeys: RequestHandler = (_req: Request, res: Response, next: NextFunction) => {
+    if (!options.adminAuthEnabled()) return next();
+    const role = (res.locals.adminSession as { role?: AdminRole } | undefined)?.role;
+    if (role && hasAdminCapability(role, "manageAccessKeys")) return next();
+    next(new HttpError(403, "FORBIDDEN", "Admin role does not allow this operation."));
+  };
+  const middleware = [...options.middleware, requireManageKeys];
   const serverLimit = deps.runtimeConfig.rateLimitEnabled ? deps.runtimeConfig.rateLimitMaxRequestsPerWindow : 0;
 
   function parse<T>(schema: z.ZodType<T, z.ZodTypeDef, unknown>, body: unknown, message: string): T {
@@ -135,7 +144,7 @@ export function registerAccessKeyRoutes(
     return key;
   }
 
-  router.get("/collections/:collectionId/access-keys", ...options.middleware, async (req, res, next) => {
+  router.get("/collections/:collectionId/access-keys", ...middleware, async (req, res, next) => {
     try {
       const collection = await deps.requireVisibleCollection(context(res), req.params.collectionId as string);
       res.setHeader("Cache-Control", "no-store");
@@ -146,7 +155,7 @@ export function registerAccessKeyRoutes(
     }
   });
 
-  router.post("/collections/:collectionId/access-keys", ...options.middleware, async (req, res, next) => {
+  router.post("/collections/:collectionId/access-keys", ...middleware, async (req, res, next) => {
     try {
       const input = parse(createSchema, req.body, "Invalid access key");
       checkLimit(input.maxRequestsPerMinute);
@@ -165,7 +174,7 @@ export function registerAccessKeyRoutes(
     }
   });
 
-  router.patch("/access-keys/:keyId", ...options.middleware, async (req, res, next) => {
+  router.patch("/access-keys/:keyId", ...middleware, async (req, res, next) => {
     try {
       const patch = parse(updateSchema, req.body, "Invalid access key update");
       checkLimit(patch.maxRequestsPerMinute);
@@ -178,7 +187,7 @@ export function registerAccessKeyRoutes(
     }
   });
 
-  router.delete("/access-keys/:keyId", ...options.middleware, async (req, res, next) => {
+  router.delete("/access-keys/:keyId", ...middleware, async (req, res, next) => {
     try {
       const key = await requireKey(res, req.params.keyId as string);
       await deps.registry.deleteAccessKey(context(res), key.id);

@@ -55,6 +55,7 @@ async function loadAccessKeys() {
             state.useInApp.keyId = state.useInApp.keys.at(-1)?.id || "";
         }
     } catch (error) {
+        if (state.useInApp.collectionId !== collectionId) return;
         state.useInApp.keys = [];
         showErrorToast(error, "Could not load the access keys");
     }
@@ -184,9 +185,10 @@ async function loadSnippets() {
     if (!collectionId) return;
     try {
         const data = await apiRequest(adminCollectionSnippetsUrl(collectionId, keyId || undefined));
-        if (state.useInApp.collectionId !== collectionId) return;
+        if (state.useInApp.collectionId !== collectionId || state.useInApp.keyId !== keyId) return;
         state.useInApp.snippets = data;
     } catch (error) {
+        if (state.useInApp.collectionId !== collectionId || state.useInApp.keyId !== keyId) return;
         state.useInApp.snippets = null;
         showErrorToast(error, "Could not load the code");
     }

@@ -126,6 +126,9 @@ type ReadyOperationsSummary = SystemOperationsAggregateSummary & {
 export function createApp(deps: AppDependencies = {}): Express {
   const app = express();
   app.disable("x-powered-by");
+  // Paths match exactly as written (Express ignores case by default): the access checks (/v1/rag access keys,
+  // admin capabilities and action tokens, the rate limiter) match lower-case paths, so /V1/... must not route.
+  app.set("case sensitive routing", true);
   const runtimeConfig = deps.runtimeConfig ?? config;
   const logEvent = createPersistentOperationalLogSink(deps.logEvent ?? createConsoleLogSink(), deps.registry);
   const rateLimiter = deps.rateLimiter ?? createInMemoryRequestRateLimiter({

@@ -52,7 +52,7 @@ function sendResult(res: Response, stream: StageStream | null, body: unknown): v
 }
 
 export function createRagRouter(deps: AppDependencies, runtimeConfig: ResolvedConfig = deps.runtimeConfig ?? config) {
-  const router = express.Router();
+  const router = express.Router({ caseSensitive: true });
   const retrieve = deps.ragHandlers?.retrieveSources ?? retrieveSources;
   const answer = deps.ragHandlers?.answerQuestion ?? answerQuestion;
   const resolveCollection = deps.ragHandlers?.resolveReadableCollection ?? resolveReadableCollection;
