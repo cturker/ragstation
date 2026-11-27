@@ -1,0 +1,234 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import type { Server } from "node:http";
+import type { AddressInfo } from "node:net";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, describe, it } from "node:test";
+import { hashPassword } from "../src/admin/passwordHash.js";
+import { createApp } from "../src/app.js";
+import { requireVisibleRagCollection } from "../src/collections/resolveReadableCollection.js";
+import { createSqliteCollectionRegistry } from "../src/collections/sqliteRegistry.js";
+import type { CollectionRegistry } from "../src/collections/types.js";
+import { config, type ResolvedConfig } from "../src/config.js";
+import { DEFAULT_BUILTIN_EMBEDDING_MODEL } from "../src/embeddings/models.js";
+import { createAdminAuthService } from "../src/http/adminAuth.js";
+import type { RequestContext } from "../src/http/requestContext.js";
+import type { IndexJobRunner } from "../src/indexing/jobRunner.js";
+import { ACCESS_KEY_PLACEHOLDER, buildCollectionSnippets, type CollectionSnippet } from "../src/snippets/collectionSnippets.js";
+
+const HOSTILE_NAME = "Docs \"</script><img src=x onerror=alert(1)>'$(touch x) `y`\n# next\\";
+const stubJobRunner = { start: () => {}, abort: async () => {}, drain: async () => {}, shutdown: async () => {} } as unknown as IndexJobRunner;
+const tenantA: RequestContext = { tenantId: "tenant-a", userId: "admin", requestId: "r" };
+const AsyncFunction = Object.getPrototypeOf(async () => {}).constructor as new (...args: string[]) => (...args: unknown[]) => Promise<unknown>;
+
+function snippet(snippets: CollectionSnippet[], id: CollectionSnippet["id"]): string {
+  return snippets.find((s) => s.id === id)!.code;
+}
+
+function scriptOf(html: string): string {
+  const start = html.indexOf("<script>");
+  const end = html.indexOf("</script>");
+  assert.ok(start > 0 && end > start, "one script element");
+  return html.slice(start + "<script>".length, end);
+}
+
+const builtinCollection = (displayName: string) => ({
+  displayName,
+  embeddingProvider: "builtin" as const,
+  embeddingModel: DEFAULT_BUILTIN_EMBEDDING_MODEL,
+  distanceMetric: "l2" as const,
+  chunkSize: 500,
+  chunkOverlap: 100,
+  retrievalK: 5,
+  retrievalDistanceThreshold: 1,
+});
+
+describe("generated code samples", () => {
+  const input = { baseUrl: "https://rag.example.com", collectionId: "docs-1a2b3c4d5e", displayName: HOSTILE_NAME, accessKey: "rsk_abc'\"</script>" };
+
+  it("keeps a hostile collection name and key inside their strings in every language", () => {
+    for (const mode of ["query", "retrieve"] as const) {
+      const snippets = buildCollectionSnippets({ ...input, mode });
+      assert.deepEqual(snippets.map((s) => s.id), ["html-chatbot", "javascript", "curl", "python"]);
+
+      const html = snippet(snippets, "html-chatbot");
+      assert.equal(html.split("</script>").length, 2, "only the page's own closing script tag");
+      assert.ok(!html.includes("<img"), "no element can be injected");
+      assert.ok(html.includes("&lt;img src=x onerror=alert(1)&gt;"), "the title is escaped text");
+      // The page's script parses: the name and the key stayed inside their string literals.
+      assert.doesNotThrow(() => new Function(scriptOf(html)));
+      assert.ok(html.includes(`var MODE = "${mode}";`));
+
+      const javascript = snippet(snippets, "javascript");
+      assert.doesNotThrow(() => new Function(javascript));
+      assert.ok(javascript.includes(`/${mode}\``));
+      assert.ok(!javascript.split("\n")[0]!.includes("\n# next"), "the name cannot end the comment line");
+
+      const curl = snippet(snippets, "curl");
+      assert.ok(curl.includes(`curl -X POST 'https://rag.example.com/v1/rag/collections/docs-1a2b3c4d5e/${mode}'`));
+      assert.ok(curl.includes(`-H 'Authorization: Bearer rsk_abc'\\''"</script>'`), "the key is one shell word");
+      assert.ok(!curl.includes("\n# next"), "the name stays on its comment line");
+
+      const python = snippet(snippets, "python");
+      assert.equal(python.split('"""').length, 5, "two docstrings, none broken by the name");
+      assert.ok(python.includes(`+ "/${mode}"`));
+    }
+  });
+
+  it("uses a placeholder without a key", () => {
+    const snippets = buildCollectionSnippets({ ...input, displayName: "Docs", accessKey: null, mode: "query" });
+    for (const s of snippets) assert.ok(s.code.includes(ACCESS_KEY_PLACEHOLDER), s.id);
+  });
+
+  it("writes Python that Python accepts (when Python is installed)", (t) => {
+    const pythonCommand = ["python3", "python"].find((command) => spawnSync(command, ["--version"]).status === 0);
+    if (!pythonCommand) {
+      t.skip("no Python on this machine");
+      return;
+    }
+    const dir = mkdtempSync(path.join(os.tmpdir(), "rag-snippet-"));
+    try {
+      for (const mode of ["query", "retrieve"] as const) {
+        const file = path.join(dir, `ask_${mode}.py`);
+        writeFileSync(file, snippet(buildCollectionSnippets({ ...input, mode }), "python"), "utf8");
+        const check: ReturnType<typeof spawnSync> = spawnSync(pythonCommand, ["-c", "import ast, sys; ast.parse(open(sys.argv[1], encoding='utf-8').read())", file]);
+        assert.equal(check.status, 0, String(check.stderr));
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("GET /v1/admin/collections/:id/snippets", () => {
+  let server: Server | undefined;
+  let registry: CollectionRegistry | undefined;
+  let baseUrl = "";
+
+  afterEach(async () => {
+    if (server) {
+      server.closeAllConnections?.();
+      await new Promise<void>((resolve) => server!.close(() => resolve()));
+      server = undefined;
+    }
+    registry?.close?.();
+    registry = undefined;
+  });
+
+  async function start(options: { overrides?: Partial<ResolvedConfig>; adminAuth?: boolean } = {}) {
+    registry = createSqliteCollectionRegistry({ dbPath: ":memory:" });
+    const adminAuthConfig: ResolvedConfig["adminAuth"] | undefined = options.adminAuth
+      ? {
+        enabled: true,
+        cookieName: "rag_admin_session",
+        sessionTtlMs: 60_000,
+        actionTokenTtlMs: 30_000,
+        sessionSecretEnvVar: "RAG_ADMIN_SESSION_SECRET",
+        users: (["viewer", "admin"] as const).map((role) => ({ username: role, passwordHash: "", role, tenantId: "tenant-a" })),
+      }
+      : undefined;
+    if (adminAuthConfig) {
+      const hash = await hashPassword("secret");
+      adminAuthConfig.users = adminAuthConfig.users.map((user) => ({ ...user, passwordHash: hash }));
+    }
+    const runtimeConfig: ResolvedConfig = {
+      ...config,
+      chat: { ...config.chat, enabled: false, baseUrl: "", model: "" },
+      ...(adminAuthConfig ? { adminAuth: adminAuthConfig } : {}),
+      ...(options.overrides ?? {}),
+    };
+    const reg = registry;
+    const app = createApp({
+      runtimeConfig,
+      registry: reg,
+      jobRunner: stubJobRunner,
+      adminAuth: adminAuthConfig ? createAdminAuthService({ config: adminAuthConfig, env: { RAG_ADMIN_SESSION_SECRET: "s" } }) : undefined,
+      logEvent: () => {},
+      ragHandlers: {
+        resolveReadableCollection: async (req) =>
+          requireVisibleRagCollection(reg, req.res!.locals.requestContext as RequestContext, req.params.collectionId as string),
+        retrieveSources: async () => ({ distanceScoreThreshold: 1, sources: [{ content: "Passage", sourcePath: "data/collections/x/a.md", distanceScore: 0.1 }] }),
+      },
+    });
+    await new Promise<void>((resolve) => { server = app.listen(0, () => resolve()); });
+    baseUrl = `http://127.0.0.1:${(server!.address() as AddressInfo).port}`;
+    return reg;
+  }
+
+  const get = async (urlPath: string, headers: Record<string, string> = {}) => {
+    const response = await fetch(`${baseUrl}${urlPath}`, { headers });
+    return { status: response.status, headers: response.headers, body: await response.json() as any };
+  };
+
+  it("fills in the request's address and a key, and the generated JavaScript really answers", async () => {
+    const reg = await start();
+    const collection = await reg.createCollection(tenantA, builtinCollection("Docs"));
+    await reg.updateCollection(tenantA, collection.id, { status: "ready", activePhysicalCollection: "p", activeVersion: "v1", activeEmbeddingProvider: "builtin", activeEmbeddingModel: DEFAULT_BUILTIN_EMBEDDING_MODEL });
+    const key = await reg.createAccessKey(tenantA, collection.id, { name: "App", allowedOrigins: [], maxRequestsPerMinute: 60 });
+
+    const result = await get(`/v1/admin/collections/${collection.id}/snippets?accessKeyId=${key.id}`, { "x-tenant-id": "tenant-a" });
+    assert.equal(result.status, 200);
+    assert.equal(result.headers.get("cache-control"), "no-store");
+    assert.equal(result.body.baseUrl, baseUrl);
+    assert.equal(result.body.baseUrlSource, "request");
+    assert.equal(result.body.mode, "retrieve", "no chat LLM: the code retrieves");
+    assert.deepEqual(result.body.accessKey, { id: key.id, name: "App", allowedOrigins: [] });
+    assert.deepEqual(result.body.warnings.map((w: any) => w.code), ["CHAT_NOT_CONFIGURED", "ACCESS_KEY_NO_ORIGINS", "ACCESS_KEY_NOT_REQUIRED", "BASE_URL_FROM_REQUEST"]);
+
+    const javascript = (result.body.snippets as CollectionSnippet[]).find((s) => s.id === "javascript")!.code;
+    assert.ok(javascript.includes(key.key));
+    const logged: unknown[] = [];
+    const run = new AsyncFunction("console", `${javascript}\nreturn askCollection("What is in it?");`);
+    const answer = await run({ log: (...args: unknown[]) => logged.push(args), error: (...args: unknown[]) => logged.push(args) }) as any;
+    assert.equal(answer.sources[0].content, "Passage");
+  });
+
+  it("uses the public address and query when the tenant's chat LLM is ready, retrieve when its service is gone", async () => {
+    const reg = await start({ overrides: { publicBaseUrl: "https://rag.example.com" } });
+    const collection = await reg.createCollection(tenantA, builtinCollection("Docs"));
+    const service = await reg.createChatService(tenantA, { displayName: "LLM", baseUrl: "http://llm.test/v1" });
+    await reg.setChatSettings(tenantA, { serviceId: service.id, model: "m" });
+    const headers = { "x-tenant-id": "tenant-a" };
+
+    const withChat = await get(`/v1/admin/collections/${collection.id}/snippets`, headers);
+    assert.equal(withChat.body.mode, "query");
+    assert.equal(withChat.body.baseUrl, "https://rag.example.com");
+    assert.equal(withChat.body.baseUrlSource, "setting");
+    assert.deepEqual(withChat.body.warnings.map((w: any) => w.code), ["COLLECTION_NOT_INDEXED", "ACCESS_KEY_NOT_SELECTED", "ACCESS_KEY_NOT_REQUIRED"]);
+    assert.ok(withChat.body.snippets[0].code.includes(ACCESS_KEY_PLACEHOLDER));
+
+    await reg.deleteChatService(tenantA, service.id);
+    const gone = await get(`/v1/admin/collections/${collection.id}/snippets`, headers);
+    assert.equal(gone.body.mode, "retrieve", "never generate /query when it would answer 503");
+
+    const other = await reg.createCollection(tenantA, builtinCollection("Other"));
+    const otherKey = await reg.createAccessKey(tenantA, other.id, { name: "x", allowedOrigins: [], maxRequestsPerMinute: 60 });
+    const wrongKey = await get(`/v1/admin/collections/${collection.id}/snippets?accessKeyId=${otherKey.id}`, headers);
+    assert.equal(wrongKey.status, 404);
+    assert.equal(wrongKey.body.code, "ACCESS_KEY_NOT_FOUND");
+  });
+
+  it("only admins get a key filled in; viewers get the placeholder version", async () => {
+    const reg = await start({ adminAuth: true });
+    const collection = await reg.createCollection(tenantA, builtinCollection("Docs"));
+    const key = await reg.createAccessKey(tenantA, collection.id, { name: "App", allowedOrigins: [], maxRequestsPerMinute: 60 });
+    const login = async (username: string) => {
+      const response = await fetch(`${baseUrl}/v1/admin/auth/login`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ username, password: "secret" }),
+      });
+      return (response.headers.get("set-cookie") ?? "").split(";")[0]!;
+    };
+    const viewer = await login("viewer");
+    assert.equal((await get(`/v1/admin/collections/${collection.id}/snippets`, { cookie: viewer })).status, 200);
+    const denied = await get(`/v1/admin/collections/${collection.id}/snippets?accessKeyId=${key.id}`, { cookie: viewer });
+    assert.equal(denied.status, 403);
+    const admin = await login("admin");
+    const allowed = await get(`/v1/admin/collections/${collection.id}/snippets?accessKeyId=${key.id}`, { cookie: admin });
+    assert.equal(allowed.status, 200);
+    assert.ok(allowed.body.snippets[1].code.includes(key.key));
+  });
+});

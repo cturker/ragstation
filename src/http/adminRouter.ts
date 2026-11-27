@@ -45,6 +45,7 @@ import { resolveEmbeddingTarget, serviceConnection } from "../embeddings/service
 import { registerServiceConnectionRoutes, type ServiceKind } from "./serviceRoutes.js";
 import { registerChatRoutes } from "./chatRoutes.js";
 import { registerAccessKeyRoutes } from "./accessKeyRoutes.js";
+import { registerSnippetRoutes } from "./snippetRoutes.js";
 import { assertEmbeddingAvailable } from "./modelAvailability.js";
 import { deleteSourceChunks } from "../collections/chromaCollections.js";
 import {
@@ -612,6 +613,14 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
   // ---- Collection access keys (/v1/admin/collections/:id/access-keys, /v1/admin/access-keys/:keyId) ----
 
   registerAccessKeyRoutes(router, {
+    registry: deps.registry!,
+    runtimeConfig,
+    requireVisibleCollection,
+  }, { middleware: [requireRegistry], adminAuthEnabled });
+
+  // ---- Code samples that use a collection through /v1/rag (/v1/admin/collections/:id/snippets) ----
+
+  registerSnippetRoutes(router, {
     registry: deps.registry!,
     runtimeConfig,
     requireVisibleCollection,
