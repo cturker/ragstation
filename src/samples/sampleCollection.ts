@@ -1,5 +1,5 @@
 import fs from "node:fs";
-import { copyFile, mkdir } from "node:fs/promises";
+import { copyFile, mkdir, rm } from "node:fs/promises";
 import path from "node:path";
 import type { CollectionRegistry, RequestContext } from "../collections/types.js";
 import type { ResolvedConfig } from "../config.js";
@@ -70,7 +70,26 @@ export async function ensureSampleCollection(input: {
     // The default embedding comes from .env / config, so an external default is the "server" service.
     ...(runtimeConfig.embedding.provider === "openai-compatible" ? { embeddingServiceId: SERVER_EMBEDDING_SERVICE_ID } : {}),
   }, runtimeConfig));
-  await copySampleDocuments(sampleDir, collectionFolder(runtimeConfig, collection.id));
+
+  // The collection exists now, and an existing collection stops every later start from trying again. So a failed
+  // copy (full disk, read-only ./data) leaves it empty rather than half-filled, and says so, instead of a silent
+  // collection without documents.
+  const folder = collectionFolder(runtimeConfig, collection.id);
+  try {
+    await copySampleDocuments(sampleDir, folder);
+  } catch (error) {
+    await rm(folder, { recursive: true, force: true }).catch(() => {});
+    const reason = `The sample documents could not be copied into ${folder}: ${error instanceof Error ? error.message : String(error)}`;
+    log.log(`Sample collection created without documents. ${reason} Upload documents to "${SAMPLE_COLLECTION_NAME}" in the admin panel, or delete it.`);
+    emitOperationalLog(input.logEvent, {
+      ...SAMPLE_CONTEXT,
+      collectionId: collection.id,
+      operation: "sample_collection",
+      status: "failed",
+      message: reason,
+    });
+    return { status: "created-not-indexed", collectionId: collection.id, reason };
+  }
 
   try {
     await assertEmbeddingAvailable({

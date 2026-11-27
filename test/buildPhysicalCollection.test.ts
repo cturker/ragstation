@@ -341,7 +341,7 @@ describe("buildPhysicalCollection", () => {
           createPhysicalChromaCollection: async () => {},
           analyzeIndexingSource: async ({ sourcePath }) => {
             scanned = sourcePath;
-            throw Object.assign(new Error(`ENOENT: no such file or directory, stat '${sourcePath}'`), { code: "ENOENT" });
+            throw Object.assign(new Error(`ENOENT: no such file or directory, stat '${sourcePath}'`), { code: "ENOENT", path: sourcePath });
           },
           deletePhysicalChromaCollection: async () => {},
         },
@@ -349,6 +349,25 @@ describe("buildPhysicalCollection", () => {
       (error: Error) => error.message === NO_DOCUMENTS_MESSAGE,
     );
     assert.equal(scanned, path.join(config.uploadsDir, "col-no-folder"));
+
+    // Another missing path (a file removed during the scan, a missing loader file) stays the real error.
+    const elsewhere = path.join(config.uploadsDir, "col-no-folder", "gone.pdf");
+    await assert.rejects(
+      () => buildPhysicalCollection({
+        collection: { ...collection, id: "col-no-folder" },
+        targetPhysicalCollection: "rag_t1_col-no-folder_v2",
+        targetVersion: "v2",
+        runtimeConfig: config,
+        deps: {
+          createPhysicalChromaCollection: async () => {},
+          analyzeIndexingSource: async () => {
+            throw Object.assign(new Error(`ENOENT: no such file or directory, open '${elsewhere}'`), { code: "ENOENT", path: elsewhere });
+          },
+          deletePhysicalChromaCollection: async () => {},
+        },
+      }),
+      /gone.pdf/,
+    );
   });
 
   it("fails if no chunks are produced and cleans up the collection", async () => {

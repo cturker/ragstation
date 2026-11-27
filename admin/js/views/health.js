@@ -15,7 +15,7 @@ const CARD = "rounded-lg border border-slate-200 bg-white p-6 shadow-sm";
 const CARD_TITLE = "text-sm font-bold uppercase text-slate-500";
 
 /** Fields that change on every call without meaning anything changed; a background refresh ignores them. */
-const VOLATILE_KEYS = new Set(["uptimeSec", "timestamp", "process", "observedAt", "latencyMs", "chromaLatencyMs"]);
+const VOLATILE_KEYS = new Set(["uptimeSec", "timestamp", "process", "observedAt", "latencyMs", "chromaLatencyMs", "oldestActiveAgeSec"]);
 const comparable = (value) => JSON.stringify(value, (key, item) => (VOLATILE_KEYS.has(key) ? undefined : item));
 
 /** `quiet` (background refresh): no "refreshing" notice, no toasts, and no redraw when nothing changed. */

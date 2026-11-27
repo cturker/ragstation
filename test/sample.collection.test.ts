@@ -138,6 +138,26 @@ describe("first-run sample collection", () => {
     assert.equal(started.length, 0);
   });
 
+  it("says so and starts no job when the sample documents cannot be copied (for example a read-only ./data)", async () => {
+    // The uploads root is a file: no collection folder can be made in it.
+    const blocked = path.join(projectRoot, "not-a-folder");
+    await writeFile(blocked, "x");
+    const started: string[] = [];
+    const logged: string[] = [];
+    const result = await ensureSampleCollection({
+      registry,
+      jobRunner: recordingRunner(started),
+      runtimeConfig: { ...runtimeConfig, uploadsDir: blocked },
+      log: { log: (line: string) => { logged.push(line); }, error: () => {} },
+      checkEmbedding: availableBuiltin,
+    });
+
+    assert.equal(result.status, "created-not-indexed");
+    assert.match((result as { reason: string }).reason, /could not be copied/);
+    assert.match(logged.join("\n"), /created without documents.*Upload documents/s);
+    assert.equal(started.length, 0);
+  });
+
   it("falls back to samples/ (the Docker image layout) when data/sample does not exist", async () => {
     await rm(path.join(projectRoot, "data", "sample"), { recursive: true, force: true });
     await mkdir(path.join(projectRoot, "samples"), { recursive: true });

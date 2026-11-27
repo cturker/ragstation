@@ -6,8 +6,7 @@ import type {
   UpdateCollectionPatch,
 } from "../collections/types.js";
 import type { ResolvedConfig } from "../config.js";
-import { analyzeIndexingSource } from "../ingestion/pipeline.js";
-import { collectionFolder } from "../documents/collectionFiles.js";
+import { collectionFolder, listCollectionFiles } from "../documents/collectionFiles.js";
 import { checkChromaHealth } from "../rag.js";
 import {
   checkEmbeddingTarget,
@@ -287,21 +286,11 @@ async function analyzeSourcePath(
     makeIssue("NO_INDEXABLE_DOCUMENTS", "This collection has no documents.", runtimeConfig, UPLOAD_DOCUMENTS_ACTION);
 
   try {
-    const analysis = await analyzeIndexingSource({ sourcePath: collectionFolder(runtimeConfig, draft.id) });
-
-    const blockers: CollectionValidationIssue[] = [];
-    const warnings: CollectionValidationIssue[] = [];
-
-    if (analysis.loadedDocumentCount === 0) {
-      blockers.push(noDocuments());
-    }
-
-    return { blockers, warnings };
+    // Only whether a supported file is there: reading (and parsing) them is the index job's work, in the parsing
+    // worker. A missing folder (nothing uploaded yet) lists no files. A file without text still fails the job.
+    const files = await listCollectionFiles(collectionFolder(runtimeConfig, draft.id));
+    return { blockers: files.some((file) => file.supported) ? [] : [noDocuments()], warnings: [] };
   } catch (error) {
-    // The folder is created by the first upload; until then the collection simply has no documents.
-    if ((error as NodeJS.ErrnoException)?.code === "ENOENT") {
-      return { blockers: [noDocuments()], warnings: [] };
-    }
     const message = error instanceof Error ? error.message : String(error);
     return {
       blockers: [

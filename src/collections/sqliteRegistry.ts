@@ -409,6 +409,11 @@ function migrateSchema(db: SqliteDatabase): void {
   ensureColumn(db, "chat_services", "max_parallel_requests", "INTEGER NOT NULL DEFAULT 1");
   // Collections no longer read a folder on the server: each one's documents live in <uploadsDir>/<id>, worked out
   // from the id. The last release stored the folder (NOT NULL, no default), so its column must go, or inserts fail.
+  // A collection that read a server folder keeps its index, but its own folder is empty: flag its documents as
+  // changed, so it shows "re-index required" (and the Documents tab asks for uploads) instead of looking current.
+  if (columnExists(db, "collections", "source_kind")) {
+    db.exec("UPDATE collections SET documents_changed = 1 WHERE source_kind = 'folder'");
+  }
   dropColumnIfExists(db, "collections", "source_path");
   dropColumnIfExists(db, "collections", "source_kind");
   // The last release stored no id for an openai-compatible collection on the "server" service; every one now names it.
@@ -431,12 +436,13 @@ function ensureColumn(db: SqliteDatabase, tableName: string, columnName: string,
   db.exec(`ALTER TABLE ${tableName} ADD COLUMN ${columnName} ${definition}`);
 }
 
-function dropColumnIfExists(db: SqliteDatabase, tableName: string, columnName: string): void {
+function columnExists(db: SqliteDatabase, tableName: string, columnName: string): boolean {
   const columns = db.prepare(`PRAGMA table_info(${tableName})`).all() as Array<{ name: string }>;
-  if (!columns.some((column) => column.name === columnName)) {
-    return;
-  }
+  return columns.some((column) => column.name === columnName);
+}
 
+function dropColumnIfExists(db: SqliteDatabase, tableName: string, columnName: string): void {
+  if (!columnExists(db, tableName, columnName)) return;
   db.exec(`ALTER TABLE ${tableName} DROP COLUMN ${columnName}`);
 }
 

@@ -96,6 +96,9 @@ describe("a registry created by the last release", () => {
 
       const migrated = await registry.getVisibleCollection(context, serverCollection.id);
       assert.equal(migrated?.embeddingServiceId, "server");
+      // It read a server folder (the last release's default kind): its own folder is empty, so it asks for a re-index.
+      assert.equal(migrated?.documentsChanged, true);
+      assert.equal(migrated?.indexState?.documentsChanged, true);
       assert.equal(migrated?.activeEmbeddingServiceId, "server");
 
       const collection = await registry.createCollection(context, {

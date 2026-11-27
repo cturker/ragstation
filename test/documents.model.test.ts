@@ -119,7 +119,7 @@ describe("document management model", () => {
     assert.equal(changed.status, "reindex_required");
     assert.equal(changed.reindexRequired, true);
     assert.equal(changed.documentsChanged, true);
-    assert.match(changed.note, /Documents were uploaded since the last index/);
+    assert.match(changed.note, /Documents changed since the last index/);
   });
 
   it("reads an index snapshot from before collections stopped reading folders without asking for a re-index", () => {

@@ -2680,7 +2680,7 @@ components:
             type: string
         documentsChanged:
           type: boolean
-          description: Documents were uploaded (added or replaced) through the files API since the last successful reindex. Deletes are applied to the index at once and do not set it.
+          description: Documents were uploaded (added or replaced) through the files API since the last successful reindex, or the collection read a server folder before collections only held uploaded documents. Deletes are applied to the index at once and do not set it.
         note:
           type: string
     PublicCollection:

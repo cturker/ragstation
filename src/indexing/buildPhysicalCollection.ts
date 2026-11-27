@@ -1,3 +1,4 @@
+import path from "node:path";
 import { analyzeIndexingSource, SUPPORTED_EXTENSIONS } from "../ingestion/pipeline.js";
 import { collectionFolder } from "../documents/collectionFiles.js";
 import { getSharedParser, type SourceParser } from "../ingestion/parsingWorkerHost.js";
@@ -30,9 +31,9 @@ import { emitOperationalLog, type OperationalLogSink } from "../observability/lo
 import { Document } from "@langchain/core/documents";
 
 const JOB_PHASE_COUNT = 6;
-/** Chunks embedded and then written together in step 5 (a slice is written only once it is fully embedded). */
 /** A build of a collection without documents (none uploaded yet, or none of a supported type) stops with this. */
 export const NO_DOCUMENTS_MESSAGE = `This collection has no indexable documents. Upload documents (${SUPPORTED_EXTENSIONS.join(", ")}), then re-index.`;
+/** Chunks embedded and then written together in step 5 (a slice is written only once it is fully embedded). */
 
 export const WRITE_SLICE_SIZE = 64;
 
@@ -324,7 +325,11 @@ export async function buildPhysicalCollection(input: {
       loadFile,
       signal,
     }).catch((error: unknown) => {
-      if ((error as NodeJS.ErrnoException)?.code === "ENOENT") throw new Error(NO_DOCUMENTS_MESSAGE);
+      // Only the collection's own folder missing means "nothing uploaded yet"; any other missing path is a real error.
+      const missing = error as NodeJS.ErrnoException;
+      if (missing?.code === "ENOENT" && missing.path && path.resolve(missing.path) === path.resolve(sourceFolder)) {
+        throw new Error(NO_DOCUMENTS_MESSAGE);
+      }
       throw error;
     });
     await onEvent?.({

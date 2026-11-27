@@ -131,7 +131,7 @@ export function buildCollectionIndexState(
       desiredSnapshot,
       changedFields: [],
       documentsChanged,
-      note: "Documents were uploaded since the last index. Re-index to search them.",
+      note: "Documents changed since the last index. Re-index to search the current documents.",
     };
   }
 
