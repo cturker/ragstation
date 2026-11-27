@@ -1,14 +1,15 @@
 # What is RAGStation?
 
-RAGStation is a self-hosted, LLM-agnostic retrieval server that finds the evidence in your documents. You give it a folder of documents; it indexes them, and your application, script or AI assistant asks it for the passages that are most relevant to a question.
+RAGStation is a self-hosted, LLM-agnostic retrieval server that finds the evidence in your documents. You upload your documents; it indexes them, and your application, script or AI assistant asks it for the passages that are most relevant to a question.
 
 It is LLM-agnostic: retrieval does not need a chat model. Your application receives the relevant passages and passes them to whichever large language model you prefer. Generating a written answer inside RAGStation is optional; it works with any OpenAI-compatible chat API (a local Ollama, OpenAI, OpenRouter, LM Studio, vLLM).
 
 ## What you get
 
-- Collections: each collection is a set of documents from one source folder, indexed with its own settings.
+- Collections: each collection is a set of uploaded documents, indexed with its own settings.
 - A public HTTP API under /v1/rag to list collections, check readiness and retrieve passages.
-- An admin panel at /admin to create collections, start re-indexing and try searches in the Playground.
+- An admin panel at /admin to create collections, upload documents, start re-indexing and try searches in the Playground.
+- Access keys and ready-made code (an HTML chatbot, JavaScript, curl and Python) to use a collection from your own app or website.
 - A built-in embedding model that runs on the CPU, so no external service is needed to get started.
 
 ## Who it is for
