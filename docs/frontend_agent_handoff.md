@@ -22,7 +22,7 @@ Build a frontend that uses the existing API contract correctly. The frontend mus
 
 1. Use only versioned endpoints under `/v1/rag` and `/v1/admin`.
 2. Never use `/rag/query` or `/rag/retrieve`; they are intentionally gone.
-3. Always send `x-request-id`. Send `x-tenant-id` and `x-user-id` on public `/v1/rag/**` requests, and use session-derived values for `/v1/admin/**` when admin auth is enabled.
+3. Always send `x-request-id`. On public `/v1/rag/**` requests from an app or a website, send the collection's access key as `Authorization: Bearer <key>` (required for pages of other websites, and for everything when the server sets `RAG_REQUIRE_ACCESS_KEY=true`); the key then decides the tenant and allows only its collection. Without a key, send `x-tenant-id` and `x-user-id`. Use session-derived values for `/v1/admin/**` when admin auth is enabled.
 4. Before enabling a collection's `query` or `retrieve` action, call `GET /v1/rag/collections/:collectionId/ready`.
 5. Use `ready.capabilities.query` and `ready.capabilities.retrieve` as the source of truth. Do not infer capability from `status` alone.
 6. Treat `GET /v1/rag/collections/:collectionId/ready` as a semantic `200`: it can succeed while still reporting blockers and disabled capabilities.
@@ -140,7 +140,8 @@ Use the readiness payload to drive the UI:
 
 | Header | Required | Default if omitted | Notes |
 | --- | --- | --- | --- |
-| `x-tenant-id` | No | `default` | Defines tenant scope |
+| `Authorization` | For apps and websites (always with `RAG_REQUIRE_ACCESS_KEY=true`) | none | `Bearer <collection access key>` on `/v1/rag/**`: decides the tenant and the collection; see [Access keys](./user_api_endpoints.md#access-keys-websites-and-cors) |
+| `x-tenant-id` | No | `default` | Defines tenant scope (ignored with an access key) |
 | `x-user-id` | No | `local-dev` | Used by rate limiting and structured logs |
 | `x-request-id` | No | Generated UUID | Useful for tracing and debugging |
 | `x-admin-action-token` | No, but required on protected mutating admin routes | n/a | Short-lived signed token bound to the authenticated admin session |
@@ -215,7 +216,7 @@ Read these files in order:
 Rules:
 - Use only the versioned /v1 endpoints.
 - Use GET /v1/rag/collections/:collectionId/ready as the source of truth for enabling query and retrieve actions.
-- Preserve x-tenant-id, x-user-id, and x-request-id headers.
+- Send the collection access key as Authorization: Bearer <key> on /v1/rag requests when the app has one; otherwise preserve x-tenant-id and x-user-id. Always send x-request-id.
 - Handle 202, 204, 409, 413, 422, 429, 502, and 503 correctly.
 - Do not invent endpoints or response fields.
 - If a response contains blockers, warnings, or recommendedActions, surface them in the UI instead of replacing them with guessed text.

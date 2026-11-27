@@ -26,6 +26,8 @@ tags:
   - name: Admin Collections
   - name: Admin Embedding Services
   - name: Admin Chat Services
+  - name: Admin Access Keys
+    description: Collection access keys and the generated code that uses a collection from apps and websites.
   - name: Admin Jobs
   - name: Admin Audit
 paths:
@@ -79,6 +81,9 @@ paths:
   /v1/rag/collections:
     get:
       tags: [Public RAG]
+      security:
+        - {}
+        - BearerAccessKey: []
       operationId: listPublicCollections
       summary: List public collections visible to the current tenant
       parameters:
@@ -97,6 +102,9 @@ paths:
   /v1/rag/collections/{collectionId}:
     get:
       tags: [Public RAG]
+      security:
+        - {}
+        - BearerAccessKey: []
       operationId: getPublicCollection
       summary: Get one public collection
       parameters:
@@ -120,6 +128,9 @@ paths:
   /v1/rag/collections/{collectionId}/ready:
     get:
       tags: [Public RAG]
+      security:
+        - {}
+        - BearerAccessKey: []
       operationId: getCollectionReady
       summary: Get collection-specific readiness and capability state
       parameters:
@@ -143,6 +154,9 @@ paths:
   /v1/rag/collections/{collectionId}/retrieve:
     post:
       tags: [Public RAG]
+      security:
+        - {}
+        - BearerAccessKey: []
       operationId: retrieveSources
       summary: Retrieve source chunks and the effective embedding provider and model
       description: >-
@@ -243,6 +257,9 @@ paths:
   /v1/rag/collections/{collectionId}/query:
     post:
       tags: [Public RAG]
+      security:
+        - {}
+        - BearerAccessKey: []
       operationId: queryCollection
       summary: Retrieve context, generate a grounded answer, and return model metadata
       description: >-
@@ -787,6 +804,167 @@ paths:
         "404":
           $ref: "#/components/responses/ApiError"
         "500":
+          $ref: "#/components/responses/ApiError"
+  /v1/admin/collections/{collectionId}/access-keys:
+    get:
+      tags: [Admin Access Keys]
+      operationId: listAccessKeys
+      summary: List a collection's access keys (admins, manageAccessKeys)
+      security:
+        - AdminSessionCookie: []
+      parameters:
+        - $ref: "#/components/parameters/XRequestId"
+        - $ref: "#/components/parameters/CollectionId"
+      responses:
+        "200":
+          description: The keys, oldest first, and warnings about the server's settings
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/CacheControlNoStore"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccessKeyListResponse"
+        "401":
+          $ref: "#/components/responses/ApiError"
+        "403":
+          $ref: "#/components/responses/ApiError"
+        "404":
+          $ref: "#/components/responses/ApiError"
+    post:
+      tags: [Admin Access Keys]
+      operationId: createAccessKey
+      summary: Create an access key for the collection (admins, manageAccessKeys, action token)
+      description: >-
+        A publishable key (rsk_...) that reads only this collection through /v1/rag (list, detail, ready, retrieve,
+        query), from the websites in allowedOrigins, with its own request limit. Stored in plain text and returned to
+        admins; deleting it revokes it.
+      security:
+        - AdminSessionCookie: []
+      parameters:
+        - $ref: "#/components/parameters/XRequestId"
+        - $ref: "#/components/parameters/XAdminActionToken"
+        - $ref: "#/components/parameters/CollectionId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AccessKeyCreateRequest"
+      responses:
+        "201":
+          description: The new key
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/CacheControlNoStore"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccessKeyResponse"
+        "400":
+          $ref: "#/components/responses/ApiError"
+        "401":
+          $ref: "#/components/responses/ApiError"
+        "403":
+          $ref: "#/components/responses/ApiError"
+        "404":
+          $ref: "#/components/responses/ApiError"
+  /v1/admin/access-keys/{keyId}:
+    patch:
+      tags: [Admin Access Keys]
+      operationId: updateAccessKey
+      summary: Change a key's name, websites or request limit (the key itself never changes)
+      security:
+        - AdminSessionCookie: []
+      parameters:
+        - $ref: "#/components/parameters/XRequestId"
+        - $ref: "#/components/parameters/XAdminActionToken"
+        - $ref: "#/components/parameters/AccessKeyId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AccessKeyUpdateRequest"
+      responses:
+        "200":
+          description: The changed key
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/CacheControlNoStore"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccessKeyResponse"
+        "400":
+          $ref: "#/components/responses/ApiError"
+        "401":
+          $ref: "#/components/responses/ApiError"
+        "403":
+          $ref: "#/components/responses/ApiError"
+        "404":
+          description: ACCESS_KEY_NOT_FOUND
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiErrorResponse"
+    delete:
+      tags: [Admin Access Keys]
+      operationId: deleteAccessKey
+      summary: Delete (revoke) an access key; requests with it get 401 ACCESS_KEY_INVALID at once
+      security:
+        - AdminSessionCookie: []
+      parameters:
+        - $ref: "#/components/parameters/XRequestId"
+        - $ref: "#/components/parameters/XAdminActionToken"
+        - $ref: "#/components/parameters/AccessKeyId"
+      responses:
+        "204":
+          $ref: "#/components/responses/NoContent"
+        "401":
+          $ref: "#/components/responses/ApiError"
+        "403":
+          $ref: "#/components/responses/ApiError"
+        "404":
+          description: ACCESS_KEY_NOT_FOUND
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiErrorResponse"
+  /v1/admin/collections/{collectionId}/snippets:
+    get:
+      tags: [Admin Access Keys]
+      operationId: getCollectionSnippets
+      summary: Ready-to-use code that asks the collection through /v1/rag (HTML chatbot, JavaScript, curl, Python)
+      description: >-
+        Generated by the server, filled in with its address (server.publicBaseUrl, else the request's), the
+        collection and, with accessKeyId (needs manageAccessKeys), one of its keys; otherwise a YOUR_ACCESS_KEY
+        placeholder. mode is query only when /query would answer (the tenant's chat LLM is ready), else retrieve.
+      security:
+        - AdminSessionCookie: []
+      parameters:
+        - $ref: "#/components/parameters/XRequestId"
+        - $ref: "#/components/parameters/CollectionId"
+        - name: accessKeyId
+          in: query
+          required: false
+          schema:
+            type: string
+      responses:
+        "200":
+          description: The code and what still stands between it and a working app
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/CacheControlNoStore"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CollectionSnippetsResponse"
+        "401":
+          $ref: "#/components/responses/ApiError"
+        "403":
+          $ref: "#/components/responses/ApiError"
+        "404":
           $ref: "#/components/responses/ApiError"
   /v1/admin/collections/{collectionId}/validate:
     post:
@@ -1772,6 +1950,12 @@ components:
       required: true
       schema:
         type: string
+    AccessKeyId:
+      name: keyId
+      in: path
+      required: true
+      schema:
+        type: string
     JobId:
       name: jobId
       in: path
@@ -1827,6 +2011,12 @@ components:
       type: apiKey
       in: cookie
       name: rag_admin_session
+    BearerAccessKey:
+      type: http
+      scheme: bearer
+      description: >-
+        A collection access key (rsk_...). It decides the tenant and allows only its collection; required for pages
+        of other websites (CORS) and, with ragApi.requireAccessKey, for every /v1/rag request without an admin session.
   schemas:
     ApiErrorResponse:
       type: object
@@ -1877,6 +2067,10 @@ components:
             - CHAT_SERVICE_IN_USE
             - CHAT_SERVICE_READ_ONLY
             - CHAT_MODEL_MISSING
+            - ACCESS_KEY_INVALID
+            - ACCESS_KEY_REQUIRED
+            - ACCESS_KEY_ORIGIN_NOT_ALLOWED
+            - ACCESS_KEY_NOT_FOUND
             - INTERNAL_ERROR
         message:
           type: string
@@ -1890,11 +2084,13 @@ components:
       description: What the session may do (every capability when admin auth is disabled). For display; the server checks each request.
       items:
         type: string
-        enum: [read, createCollection, validateCollection, updateCollection, reindexCollection, cancelJob, deleteCollection, deleteJob, bulkDeleteJobs, manageDocuments, manageEmbeddingServices, manageChatServices]
+        enum: [read, createCollection, validateCollection, updateCollection, reindexCollection, cancelJob, deleteCollection, deleteJob, bulkDeleteJobs, manageDocuments, manageEmbeddingServices, manageChatServices, manageAccessKeys]
     AdminServerInfoResponse:
       type: object
-      required: [version, uploads, jobStatuses, embeddingProviders, distanceMetrics, servicePresets, limits]
+      required: [version, uploads, jobStatuses, embeddingProviders, distanceMetrics, servicePresets, limits, publicApi]
       properties:
+        publicApi:
+          $ref: "#/components/schemas/PublicApiSettings"
         limits:
           type: object
           description: >-
@@ -3712,6 +3908,191 @@ components:
             How many requests the service really handles at once (default 1). RAGStation cannot check it; it sends at
             most this many and queues the rest. Embedding service: index calls in flight (the merged search call goes
             beside them). Chat service: answers generated at once. Applies to the next request, without a restart.
+    AccessKey:
+      type: object
+      required: [id, collectionId, name, key, allowedOrigins, maxRequestsPerMinute, createdBy, createdAt, updatedAt, lastUsedAt]
+      properties:
+        id:
+          type: string
+        collectionId:
+          type: string
+        name:
+          type: string
+        key:
+          type: string
+          description: The publishable key (rsk_...), sent as Authorization Bearer. Web pages that use it show it.
+        allowedOrigins:
+          type: array
+          description: Websites (https://host[:port]) whose pages may use the key, or * for any; empty = none (server-side apps only).
+          items:
+            type: string
+        maxRequestsPerMinute:
+          type: integer
+          description: The key's own limit, shared by everyone who uses it; 0 = none (only while the server's limit is off).
+        createdBy:
+          type: string
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+        lastUsedAt:
+          type: string
+          format: date-time
+          nullable: true
+    AccessKeyCreateRequest:
+      type: object
+      required: [name]
+      additionalProperties: false
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 80
+        allowedOrigins:
+          type: array
+          maxItems: 20
+          items:
+            type: string
+        maxRequestsPerMinute:
+          type: integer
+          minimum: 0
+          maximum: 10000
+    AccessKeyUpdateRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 80
+        allowedOrigins:
+          type: array
+          maxItems: 20
+          items:
+            type: string
+        maxRequestsPerMinute:
+          type: integer
+          minimum: 0
+          maximum: 10000
+    AccessKeyResponse:
+      type: object
+      required: [accessKey, warnings]
+      properties:
+        accessKey:
+          $ref: "#/components/schemas/AccessKey"
+        warnings:
+          type: array
+          items:
+            type: string
+    AccessKeyListResponse:
+      type: object
+      required: [accessKeys, warnings]
+      properties:
+        accessKeys:
+          type: array
+          items:
+            $ref: "#/components/schemas/AccessKey"
+        warnings:
+          type: array
+          items:
+            type: string
+    CollectionSnippetsResponse:
+      type: object
+      required: [baseUrl, baseUrlSource, collection, mode, accessKey, requireAccessKey, warnings, snippets]
+      properties:
+        baseUrl:
+          type: string
+        baseUrlSource:
+          type: string
+          enum: [setting, request]
+        collection:
+          type: object
+          required: [id, displayName]
+          properties:
+            id:
+              type: string
+            displayName:
+              type: string
+        mode:
+          type: string
+          enum: [query, retrieve]
+        accessKey:
+          type: object
+          nullable: true
+          required: [id, name, allowedOrigins]
+          properties:
+            id:
+              type: string
+            name:
+              type: string
+            allowedOrigins:
+              type: array
+              items:
+                type: string
+        requireAccessKey:
+          type: boolean
+        warnings:
+          type: array
+          items:
+            type: object
+            required: [code, message]
+            properties:
+              code:
+                type: string
+                enum: [COLLECTION_NOT_INDEXED, CHAT_NOT_CONFIGURED, ACCESS_KEY_NOT_SELECTED, ACCESS_KEY_NO_ORIGINS, ACCESS_KEY_NOT_REQUIRED, BASE_URL_FROM_REQUEST]
+              message:
+                type: string
+        snippets:
+          type: array
+          items:
+            type: object
+            required: [id, title, language, description, code]
+            properties:
+              id:
+                type: string
+                enum: [html-chatbot, javascript, curl, python]
+              title:
+                type: string
+              language:
+                type: string
+                enum: [html, javascript, bash, python]
+              fileName:
+                type: string
+              description:
+                type: string
+              code:
+                type: string
+    PublicApiSettings:
+      type: object
+      description: The public RAG API settings, read-only (.env or the config file, then restart).
+      required: [requireAccessKey, publicBaseUrl]
+      properties:
+        requireAccessKey:
+          type: object
+          required: [value, source, env]
+          description: Every /v1/rag request needs an access key or an admin session. Env RAG_REQUIRE_ACCESS_KEY.
+          properties:
+            value:
+              type: boolean
+            source:
+              type: string
+              enum: [default, config, env]
+            env:
+              type: string
+        publicBaseUrl:
+          type: object
+          required: [value, source, env]
+          description: The address clients use (code samples, own-page check); "" = taken from each request. Env RAG_PUBLIC_BASE_URL.
+          properties:
+            value:
+              type: string
+            source:
+              type: string
+              enum: [default, config, env]
+            env:
+              type: string
     ServerSetting:
       type: object
       required: [value, source, env]

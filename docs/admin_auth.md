@@ -1,8 +1,8 @@
 # Admin auth
 
-Admin auth protects the admin panel (`/admin`) and the admin API (`/v1/admin/**`). It is off by default (the shipped config has `adminAuth.enabled: false` and no users), which is fine on your own computer; turn it on before other people can reach the server. It does not protect the public `/v1/rag/**` API.
+Admin auth protects the admin panel (`/admin`) and the admin API (`/v1/admin/**`). It is off by default (the shipped config has `adminAuth.enabled: false` and no users), which is fine on your own computer; turn it on before other people can reach the server. The public `/v1/rag/**` API is protected by collection access keys instead: with `ragApi.requireAccessKey: true` (`RAG_REQUIRE_ACCESS_KEY=true`, which needs admin auth on) every `/v1/rag` request needs a key or an admin session; see [Access keys](./user_api_endpoints.md#access-keys-websites-and-cors). Admin auth can only be turned on in the config file (there is no environment variable for it): with Docker, mount `./config/rag.config.yaml` with the users.
 
-While it is off, anyone who can reach the server can also add or change **embedding services** and **chat services** (and choose the chat LLM): they decide where questions and document text are sent, and the server makes requests to the URLs entered there. These APIs and the panel say so in a warning. Do not expose a server with admin auth off.
+While it is off, anyone who can reach the server can also create and read **access keys**, and add or change **embedding services** and **chat services** (and choose the chat LLM): they decide where questions and document text are sent, and the server makes requests to the URLs entered there. These APIs and the panel say so in a warning. Do not expose a server with admin auth off.
 
 When it is on:
 

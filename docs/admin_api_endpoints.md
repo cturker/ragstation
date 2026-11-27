@@ -23,7 +23,7 @@ Role matrix:
 | --- | --- |
 | `viewer` | Read-only `GET /v1/admin/**` plus auth session endpoints |
 | `operator` | Viewer access plus create, validate, update, reindex, job cancel, and document upload/delete (`manageDocuments`) |
-| `admin` | Operator access plus collection delete, job delete, bulk delete, embedding services (`manageEmbeddingServices`), and chat services and the chat choice (`manageChatServices`) |
+| `admin` | Operator access plus collection delete, job delete, bulk delete, embedding services (`manageEmbeddingServices`), chat services and the chat choice (`manageChatServices`), and collection access keys (`manageAccessKeys`) |
 
 Operational notes:
 
@@ -128,6 +128,10 @@ Server facts a client needs to build its UI, so it never keeps its own copy of t
     "serverEmbeddingMaxParallelRequests": { "value": 1, "source": "default", "env": "RAG_EMBEDDING_MAX_PARALLEL_REQUESTS" },
     "serverChatMaxParallelRequests": { "value": 1, "source": "default", "env": "RAG_CHAT_MAX_PARALLEL_REQUESTS" },
     "generation": { "note": "RAGStation manages retrieval for many collections, users and jobs itself. Answer generation (query) runs on the LLM server you connect; that server decides how many answers are generated at once and how fast. RAGStation sends up to the chat service's maxParallelRequests requests at once, keeps the rest in its own queue and reports the wait (generation_queued, generationQueueMs). Waiting inside the LLM server is not visible to RAGStation and counts as generationMs." }
+  },
+  "publicApi": {
+    "requireAccessKey": { "value": false, "source": "default", "env": "RAG_REQUIRE_ACCESS_KEY" },
+    "publicBaseUrl": { "value": "", "source": "default", "env": "RAG_PUBLIC_BASE_URL" }
   }
 }
 ```
@@ -135,6 +139,7 @@ Server facts a client needs to build its UI, so it never keeps its own copy of t
 - `uploads.maxFileSizeBytes` comes from `uploads.maxFileSizeMb`.
 - `limits` are the **server-wide** settings that shape concurrency for every tenant, each with its `value`, where it comes from (`source`: `default`, `config` or `env`; env wins over the config file) and the `env` variable that changes it. They are read-only here: whoever runs the server changes them in `.env` and restarts (see [configuration](./configuration.md#concurrency-settings-who-sets-what)). `queueTimeoutMs`: longest wait of a retrieve/query in the embedding model's queue or for its chat service before `503 MODEL_BACKPRESSURE`; `maxConcurrentIndexJobs`: index jobs at once, more wait in a queue; `builtinThreads`: the built-in model's CPU threads (effective number); `rateLimitPerMinute`: requests per minute per tenant, user, collection and operation (`0` = off); `serverEmbeddingMaxParallelRequests` / `serverChatMaxParallelRequests`: `maxParallelRequests` of the read-only `server` services. Every other service has its own `maxParallelRequests` ([embedding services](#embedding-services), [chat services](#chat-services-and-the-chat-choice)).
 - `limits.generation.note` states the limit of answer generation, for clients to show: the LLM runs outside RAGStation.
+- `publicApi` are the public RAG API settings, read-only like `limits`: `requireAccessKey` (every `/v1/rag` request needs an access key or an admin session) and `publicBaseUrl` (the address clients use; `""` = taken from each request). See [Using a collection from apps and websites](#using-a-collection-from-apps-and-websites).
 - `servicePresets` are starting points for `POST /v1/admin/embedding-services` and `POST /v1/admin/chat-services` (`kinds` says which fit). Their URLs assume the backend runs in Docker and the service on the same computer; outside Docker use `localhost`.
 
 ### `GET /v1/admin/runtime`
@@ -595,7 +600,7 @@ Example response:
 Notes:
 
 - `collectionId` and `operation` are optional filters; both can be supplied multiple times for an OR filter over exact matches.
-- Recorded operations include `collection_create`, `collection_update` (with `details.changedFields`: the names of the settings that changed, never their values), `delete` (collection), `document_upload`, `document_delete`, `reindex`, `job_cancel`, `job_delete`, `job_delete_batch`, `query` and `retrieve`, plus index job events (`index_job`). Reading a job (`GET /v1/admin/jobs/:jobId` and `/events`) is not recorded. `GET /v1/admin/audit-log/operations` lists the ones in the tenant's log.
+- Recorded operations include `collection_create`, `collection_update` (with `details.changedFields`: the names of the settings that changed, never their values), `delete` (collection), `document_upload`, `document_delete`, `reindex`, `job_cancel`, `job_delete`, `job_delete_batch`, `access_key_create`, `access_key_update`, `access_key_delete`, `query` and `retrieve`, plus index job events (`index_job`). Reading a job (`GET /v1/admin/jobs/:jobId` and `/events`) is not recorded. `GET /v1/admin/audit-log/operations` lists the ones in the tenant's log.
 - When `collectionId` is provided, the route applies the same tenant visibility checks as other collection-scoped admin endpoints, one collection at a time.
 - Another tenant's collection returns `403 COLLECTION_FORBIDDEN`; an unknown collection returns `404 COLLECTION_NOT_FOUND`.
 - `limit` is capped by the backend, and `nextCursor` is opaque.
@@ -940,6 +945,76 @@ Deletes one document and returns `204 No Content`. URL-encode the name (for exam
 
 If the collection has an active index, the document's chunks are removed from it first, and the collection's `chunkCount` and `documentCount` are lowered accordingly and `indexedFileCount` by one; the document no longer appears in search results. If Chroma cannot be reached, the response is `503 COLLECTION_STORAGE_INCONSISTENT` and nothing is deleted, so the request can be retried.
 
+## Using a collection from apps and websites
+
+An app or a website reads a collection through the public RAG API with a **collection access key** (`Authorization: Bearer <key>`; rules, CORS and errors in [Access keys](./user_api_endpoints.md#access-keys-websites-and-cors)). Keys and the code that uses them are managed here; the admin panel's **Use in your app** tab is a client of these routes.
+
+A key is **publishable**: a web page that uses it shows it to its visitors, so it is stored in plain text and returned to admins. What protects the collection is its scope: one collection, read only (list, detail, `ready`, `retrieve`, `query`), the websites in `allowedOrigins`, its own `maxRequestsPerMinute` (shared by everyone who uses it), and deleting it stops it at once. Deleting the collection deletes its keys. Every key route needs `manageAccessKeys` (admins); responses that contain a key have `Cache-Control: no-store`. Creating, changing and deleting a key are recorded in the collection's activity log (`access_key_create`, `access_key_update`, `access_key_delete`, with `details.accessKeyId` and `details.accessKeyName`).
+
+Access key object:
+
+```json
+{
+  "id": "ak_3f9c2a1b7d4e5f60",
+  "collectionId": "docs-1a2b3c4d5e",
+  "name": "Company website",
+  "key": "rsk_Xy3...",
+  "allowedOrigins": ["https://www.example.com"],
+  "maxRequestsPerMinute": 60,
+  "createdBy": "admin",
+  "createdAt": "2026-11-27T10:00:00.000Z",
+  "updatedAt": "2026-11-27T10:00:00.000Z",
+  "lastUsedAt": null
+}
+```
+
+- `allowedOrigins`: websites whose pages may use the key, as `https://host[:port]` (no path; normalized to lower case, duplicates dropped), or `*` for every website (also pages opened from a file). Empty: no web page of another website, only server-side apps (curl, Python) and this server's own pages. At most 20.
+- `maxRequestsPerMinute`: 0-10000; default: the server's `rateLimit.maxRequestsPerMinute`. `0` (no limit of its own) is only accepted while the server's limit is off.
+- `lastUsedAt`: written at most once a minute.
+
+### `GET /v1/admin/collections/:collectionId/access-keys`
+
+`{ "accessKeys": [AccessKey, ...], "warnings": ["..."] }`, oldest first. `warnings` says when admin auth is off (anyone can manage keys) and when the server also answers `/v1/rag` without a key (`ragApi.requireAccessKey` off).
+
+### `POST /v1/admin/collections/:collectionId/access-keys`
+
+Body: `{ "name": "Company website", "allowedOrigins": ["https://www.example.com"], "maxRequestsPerMinute": 60 }` (`name` 1-80 characters; the others optional). Returns `201 { "accessKey": AccessKey, "warnings": ["..."] }`; the warnings also say when no website may use the key yet. An invalid website or limit is `400 INVALID_REQUEST_BODY`.
+
+### `PATCH /v1/admin/access-keys/:keyId`
+
+Body: any of `name`, `allowedOrigins`, `maxRequestsPerMinute`. The key itself never changes (create a new key and delete the old one to replace it). Returns `{ "accessKey": AccessKey, "warnings": [...] }`. An unknown key (or another tenant's) is `404 ACCESS_KEY_NOT_FOUND`.
+
+### `DELETE /v1/admin/access-keys/:keyId`
+
+Deletes (revokes) the key: `204 No Content`; requests with it get `401 ACCESS_KEY_INVALID` at once.
+
+### `GET /v1/admin/collections/:collectionId/snippets`
+
+Ready-to-use code that asks the collection through `/v1/rag`, generated by the server so every client shows the same. Capability: `read`. Query: `accessKeyId` (optional; needs `manageAccessKeys`, else `403 FORBIDDEN`; a key of another collection is `404 ACCESS_KEY_NOT_FOUND`) puts that key into the code; without it the code has a `YOUR_ACCESS_KEY` placeholder. `Cache-Control: no-store`.
+
+```json
+{
+  "baseUrl": "https://rag.example.com",
+  "baseUrlSource": "setting",
+  "collection": { "id": "docs-1a2b3c4d5e", "displayName": "Docs" },
+  "mode": "query",
+  "accessKey": { "id": "ak_3f9c2a1b7d4e5f60", "name": "Company website", "allowedOrigins": ["https://www.example.com"] },
+  "requireAccessKey": true,
+  "warnings": [{ "code": "COLLECTION_NOT_INDEXED", "message": "..." }],
+  "snippets": [
+    { "id": "html-chatbot", "title": "HTML chatbot", "language": "html", "fileName": "chatbot.html", "description": "...", "code": "<!DOCTYPE html>..." },
+    { "id": "javascript", "title": "JavaScript", "language": "javascript", "description": "...", "code": "..." },
+    { "id": "curl", "title": "curl", "language": "bash", "description": "...", "code": "..." },
+    { "id": "python", "title": "Python", "language": "python", "fileName": "ask_collection.py", "description": "...", "code": "..." }
+  ]
+}
+```
+
+- `baseUrl`: `server.publicBaseUrl` (`RAG_PUBLIC_BASE_URL`; `baseUrlSource: "setting"`), else the address this request was sent to (`"request"`; behind a proxy or a domain set the setting).
+- `mode`: `query` (a written answer with sources) when the tenant's chat LLM is ready, exactly as `/query` decides; otherwise `retrieve` (the matching passages), so the code never calls a `/query` that would answer `503`.
+- `warnings` (`code`, `message`) say what still stands between the code and a working app: `COLLECTION_NOT_INDEXED`, `CHAT_NOT_CONFIGURED`, `ACCESS_KEY_NOT_SELECTED`, `ACCESS_KEY_NO_ORIGINS`, `ACCESS_KEY_NOT_REQUIRED`, `BASE_URL_FROM_REQUEST`.
+- The code: a single-file HTML chatbot (no libraries), a JavaScript `askCollection(question)` (browsers and Node.js 18+), a curl command and a Python `ask_collection(question)` (standard library only). Every value in the code is escaped for its language, so a collection name cannot break out of a string, a comment or the page. Each question is answered on its own: the API keeps no conversation history.
+
 ## Job Endpoints
 
 Job statuses:
@@ -1165,6 +1240,7 @@ Rules:
 | `CHAT_SERVICE_IN_USE` | `409` | The chat service is the tenant's chat choice (`details.chatSettings`) |
 | `CHAT_SERVICE_READ_ONLY` | `409` | The `server` chat service comes from `.env` / config and cannot be changed through the API |
 | `CHAT_MODEL_MISSING` | `422` | `PUT /chat-settings`: the chat service does not offer the model (`details.availableModels`) |
+| `ACCESS_KEY_NOT_FOUND` | `404` | The access key does not exist for this tenant (or, for snippets, not for this collection) |
 | `COLLECTION_STORAGE_INCONSISTENT` | `503` | Document delete: the document's chunks could not be removed from the search index (Chroma unreachable); nothing was deleted, retry later |
 | `INVALID_JOB_STATUS` | `400` | Job action was attempted in the wrong job state |
 | `UNAVAILABLE_MODEL` | `422` | Create or reindex preflight: no embedding model for `openai-compatible`, a built-in model outside the catalog, or a model the embedding service does not offer; see `details.availableModels` and `details.recommendedActions` |

@@ -161,7 +161,16 @@ const prompt = `Answer only from this context:\n\n${context}\n\nQuestion: ${ques
 - Your app can also manage collections and their documents over the admin API: create a collection, upload or delete documents, re-index and follow the job, as shown in [Level 2](#level-2--search-your-own-documents). Every endpoint is in [docs/admin_api_endpoints.md](docs/admin_api_endpoints.md).
 - AI assistants: an MCP server that exposes retrieval as a tool is planned.
 
-> **Security:** the public `/v1/rag` API has no authentication yet; anyone who can reach the port can read every collection. Run it on your own computer or a trusted network, and do not expose it to the internet. API keys are planned.
+### Put a collection into an app or a website
+
+Open the collection in the admin panel and choose **Use in your app**:
+
+1. **Create an access key** (`rsk_...`). Name it after the app, list the websites whose pages may use it (for example `https://www.example.com`; leave empty for server-side apps only) and its requests per minute.
+2. **Copy the code**: a complete one-file HTML chatbot, a JavaScript `askCollection()`, a curl command or a Python `ask_collection()`, already filled in with the server's address, the collection and the key. It writes answers when a chat LLM is chosen ([Level 4](#level-4--get-written-answers-optional)), otherwise it shows the matching passages.
+
+The app sends the key as `Authorization: Bearer <key>`. A key reads only its collection, only from its websites, within its own limit; web pages show it to their visitors (that is expected), and deleting it stops it at once. The same code comes from `GET /v1/admin/collections/<collection-id>/snippets`, and keys from `/v1/admin/collections/<collection-id>/access-keys` ([docs/admin_api_endpoints.md](docs/admin_api_endpoints.md#using-a-collection-from-apps-and-websites)).
+
+> **Security:** without further setup, `/v1/rag` also answers requests without a key (with only an `x-tenant-id` header), so anyone who can reach the port can read every collection. That is fine on your own computer or a trusted network. Before the server is reachable from the internet, turn on admin auth ([Level 6](#level-6--protect-the-admin-panel)) and set `RAG_REQUIRE_ACCESS_KEY=true`: then every `/v1/rag` request needs a key. Behind a proxy or a domain also set `RAG_PUBLIC_BASE_URL` (the address written into the code). Checklist: [docs/operations.md](docs/operations.md#publishing-a-collection-to-apps-and-websites).
 
 ## Level 4 — Get written answers (optional)
 
@@ -292,7 +301,7 @@ With Docker:
 
 Without Docker, run `npm run onboard` and answer yes at `adminAuth.enabled`: it hashes the first admin password for you and stores the session secret in `.local/rag_admin_session.secret` (`RAG_ADMIN_SESSION_SECRET` overrides it). To hash a password by hand, use `npm run admin:hash-password -- "your-password"`.
 
-Remember that admin auth protects the admin panel and `/v1/admin` only; the public `/v1/rag` API stays open (see the note in [Level 3](#level-3--use-it-from-your-app)). Login, session and action-token details are in [docs/admin_auth.md](docs/admin_auth.md).
+Admin auth protects the admin panel and `/v1/admin`; to close the public `/v1/rag` API to requests without an access key, also set `RAG_REQUIRE_ACCESS_KEY=true` (see [Level 3](#put-a-collection-into-an-app-or-a-website)). Login, session and action-token details are in [docs/admin_auth.md](docs/admin_auth.md).
 
 ## Level 7 — How it works and developing locally
 

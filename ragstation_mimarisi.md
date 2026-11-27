@@ -158,7 +158,7 @@ Admin yüzeyi bu repoda opsiyonel bir güvenlik katmanı ile sertleştirilmişti
 3. Kullanıcılar config içindeki `adminAuth.users[]` listesinden gelir; plaintext password tutulmaz, scrypt hash zorunludur.
 4. `viewer`, `operator` ve `admin` rolleri admin route capability matrix'i ile eşlenir.
 5. Mutating admin route'lar kısa ömürlü, tek kullanımlık ve route/method/tenant bağlı `x-admin-action-token` ister.
-6. Public `/v1/rag` contract'ı bu fazda değişmez; admin UI tenant ve user bilgisini session'dan türetip bu header'ları kendi RAG çağrılarına ekler.
+6. Public `/v1/rag` admin auth ile değil, **koleksiyon erişim anahtarlarıyla** korunur. Anahtar (`rsk_...`, `Authorization: Bearer`) tek bir koleksiyonu salt okur, tenant'ı belirler (header'daki tenant yok sayılır), izinli sitelerin (`allowedOrigins`) listesini ve kendi dakikalık istek sınırını taşır; silinince hemen durur. Web sayfasında görüneceği için "yayınlanabilir" bir anahtardır: registry'de açık metin saklanır ve admin'e gösterilir, koruma kapsamından gelir. `/v1/rag` önündeki tek erişim katmanı (`src/http/ragAccess.ts`) CORS'u ve anahtarı log, body parser ve rate limit'ten önce işler: başka sitelerin sayfaları ancak o siteye izin veren bir anahtarla geçer. `ragApi.requireAccessKey` açıkken (admin auth gerekir) anahtarsız istek yalnızca admin oturumuyla kabul edilir; panelin Playground'u böyle çalışır. Anahtarlar ve onları kullanan hazır kod örnekleri (HTML chatbot, JavaScript, curl, Python) admin API'sindedir (`/v1/admin/collections/:id/access-keys`, `/v1/admin/collections/:id/snippets`); kod backend'de üretilir, panel yalnızca gösterir.
 
 #### `GET /v1/rag/collections`
 

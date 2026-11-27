@@ -13,9 +13,39 @@ This file documents the endpoints that third-party user-facing frontends will us
 
 | Header | Required | Default if omitted | Purpose |
 | --- | --- | --- | --- |
-| `x-tenant-id` | No | `default` | Tenant scoping |
+| `Authorization` | No (yes with `RAG_REQUIRE_ACCESS_KEY=true`) | none | `Bearer <collection access key>`; then the key decides the tenant and the collection, see [Access keys](#access-keys-websites-and-cors) |
+| `x-tenant-id` | No | `default` | Tenant scoping (ignored with an access key) |
 | `x-user-id` | No | `local-dev` | Per-user tracking and rate limiting |
 | `x-request-id` | No | Generated UUID | Traceability in logs and error responses; every response returns it in the `X-Request-Id` header |
+
+## Access Keys, Websites And CORS
+
+An app or a website uses a collection with a **collection access key**, created by an admin (admin panel: the collection's **Use in your app** tab, or `POST /v1/admin/collections/:collectionId/access-keys`). The same tab gives ready-to-use code (HTML chatbot, JavaScript, curl, Python) from `GET /v1/admin/collections/:collectionId/snippets`.
+
+Send the key as a bearer token:
+
+```http
+Authorization: Bearer rsk_...
+```
+
+- **Scope.** A key reads one collection: `GET /v1/rag/collections` lists only it, its detail, `ready`, `retrieve` and `query` work, and any other collection id is `404 COLLECTION_NOT_FOUND` (its existence is not revealed). The key decides the tenant; `x-tenant-id` and `x-user-id` are ignored.
+- **Short readiness.** With a key, `GET /v1/rag/collections/:collectionId/ready` returns only `{ id, status, activeVersion, capabilities }`: enough to enable an app's buttons, without the model and service details.
+- **Limit.** A key has its own request limit per minute (`maxRequestsPerMinute`), shared by everyone who uses it, for every route (reads included). Over it: `429 RATE_LIMIT_EXCEEDED` with `Retry-After`.
+- **Publishable.** A web page that uses a key shows it to its visitors; this is expected. What protects the collection is the key's scope: one collection, read only, the websites allowed for it, its own limit. Deleting the key stops it at once.
+
+**Web pages of other websites (CORS).** Browsers send an `Origin` header; the server compares it with its own address (the request's `Host`, or `server.publicBaseUrl`):
+
+| Request | Result |
+| --- | --- |
+| A page of this server itself (admin panel, test frontend) | Works as before, no CORS headers needed |
+| No `Origin` (curl, Python, server-side apps) | Only the key (if any) is checked |
+| Another website, with a key whose `allowedOrigins` contain it (or `*`) | Allowed: `Access-Control-Allow-Origin` and `Access-Control-Expose-Headers` (`X-Request-Id`, `Retry-After`, `X-RateLimit-*`) are sent, also on errors such as `400` and `429` |
+| Another website, with a key that does not allow it | `403 ACCESS_KEY_ORIGIN_NOT_ALLOWED` (readable by the page) |
+| Another website, without a key | `403 ACCESS_KEY_REQUIRED` |
+
+A preflight (`OPTIONS`) is answered with CORS headers only when it asks for the `Authorization` header. `Access-Control-Allow-Credentials` is never sent: cookies never cross websites. A file opened from disk has the origin `null`, which only `*` allows.
+
+**Requiring a key.** With `ragApi.requireAccessKey: true` (`RAG_REQUIRE_ACCESS_KEY=true`; needs admin auth enabled, otherwise the server does not start) every `/v1/rag` request needs a key or an admin session (the admin panel's Playground uses the session), else `401 ACCESS_KEY_REQUIRED`. `GET /ready` then returns only `{ status, ready, message }` without an admin session. Without it (the default), requests without a key work as before, with the `x-tenant-id` header; turn it on before a server is reachable from the internet.
 
 ## System Endpoints
 
@@ -590,7 +620,10 @@ data: { ...the same body as the JSON response... }
 | `CHAT_PROVIDER_UNREACHABLE` | `503` | `/query` only: the chat LLM API could not be reached |
 | `CHAT_PROVIDER_ERROR` | `502` | `/query` only: the chat LLM API returned an HTTP error (for example 401 bad API key, 404 unknown model, 429, 5xx). `details` includes `upstreamStatus`, `providerMessage` (API key redacted), `chatModel`, `embeddingModel` |
 | `COLLECTION_STORAGE_INCONSISTENT` | `503` | Metadata and physical storage disagree |
-| `RATE_LIMIT_EXCEEDED` | `429` | Operation-specific rate limit hit |
+| `RATE_LIMIT_EXCEEDED` | `429` | Operation-specific rate limit hit, or the access key's own limit |
+| `ACCESS_KEY_INVALID` | `401` | The `Authorization` header is not `Bearer <key>`, or the key does not exist (it may have been deleted) |
+| `ACCESS_KEY_REQUIRED` | `401` / `403` | `401`: the server requires an access key (`RAG_REQUIRE_ACCESS_KEY`) and the request has none (and no admin session). `403`: a page of another website sent no key. `details.origin` names the website |
+| `ACCESS_KEY_ORIGIN_NOT_ALLOWED` | `403` | The key's `allowedOrigins` do not include the page's website. `details.origin` names it |
 | `ROUTE_NOT_FOUND` | `404` | Wrong URL or legacy endpoint |
 | `INTERNAL_ERROR` | `500` | Required backend dependency is missing or another internal failure occurred |
 
@@ -611,7 +644,7 @@ Example error envelope (`status` is the HTTP status, also inside a stream's `err
 
 ## Rate Limiting And Body Limits
 
-- Successful and rejected query, retrieve, and reindex responses emit `X-RateLimit-Limit`, `X-RateLimit-Remaining`, and `X-RateLimit-Reset`.
+- Successful and rejected query, retrieve, and reindex responses emit `X-RateLimit-Limit`, `X-RateLimit-Remaining`, and `X-RateLimit-Reset`. With an access key, every `/v1/rag` response does, against the key's own limit.
 - When rate-limited, the backend returns `429 RATE_LIMIT_EXCEEDED` and a `Retry-After` header.
 - JSON bodies larger than `1mb` are rejected with `413` and `code: INVALID_REQUEST_BODY`.
 

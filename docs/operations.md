@@ -101,6 +101,18 @@ Search on another collection while one collection is indexed (scenario 1 at `--q
 - Chat services (`/v1/admin/chat-services`) and each tenant's chat choice (`/v1/admin/chat-settings`) are stored the same way, chat API keys in plain text too. Whoever manages them decides where questions and retrieved document text are sent for answer generation; only the `admin` role can do it when admin auth is on.
 - A service's URL or key change applies to the next request of every collection that uses it (clients are cached per service version); no restart and no re-index are needed.
 
+## Publishing a collection to apps and websites
+
+Access keys (admin panel: a collection's **Use in your app** tab, or `/v1/admin/collections/:id/access-keys`) let apps and web pages read one collection; the same tab gives the code (HTML chatbot, JavaScript, curl, Python). Keys are stored in the registry in plain text and shown to admins: they are publishable (a web page that uses one shows it), protected by their scope (one collection, read only, allowed websites, their own request limit) and stopped at once by deleting them.
+
+Before a server is reachable from the internet:
+
+1. Turn on admin auth (`adminAuth.enabled: true` with users, see [admin auth](./admin_auth.md)).
+2. Set `RAG_REQUIRE_ACCESS_KEY=true`, so requests without a key (with only an `x-tenant-id` header) are refused.
+3. Put the server behind HTTPS (a reverse proxy) and set `RAG_PUBLIC_BASE_URL` to the public address, so the code samples name it and pages of the server itself are recognised.
+4. Give each app or website its own key, with only its websites in `allowedOrigins` and a request limit that fits it (shared by all its visitors).
+5. Keep `rateLimit.maxRequestsPerMinute` on: it limits requests without a key (and is the default limit of new keys).
+
 ## Built-in model
 
 - The built-in model runs in a worker thread of the backend, not in the thread that answers HTTP requests, so the API (searches in other collections, the admin panel, `/health`) keeps answering while a collection is being indexed. It is loaded once (one copy in memory) on first use. Searches go before queued indexing batches (4 texts each), so a search waits at most for the batch that is running. If the worker stops unexpectedly (for example out of memory), the requests waiting for it fail with a clear error and the next request starts it again.

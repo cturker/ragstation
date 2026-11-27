@@ -13,6 +13,7 @@ The config is read at startup; restart the server after changing it (`docker com
 ```yaml
 server:
   port: 3010
+  publicBaseUrl: ""                 # the address clients reach the server at (code samples, own pages); "" = each request's
 registry:
   path: data/registry.sqlite        # collections, jobs, logs (SQLite)
 chroma:
@@ -87,6 +88,8 @@ API keys are never stored in the YAML: the chat key comes from `RAG_CHAT_API_KEY
 | -------- | --------- |
 | `RAG_CONFIG_PATH` | Config file location (default `config/rag.config.yaml`) |
 | `RAG_PORT` | `server.port` |
+| `RAG_PUBLIC_BASE_URL` | `server.publicBaseUrl`: the address apps and websites reach the server at, e.g. `https://rag.example.com` behind a proxy (http or https, no query) |
+| `RAG_REQUIRE_ACCESS_KEY` | `ragApi.requireAccessKey` (`true` / `false`): every `/v1/rag` request needs a collection access key or an admin session; needs admin auth enabled (only possible in the config file), otherwise the server does not start |
 | `RAG_REGISTRY_PATH` | `registry.path` |
 | `RAG_CHROMA_URL` | `chroma.url` (`http://chroma:8000` in Docker) |
 | `RAG_EMBEDDING_PROVIDER` | `embedding.provider` (`builtin` or `openai-compatible`) |
@@ -109,6 +112,13 @@ API keys are never stored in the YAML: the chat key comes from `RAG_CHAT_API_KEY
 Docker-only variables (read by `docker-compose.yml`): `BACKEND_HOST_PORT` (default `3010`) and `CHROMA_HOST_PORT` (default `8000`).
 
 An empty environment variable does not override the file. Inside a container, `localhost` is the container itself: use `host.docker.internal` for services running on your computer.
+
+## Using collections from apps and websites
+
+- `ragApi.requireAccessKey` (default `false`): with `true`, every request to the public RAG API (`/v1/rag`) needs a **collection access key** (`Authorization: Bearer <key>`) or an admin session; `GET /ready` then shows its tenant details only to admin sessions. It needs `adminAuth.enabled: true` (with an open admin API anyone could create a key), otherwise the server stops at startup with a message. Admin auth can only be turned on in the config file: with Docker, mount `./config/rag.config.yaml` with its users, then set `RAG_REQUIRE_ACCESS_KEY=true`.
+- With `false`, requests without a key still use the `x-tenant-id` header, so anyone who can reach the server can read any tenant's collections. Fine on your own computer or a closed network; turn it on before a server is reachable from the internet. Pages of other websites need a key either way.
+- `server.publicBaseUrl` (default `""`): the address clients use, written into the generated code (`GET /v1/admin/collections/:id/snippets`) and used to recognise the server's own pages (CORS). Empty: taken from each request's `Host` header, which behind a proxy or a domain may be the wrong one.
+- Access keys are created per collection by admins (admin panel: **Use in your app**). See [Access keys](./user_api_endpoints.md#access-keys-websites-and-cors).
 
 ## Onboarding (`npm run onboard`)
 

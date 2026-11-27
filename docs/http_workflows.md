@@ -5,7 +5,7 @@ This file provides end-to-end request examples for the most important backend wo
 Set these environment variables first:
 
 ```powershell
-$BASE_URL = "http://localhost:3000"
+$BASE_URL = "http://localhost:3010"
 $TENANT_ID = "default"
 $USER_ID = "frontend-user"
 $REQUEST_ID = [guid]::NewGuid().ToString()
@@ -39,6 +39,8 @@ Answer generation is optional. Without a chat LLM (the shipped default) the summ
 `dependencies.embedding` in `?details=true` checks the configured default embedding for new collections, without running an embedding. With the default `builtin` provider, `EMBEDDING_MODEL_NOT_DOWNLOADED` is a non-blocking warning until the first indexing downloads the model (about 346 MB, one time, into `embedding.cacheDir`). With `openai-compatible`, it is a cached `GET {embedding.baseUrl}/models` check; `EMBEDDING_PROVIDER_NOT_CONFIGURED`, `EMBEDDING_PROVIDER_UNREACHABLE`, `EMBEDDING_PROVIDER_AUTH_FAILED`, and `EMBEDDING_MODEL_MISSING` block `index` only (new collections); existing collections keep their own embedding and are checked by their collection `/ready`.
 
 ## 1. Public RAG Flow
+
+The examples send `x-tenant-id` (no access key). An app with a collection access key sends `-H "Authorization: Bearer $ACCESS_KEY"` instead; the key then decides the tenant and allows only its collection. A server with `RAG_REQUIRE_ACCESS_KEY=true` answers only requests with a key (or an admin session). Ready-to-use code for a collection: `GET /v1/admin/collections/:collectionId/snippets` (admin panel: **Use in your app**).
 
 ### List visible collections
 
