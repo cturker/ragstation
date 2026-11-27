@@ -924,7 +924,7 @@ paths:
         - $ref: "#/components/parameters/CollectionId"
       responses:
         "200":
-          description: Documents of the collection; writable is true for uploads collections
+          description: Documents of the collection
           content:
             application/json:
               schema:
@@ -940,12 +940,11 @@ paths:
     post:
       tags: [Admin Collections]
       operationId: uploadCollectionFiles
-      summary: Upload or replace documents of an uploads collection
+      summary: Upload or replace documents of a collection
       description: >-
         multipart/form-data with one part named files per document (at most 20, each at most uploads.maxFileSizeMb).
         A file with an existing name replaces it. Afterwards indexState.documentsChanged is true until the next
-        successful reindex. Refused while a reindex job is queued or running (409 COLLECTION_INDEX_ALREADY_RUNNING)
-        and for folder collections (409 COLLECTION_FILES_READ_ONLY).
+        successful reindex. Refused while a reindex job is queued or running (409 COLLECTION_INDEX_ALREADY_RUNNING).
       security:
         - AdminSessionCookie: []
       parameters:
@@ -1000,7 +999,7 @@ paths:
     delete:
       tags: [Admin Collections]
       operationId: deleteCollectionFile
-      summary: Delete one document of an uploads collection
+      summary: Delete one document of a collection
       description: >-
         Removes the document's chunks from the active index first (so it leaves search results at once and no
         reindex is needed), then deletes the file. If Chroma cannot be reached, 503 COLLECTION_STORAGE_INCONSISTENT
@@ -1863,7 +1862,6 @@ components:
             - CHAT_PROVIDER_UNREACHABLE
             - CHAT_PROVIDER_ERROR
             - ROUTE_NOT_FOUND
-            - COLLECTION_FILES_READ_ONLY
             - FILE_TOO_LARGE
             - TOO_MANY_FILES
             - UNSUPPORTED_FILE
@@ -2204,7 +2202,6 @@ components:
         - warnings
         - checks
         - dependencies
-        - dataSource
         - operations
         - operationalAlerts
       properties:
@@ -2312,9 +2309,6 @@ components:
               $ref: "#/components/schemas/EmbeddingTargetStatus"
             chat:
               $ref: "#/components/schemas/ChatProviderStatus"
-        dataSource:
-          type: object
-          additionalProperties: true
         operations:
           $ref: "#/components/schemas/OperationalSummary"
         operationalAlerts:
@@ -2636,10 +2630,8 @@ components:
       enum: [building, failed_build, active, retired, delete_pending, deleted, cleanup_failed]
     CollectionIndexSnapshot:
       type: object
-      required: [sourcePath, distanceMetric, chunkSize, chunkOverlap, embeddingProvider, embeddingModel]
+      required: [distanceMetric, chunkSize, chunkOverlap, embeddingProvider, embeddingModel]
       properties:
-        sourcePath:
-          type: string
         distanceMetric:
           $ref: "#/components/schemas/DistanceMetric"
         chunkSize:
@@ -3197,12 +3189,6 @@ components:
           minLength: 1
         description:
           type: string
-        sourcePath:
-          type: string
-          minLength: 1
-          description: >-
-            Omit it to create an uploads collection with its own folder (data/collections/<id>) whose documents are
-            managed with the files endpoints. Give it to index a file or folder on the server (a folder collection).
         distanceMetric:
           $ref: "#/components/schemas/DistanceMetric"
         chunkSize:
@@ -3248,9 +3234,6 @@ components:
           minLength: 1
         description:
           type: [string, "null"]
-        sourcePath:
-          type: string
-          minLength: 1
         distanceMetric:
           $ref: "#/components/schemas/DistanceMetric"
         chunkSize:
@@ -3300,7 +3283,6 @@ components:
         - tenantId
         - displayName
         - status
-        - sourcePath
         - embeddingProvider
         - embeddingModel
         - distanceMetric
@@ -3326,12 +3308,6 @@ components:
         activePhysicalCollection:
           type: string
         activeVersion:
-          type: string
-        sourceKind:
-          type: string
-          enum: [uploads, folder]
-          description: uploads = own folder managed with the files endpoints; folder = a folder on the server (files are read-only).
-        sourcePath:
           type: string
         documentsChanged:
           type: boolean
@@ -3460,10 +3436,8 @@ components:
       properties:
         collectionDefaults:
           type: object
-          required: [sourcePath, distanceMetric, chunkSize, chunkOverlap, retrievalK, retrievalDistanceThreshold]
+          required: [distanceMetric, chunkSize, chunkOverlap, retrievalK, retrievalDistanceThreshold]
           properties:
-            sourcePath:
-              type: string
             distanceMetric:
               $ref: "#/components/schemas/DistanceMetric"
             chunkSize:
@@ -3905,7 +3879,7 @@ components:
       properties:
         name:
           type: string
-          description: File name (folder collections, path relative to the folder with / separators)
+          description: File name
         sizeBytes:
           type: integer
         modifiedAt:
@@ -3916,15 +3890,10 @@ components:
           description: Whether the indexer reads this file type
     CollectionFilesResponse:
       type: object
-      required: [collectionId, sourceKind, writable, files, fileCount, totalBytes]
+      required: [collectionId, files, fileCount, totalBytes]
       properties:
         collectionId:
           type: string
-        sourceKind:
-          type: string
-          enum: [uploads, folder]
-        writable:
-          type: boolean
         files:
           type: array
           items:

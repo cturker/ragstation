@@ -70,8 +70,7 @@ services:
       # Set to false to skip the sample collection on the first start.
       RAG_SAMPLE_COLLECTION: ${RAG_SAMPLE_COLLECTION:-}
     volumes:
-      # Uploaded documents (./data/collections) and the SQLite registry. A collection can also read a
-      # folder you put here, with the source path data/<folder>.
+      # Uploaded documents (./data/collections/<collection id>) and the SQLite registry.
       - ./data:/app/data
       # Built-in embedding models, downloaded once on the first indexing and kept across restarts.
       - ./models:/app/models

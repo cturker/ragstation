@@ -274,15 +274,12 @@ Girdi:
     - `warnings`
     - `capabilities.retrieve`, `capabilities.query` (`enabled` alanıyla), `capabilities.index`
     - `dependencies` (`dependencies.chat`: `configured`, `baseUrl`, `model`, `reachable`, `authOk`, `modelListed`, `ok`, `latencyMs`, `httpStatus?`, `availableModels?`, `error?`; API key asla dönmez; `dependencies.embedding`: `provider`, `model`, `configured`, `supported`, `ok`, `latencyMs`, `downloaded?`, `approxDownloadMb?`, `reachable?`, `authOk?`, `modelListed?`, `availableModels?`, `httpStatus?`, `error?`)
-    - `dataSource`
 
 Kontrol ettiği başlıca şeyler:
 
 - Chroma erişilebilir mi
 - Varsayılan embedding (yeni koleksiyonlar için yapılandırılmış provider/model) kullanılabilir mi: `builtin` için model katalogda mı ve cache'e indirilmiş mi; `openai-compatible` için `embedding.baseUrl` yapılandırılmış mı, servis erişilebilir mi, API key kabul ediliyor mu ve model listede var mı
 - Chat LLM yapılandırılmış mı; yapılandırılmışsa erişilebilir mi, API key kabul ediliyor mu ve model listede var mı
-- Veri dosyası okunabilir mi
-- Örneklem içinde indexlenebilir doküman var mı
 
 Chat LLM kontrolü ücretsiz ve 30 saniye cache'lenen bir `GET {chat.baseUrl}/models` isteğidir; `/ready` hiçbir zaman generation çalıştırmaz (gerçek generation smoke test'i yalnızca `npm run onboard` içinde koşar). Check kodları sadece `query` capability'sini etkiler: `CHAT_NOT_CONFIGURED` (skip, blocking değil), `CHAT_PROVIDER_UNREACHABLE`, `CHAT_PROVIDER_AUTH_FAILED`, `CHAT_MODEL_MISSING` (fail, sadece query'yi bloklar), `CHAT_MODEL_UNVERIFIED` (warn: provider model listesi sunmuyor), `CHAT_MODEL_AVAILABLE` (pass). Chroma, registry ve embedding check'leri `retrieve`, `query` ve `index` capability'lerini birlikte etkiler.
 
@@ -573,9 +570,9 @@ Repodaki implementasyon:
 - [src/config.ts](src/config.ts) bu dosyayı startup sırasında okur.
 - Config şeması `zod` ile doğrulanır; hatalı config varsa backend ayağa kalkmaz.
 - Her ayarın şemada bir varsayılanı vardır; bu yüzden config dosyası isteğe bağlıdır. Dosya yoksa (ör. config bağlanmamış hazır Docker imajı) varsayılanlar ve `RAG_*` env değişkenleri kullanılır.
-- `sampleCollection.enabled` (varsayılan `true`, env `RAG_SAMPLE_COLLECTION`): registry'de hiç koleksiyon olmamışsa ilk açılışta `data/sample` (imajda `/app/samples`) klasöründen "Sample documents" koleksiyonu oluşturulur ve indekslenir ([src/samples/sampleCollection.ts](src/samples/sampleCollection.ts)). Silinen koleksiyonlar arşivde kaldığı için bu sadece bir kez olur.
+- `sampleCollection.enabled` (varsayılan `true`, env `RAG_SAMPLE_COLLECTION`): registry'de hiç koleksiyon olmamışsa ilk açılışta "Sample documents" koleksiyonu oluşturulur, `data/sample` (imajda `/app/samples`) içindeki dosyalar yüklenmiş gibi onun klasörüne kopyalanır ve indekslenir ([src/samples/sampleCollection.ts](src/samples/sampleCollection.ts)). Silinen koleksiyonlar arşivde kaldığı için bu sadece bir kez olur.
 - Embedding servisleri: `openai-compatible` koleksiyonlar tenant'a ait bir bağlantı (`embedding_services`: ad, base URL, API anahtarı) seçer (`embeddingServiceId`). Bağlantılar admin panelinde ("Embedding services") ya da `/v1/admin/embedding-services` ile yönetilir, yeniden başlatma gerektirmez; anahtarlar registry'de düz metin tutulur ve API'den hiç dönmez. `.env` / config'teki `embedding.baseUrl` salt okunur "server" servisidir; servis id'si olmayan eski koleksiyonlar onu kullanır. Silinmiş bir servis hiçbir zaman "server"a düşmez ([src/embeddings/services.ts](src/embeddings/services.ts)).
-- Doküman kaynağı (`sourceKind`): `sourcePath` verilmeden oluşturulan koleksiyon `uploads` türündedir ve kendi klasörünü (`data/collections/<id>`) kullanır; dokümanları admin API ile yüklenir, listelenir ve silinir (`/v1/admin/collections/:id/files`, [src/documents/collectionFiles.ts](src/documents/collectionFiles.ts)). `sourcePath` verilirse `folder` türündedir ve sunucudaki o klasörü okur. Hiçbir kaynak taraması `data/collections` altına inmez; böylece `data` klasörünü okuyan bir koleksiyon başka koleksiyonların yüklemelerini indekslemez. `uploads.maxFileSizeMb` (varsayılan 50) dosya başına yükleme sınırıdır. Yüklenen belge yeniden indekslemeyle aranabilir olur; silinen belgenin parçaları ise aktif fiziksel koleksiyondan hemen silinir (`metadata.sourcePath` ile), bu yüzden silme için yeniden indeksleme gerekmez.
+- Doküman kaynağı: her koleksiyonun dokümanları kendi klasöründedir (`data/collections/<id>`). Klasör id'den hesaplanır (`collectionFolder`), registry'de saklanmaz ve istemci veremez; dokümanlar admin API ile yüklenir, listelenir ve silinir (`/v1/admin/collections/:id/files`, [src/documents/collectionFiles.ts](src/documents/collectionFiles.ts)). Sunucudaki başka bir klasörü okuyan "klasör koleksiyonu" kaldırıldı: bir tenant'ın sunucudaki herhangi bir okunabilir klasörü (başka bir tenant'ınki dahil) indeksleyip aramayla okuyabilmesine yol açıyordu ve Docker'da kullanışsızdı. `uploads.maxFileSizeMb` (varsayılan 50) dosya başına yükleme sınırıdır. Yüklenen belge yeniden indekslemeyle aranabilir olur; silinen belgenin parçaları ise aktif fiziksel koleksiyondan hemen silinir (`metadata.sourcePath` ile), bu yüzden silme için yeniden indeksleme gerekmez.
 
 Bu katman sayesinde sistem şu kararlar için repoda görünür ve doğrulanabilir şekilde ayarlanabilir hale gelir:
 
@@ -872,7 +869,7 @@ Dolayısıyla readiness implement edilmiştir; fakat gerçek RAG çağrısına d
 
 ### 11.5 Full-data indexing
 
-Her re-index, koleksiyonun `sourcePath` klasöründeki (alt klasörler dahil) desteklenen tüm dosyaları (`txt`, `md`, `pdf`, `doc`, `docx`) endeksler; örnekleme (sample) limiti yoktur. Registry SQLite dosyası kaynak klasörde olsa bile atlanır.
+Her re-index, koleksiyonun klasöründeki (alt klasörler dahil) desteklenen tüm dosyaları (`txt`, `md`, `pdf`, `doc`, `docx`) endeksler; örnekleme (sample) limiti yoktur. Klasör yoksa ya da indekslenebilir doküman yoksa iş "doküman yükleyin" diyen açık bir mesajla biter.
 
 ### 11.6 Artımlı (incremental) re-index
 

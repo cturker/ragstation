@@ -57,7 +57,7 @@ Build a frontend that uses the existing API contract correctly. The frontend mus
 ## Canonical Admin Workflow
 
 1. For create forms, fetch `GET /v1/admin/config/defaults` and `GET /v1/admin/models` first so the UI can show backend defaults and model suggestions.
-2. Create or load a collection with `/v1/admin/collections` after a valid admin session has been established. Without `sourcePath` the collection is an uploads collection (`sourceKind: "uploads"`): offer document management for it with `GET/POST /v1/admin/collections/:collectionId/files` (multipart `files`, one action token per request) and `DELETE /v1/admin/collections/:collectionId/files/:fileName`. Show `rejected` files from the upload response. After an upload, `indexState.documentsChanged` is `true`: offer a reindex. A delete leaves search results at once and needs no reindex. For a folder collection (`writable: false`), show the file list read-only.
+2. Create or load a collection with `/v1/admin/collections` after a valid admin session has been established. A collection has no source path: its documents are uploaded. Offer document management for every collection with `GET/POST /v1/admin/collections/:collectionId/files` (multipart `files`, one action token per request) and `DELETE /v1/admin/collections/:collectionId/files/:fileName`. Show `rejected` files from the upload response. After an upload, `indexState.documentsChanged` is `true`: offer a reindex. A delete leaves search results at once and needs no reindex. A collection without documents cannot be indexed: validation reports `NO_INDEXABLE_DOCUMENTS`, so offer an upload first.
 3. Call `/v1/admin/collections/validate` or `/v1/admin/collections/:collectionId/validate` before saving major configuration changes.
 4. Save changes with `PATCH /v1/admin/collections/:collectionId` after fetching a fresh action token.
 5. If validation says `impact.reindexRequired === true`, offer a reindex action.
@@ -126,7 +126,6 @@ Use the readiness payload to drive the UI:
 | `EMBEDDING_DIMENSION_MISMATCH` | `409` | The query embedding does not match the collection's index (`details.expectedDimensions`, `details.gotDimensions`) | Show that the collection needs a reindex |
 | `UNAVAILABLE_MODEL` | `422` | Admin create/reindex: the embedding model is not in the built-in catalog or not offered by the embedding service (`details.availableModels`) | Let the user pick another model |
 | `COLLECTION_STORAGE_INCONSISTENT` | `503` | Metadata says a physical collection exists, but storage does not; on a document delete, the search index could not be updated and nothing was deleted | Show backend inconsistency and escalate; a document delete can be retried |
-| `COLLECTION_FILES_READ_ONLY` | `409` | Document upload or delete on a folder collection | Show the file list read-only |
 | `FILE_TOO_LARGE` | `413` | An uploaded file is larger than `uploads.maxFileSizeMb` | Tell the user the limit |
 | `TOO_MANY_FILES` | `400` | More than 20 files in one upload request | Upload in batches of 20 |
 | `UNSUPPORTED_FILE` | `400` | No uploaded file has a supported type and a valid name (`details.rejected`) | Show the rejected files and their reasons |

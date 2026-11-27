@@ -78,14 +78,14 @@ Default summary response shape:
   "status": "ok",
   "ready": true,
   "systemReadyFor": "query-and-index",
-  "overallSummary": "System is ready to serve RAG queries and to run indexing from the configured data source.",
+  "overallSummary": "System is ready to serve RAG queries and to index uploaded documents.",
   "retrieveReady": true,
   "queryEnabled": true,
   "queryReady": true,
   "indexReady": true,
   "retrieveSummary": "Ready to retrieve evidence.",
   "querySummary": "Ready to serve RAG queries.",
-  "indexSummary": "Ready to run indexing from the configured data source.",
+  "indexSummary": "Ready to index uploaded documents.",
   "blockerCodes": [],
   "warningCodes": [],
   "recommendedActions": [],
@@ -204,7 +204,6 @@ Public collection list and detail responses use a sanitized DTO:
     "status": "synced",
     "reindexRequired": false,
     "activeSnapshot": {
-      "sourcePath": "data",
       "distanceMetric": "cosine",
       "chunkSize": 1000,
       "chunkOverlap": 200,
@@ -212,7 +211,6 @@ Public collection list and detail responses use a sanitized DTO:
       "embeddingModel": "onnx-community/embeddinggemma-2-ONNX"
     },
     "desiredSnapshot": {
-      "sourcePath": "data",
       "distanceMetric": "cosine",
       "chunkSize": 1000,
       "chunkOverlap": 200,
@@ -230,7 +228,7 @@ Public collection list and detail responses use a sanitized DTO:
 
 Notes:
 
-- Public DTOs do not expose top-level `tenantId`, `sourcePath`, `embeddingProvider`, `embeddingModel`, `activePhysicalCollection`, `activeEmbeddingProvider`, or `activeEmbeddingModel`.
+- Public DTOs do not expose top-level `tenantId`, `embeddingProvider`, `embeddingModel`, `activePhysicalCollection`, `activeEmbeddingProvider`, or `activeEmbeddingModel`.
 - `indexState` snapshots include `embeddingProvider` and `embeddingModel`: changing either one in the admin configuration makes `indexState.status` `reindex_required` until a reindex completes.
 - Collections have no chat model of their own: the optional chat LLM used by `/query` is chosen per tenant (see `GET /ready` and the admin chat settings).
 - `description`, `indexedFileCount`, `chunkCount`, `activeVersion`, and `indexState` may be `null`.
@@ -262,7 +260,6 @@ Example response:
         "status": "synced",
         "reindexRequired": false,
         "activeSnapshot": {
-          "sourcePath": "data",
           "distanceMetric": "cosine",
           "chunkSize": 1000,
           "chunkOverlap": 200,
@@ -270,7 +267,6 @@ Example response:
           "embeddingModel": "onnx-community/embeddinggemma-2-ONNX"
         },
         "desiredSnapshot": {
-          "sourcePath": "data",
           "distanceMetric": "cosine",
           "chunkSize": 1000,
           "chunkOverlap": 200,

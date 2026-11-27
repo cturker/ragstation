@@ -75,7 +75,6 @@ Example response:
 ```json
 {
   "collectionDefaults": {
-    "sourcePath": "data",
     "distanceMetric": "l2",
     "chunkSize": 500,
     "chunkOverlap": 200,
@@ -97,7 +96,6 @@ Example response:
 
 Notes:
 
-- `collectionDefaults.sourcePath` is a resolved runtime path, so it may appear absolute.
 - `modelDefaults.embeddingServerConfigured` tells whether the `server` embedding service (`RAG_EMBEDDING_BASE_URL` / `embedding.baseUrl`) is set; more services come from the embedding services endpoints.
 - `modelDefaults` is the configured default embedding (`embedding.provider` / `embedding.model`). It applies to **new** collections only; every existing collection keeps its own stored provider and model, so changing this default never changes an existing collection.
 - `chat` describes the **server** chat LLM from `.env` / config (`RAG_CHAT_BASE_URL` / `RAG_CHAT_MODEL`, `npm run onboard`). It is not a collection setting. `enabled: false` means no server chat LLM is configured. The API key itself is never returned; `apiKeyConfigured` only tells whether one is set (`RAG_CHAT_API_KEY` or `.local/rag_chat_api_key.secret`). The chat LLM that actually answers `/query` for a tenant is that tenant's choice when it has one, else this one: read it with [`GET /v1/admin/chat-settings`](#chat-services-and-the-chat-choice).
@@ -295,7 +293,6 @@ Required:
 Optional:
 
 - `description`
-- `sourcePath`: omit it to get an uploads collection (see below); give it to index a folder on the server
 - `distanceMetric`: `l2`, `cosine`, or `ip`
 - `chunkSize`
 - `chunkOverlap`
@@ -308,11 +305,7 @@ Optional:
 Behavior:
 
 - Returns `201 Created` on success.
-- Documents (`sourceKind`):
-  - Without `sourcePath` the collection is an **uploads** collection (`sourceKind: "uploads"`): it gets its own folder, `data/collections/<collection id>`, and its documents are managed with the [files endpoints](#documents-of-a-collection). This is what the admin panel creates by default.
-  - With `sourcePath` it is a **folder** collection (`sourceKind: "folder"`): it indexes that file or folder on the server (relative to the project root, for example `data/handbook`; with Docker, inside the `./data` mount). The files endpoints list its files read-only. Before this release, an omitted `sourcePath` meant the whole `collectionDefaults.sourcePath` folder; send `"sourcePath": "data"` for that behavior.
-  - Folder collections never see the `data/collections` folder, so a folder collection on `data` does not pick up other collections' uploads.
-  - The `sourcePath` of an uploads collection cannot be changed (`PATCH` returns `400 INVALID_REQUEST_BODY`; validation reports `COLLECTION_SOURCE_FIXED`).
+- Documents: every collection gets its own folder, `data/collections/<collection id>`. The folder is worked out from the collection id; a request never gives it, and `sourcePath` is not accepted (`400 INVALID_REQUEST_BODY`). Add the documents with the [files endpoints](#documents-of-a-collection).
 - Embedding service (`openai-compatible` only): `embeddingServiceId` must be one of the tenant's services or `server` (`404 EMBEDDING_SERVICE_NOT_FOUND` otherwise; `400` with the `builtin` provider). Left out, the server picks `server` when it is configured, otherwise the tenant's only service; with several services and no `server`, it asks for `embeddingServiceId` (`400`). The response's `collection.embeddingServiceId` shows the choice. Changing it later (PATCH) is a re-index field, like the model; a PATCH that switches a collection to `openai-compatible` without `embeddingServiceId` picks the service the same way.
 - Embedding: omitted `embeddingProvider` / `embeddingModel` come from the configured default (`modelDefaults`). If you pick a provider other than the default without a model, `builtin` gets its default built-in model, while `openai-compatible` needs an explicit `embeddingModel` (otherwise `422 UNAVAILABLE_MODEL`). The stored provider and model belong to the collection; later changes of the configured default never affect it.
 - Collections have no chat model. Sending `chatModel` (or any other unknown field) returns `400 INVALID_REQUEST_BODY`. The chat LLM used by `/query` is global and optional (see `GET /v1/admin/config/defaults`).
@@ -346,7 +339,6 @@ Immediate fields:
 
 Reindex-bound fields:
 
-- `sourcePath`
 - `distanceMetric`
 - `chunkSize`
 - `chunkOverlap`
@@ -377,7 +369,6 @@ Example request:
 {
   "displayName": "API Test Collection",
   "description": "Test description",
-  "sourcePath": "data/api-test",
   "distanceMetric": "cosine"
 }
 ```
@@ -437,8 +428,6 @@ Example response:
     "status": "ready",
     "activePhysicalCollection": "api-test-active-physical",
     "activeVersion": "v-active-1",
-    "sourceKind": "folder",
-    "sourcePath": "data/api-test-updated",
     "embeddingProvider": "openai-compatible",
     "embeddingModel": "embed-patched-http",
     "activeEmbeddingProvider": "builtin",
@@ -461,7 +450,6 @@ Example response:
       "status": "reindex_required",
       "reindexRequired": true,
       "activeSnapshot": {
-        "sourcePath": "data/api-test",
         "distanceMetric": "cosine",
         "chunkSize": 1000,
         "chunkOverlap": 200,
@@ -469,7 +457,6 @@ Example response:
         "embeddingModel": "onnx-community/embeddinggemma-2-ONNX"
       },
       "desiredSnapshot": {
-        "sourcePath": "data/api-test-updated",
         "distanceMetric": "ip",
         "chunkSize": 321,
         "chunkOverlap": 12,
@@ -477,7 +464,6 @@ Example response:
         "embeddingModel": "embed-patched-http"
       },
       "changedFields": [
-        "sourcePath",
         "distanceMetric",
         "chunkSize",
         "chunkOverlap",
@@ -629,7 +615,6 @@ Example request:
 ```json
 {
   "displayName": "Validation Draft",
-  "sourcePath": "missing/source/path",
   "chunkSize": 64,
   "chunkOverlap": 64,
   "embeddingProvider": "builtin",
@@ -642,11 +627,6 @@ Example response:
 ```json
 {
   "blockers": [
-    {
-      "code": "INDEXING_SOURCE_UNREADABLE",
-      "message": "Indexing source cannot be read at missing/source/path. ...",
-      "recommendedAction": "Use a folder the server can read, for example data/my-docs (with Docker: ./data/my-docs next to docker-compose.yml), and put supported files (.txt, .md, .pdf, .doc, .docx) in it. Or create the collection without a source path and upload the documents."
-    },
     {
       "code": "COLLECTION_CHUNK_OVERLAP_INVALID",
       "message": "chunkOverlap (64) must be smaller than chunkSize (64).",
@@ -661,7 +641,6 @@ Example response:
     }
   ],
   "recommendedActions": [
-    "Use a folder the server can read, for example data/my-docs (with Docker: ./data/my-docs next to docker-compose.yml), and put supported files (.txt, .md, .pdf, .doc, .docx) in it. Or create the collection without a source path and upload the documents.",
     "Reduce chunkOverlap so it stays smaller than chunkSize before saving or re-indexing.",
     "No action needed: the built-in embedding model is downloaded automatically on the first indexing (one time)."
   ],
@@ -671,7 +650,6 @@ Example response:
       "displayName"
     ],
     "reindexFields": [
-      "sourcePath",
       "chunkSize",
       "chunkOverlap",
       "embeddingProvider",
@@ -692,6 +670,8 @@ Key behaviors:
 - Respects tenant scope.
 - Does not mutate collection or job state.
 - Returns `impact.immediateFields` and `impact.reindexFields`.
+- Checks the collection's documents: `NO_INDEXABLE_DOCUMENTS` ("This collection has no documents.") when its folder is missing or has no supported documents, with the action to upload documents and re-index. `INDEXING_SOURCE_UNREADABLE` appears only for a real read error ("The documents of this collection cannot be read. ..."): check that the server can read its data folder (with Docker: the `./data` volume and its permissions). A create draft never checks documents, because a new collection has none.
+- `sourcePath` is not accepted in a draft (`400 INVALID_REQUEST_BODY`), and `impact.reindexFields` never contains it.
 
 ### `PATCH /v1/admin/collections/:collectionId`
 
@@ -703,7 +683,6 @@ Example request:
 {
   "displayName": "API Patched Collection",
   "description": null,
-  "sourcePath": "data/api-test-updated",
   "embeddingProvider": "openai-compatible",
   "embeddingModel": "embed-patched-http",
   "distanceMetric": "ip",
@@ -729,7 +708,7 @@ Behavior:
 
 - The collection disappears from subsequent public and admin lookups.
 - Any running jobs associated with the collection are aborted.
-- An uploads collection's folder (`data/collections/<collection id>`) and its documents are deleted. A folder collection's files are never touched.
+- The collection's documents folder (`data/collections/<collection id>`) and its documents are deleted.
 
 ### `POST /v1/admin/collections/:collectionId/reindex`
 
@@ -768,6 +747,7 @@ Notes:
 - Before queueing, the backend runs the same cheap embedding preflight as create on the collection's saved `embeddingProvider` / `embeddingModel` (the job builds with that pair). It never downloads or embeds: a built-in model only has to be in the catalog (if it is not downloaded yet, the job downloads it once before embedding), and an `openai-compatible` model is checked with a free `GET {embedding.baseUrl}/models`. On failure no job starts: `422 UNAVAILABLE_MODEL`, `422 EMBEDDING_PROVIDER_NOT_CONFIGURED`, or `503 EMBEDDING_PROVIDER_UNREACHABLE`. The chat LLM is never involved in indexing, so a retrieve-only deployment can still index.
 - When the job succeeds, the collection's `activeEmbeddingProvider` / `activeEmbeddingModel` become the job's `targetEmbeddingProvider` / `targetEmbeddingModel`.
 - Reindex is one of the rate-limited operations.
+- A job of a collection without documents fails with "This collection has no indexable documents. Upload documents (.txt, .md, .pdf, .doc, .docx), then re-index."
 
 ## Embedding services
 
@@ -894,14 +874,13 @@ Removes the tenant's choice → `200 { "settings": {...} }`: the tenant goes bac
 
 ## Documents of a collection
 
-Upload, list, replace and delete the documents of an **uploads** collection (created without `sourcePath`). The admin panel's Documents tab uses exactly these endpoints.
+Upload, list, replace and delete the documents of a collection. Every collection's documents live in its own folder, `data/collections/<collection id>`. The admin panel's Documents tab uses exactly these endpoints.
 
 - After an upload (new or replaced document), the collection's `indexState` becomes `reindex_required` with `documentsChanged: true` until the next successful reindex (`POST /v1/admin/collections/:collectionId/reindex`). Until then, searches use the previous content.
 - A delete takes effect in search right away: the document's chunks are removed from the active index, so no reindex is needed (and the last document of a collection can be removed too).
 
 Rules for every upload and delete:
 
-- Only uploads collections are writable; a folder collection returns `409 COLLECTION_FILES_READ_ONLY`.
 - While a reindex job of the collection is queued or running, uploads and deletes return `409 COLLECTION_INDEX_ALREADY_RUNNING` (`details.jobId`, `details.status`).
 - Supported types: `.txt`, `.md`, `.pdf`, `.doc`, `.docx`. File names are plain names (no paths), may not start with a dot, and may not contain `< > : " | ? *` or control characters. UTF-8 names (for example Turkish characters) are kept.
 - Each file may be at most `uploads.maxFileSizeMb` (default 50 MB; larger files return `413 FILE_TOO_LARGE`), at most 20 files per request (`400 TOO_MANY_FILES`).
@@ -917,8 +896,6 @@ Example response:
 ```json
 {
   "collectionId": "my-docs-1a2b3c4d5e",
-  "sourceKind": "uploads",
-  "writable": true,
   "files": [
     { "name": "handbook.pdf", "sizeBytes": 248331, "modifiedAt": "2026-11-18T10:12:03.000Z", "supported": true }
   ],
@@ -928,7 +905,7 @@ Example response:
 }
 ```
 
-`indexState` is abbreviated here; it has the same shape as in `GET /v1/admin/collections/:collectionId`. For a folder collection, `name` is the path relative to the folder and `supported: false` marks files the indexer skips.
+`indexState` is abbreviated here; it has the same shape as in `GET /v1/admin/collections/:collectionId`. `name` is the file name; `supported: false` marks files the indexer skips.
 
 ### `POST /v1/admin/collections/:collectionId/files`
 
@@ -1177,7 +1154,6 @@ Rules:
 | `COLLECTION_FORBIDDEN` | `403` | Another tenant owns the collection |
 | `COLLECTION_NOT_FOUND` | `404` | Collection does not exist |
 | `COLLECTION_INDEX_ALREADY_RUNNING` | `409` | A reindex job is already active (also returned by document uploads and deletes while it runs) |
-| `COLLECTION_FILES_READ_ONLY` | `409` | Document upload or delete on a folder collection; manage its files on the server |
 | `FILE_TOO_LARGE` | `413` | An uploaded file is larger than `uploads.maxFileSizeMb` |
 | `TOO_MANY_FILES` | `400` | More than 20 files in one upload request |
 | `UNSUPPORTED_FILE` | `400` | None of the uploaded files has a supported type and a valid name; see `details.rejected` |

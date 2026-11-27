@@ -30,9 +30,7 @@ chat:                               # optional server chat LLM; empty = none (se
   maxParallelRequests: 1            # answers that LLM server generates at once (see "Answer generation and the LLM")
   # temperature, maxTokens: not sent unless set here (provider defaults apply)
   # maxContextTokens: cap on the retrieved context sent to the model
-collectionDefaults:                 # defaults for new collections
-  sourcePath: data                  # default source checked by /ready and onboarding; a collection created
-                                    # without sourcePath gets its own uploads folder instead
+collectionDefaults:                 # defaults for new collections (their documents are uploaded, see below)
   distanceMetric: l2                # l2 | cosine | ip
   chunkSize: 500                    # characters
   chunkOverlap: 200                 # must be smaller than chunkSize
@@ -105,7 +103,6 @@ API keys are never stored in the YAML: the chat key comes from `RAG_CHAT_API_KEY
 | `RAG_MAX_CONCURRENT_INDEX_JOBS` | `limits.maxConcurrentIndexJobs` |
 | `RAG_RATE_LIMIT_PER_MINUTE` | `rateLimit.maxRequestsPerMinute` (`0` = off) |
 | `RAG_CHAT_API_KEY` | Chat API key (instead of `.local/rag_chat_api_key.secret`) |
-| `RAG_SOURCE_PATH` | `collectionDefaults.sourcePath` |
 | `RAG_SAMPLE_COLLECTION` | `sampleCollection.enabled` (`true` / `false`) |
 | `RAG_ADMIN_SESSION_SECRET` | Admin session secret (instead of `.local/rag_admin_session.secret`) |
 
@@ -136,4 +133,4 @@ It does not create, edit, index or monitor collections (use the admin panel or t
 
 ## Running on another machine
 
-Paths inside the project are stored relative to the project root (for example `collectionDefaults.sourcePath: data` and collection source paths such as `data/my-docs`), so you can clone or move the repo anywhere and run it from the project root. New collection source paths inside the project are stored relative; paths outside the project stay absolute.
+Paths inside the project are stored relative to the project root (for example `registry.path: data/registry.sqlite`), so you can clone or move the repo anywhere and run it from the project root. Collections store no paths: each one's uploaded documents are in `data/collections/<collection id>`, worked out from the id.
