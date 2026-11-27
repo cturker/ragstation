@@ -28,6 +28,19 @@ export function adminCollectionValidateUrl(id) {
     return id ? `${API.admin}/collections/${id}/validate` : `${API.admin}/collections/validate`;
 }
 
+export function adminCollectionAccessKeysUrl(id) {
+    return `${API.admin}/collections/${encodeURIComponent(id)}/access-keys`;
+}
+
+export function adminAccessKeyUrl(keyId) {
+    return `${API.admin}/access-keys/${encodeURIComponent(keyId)}`;
+}
+
+export function adminCollectionSnippetsUrl(id, accessKeyId) {
+    const base = `${API.admin}/collections/${encodeURIComponent(id)}/snippets`;
+    return accessKeyId ? `${base}?accessKeyId=${encodeURIComponent(accessKeyId)}` : base;
+}
+
 export function adminCollectionPhysicalCollectionsUrl(id) {
     return `${API.admin}/collections/${id}/physical-collections`;
 }

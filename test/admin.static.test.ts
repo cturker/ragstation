@@ -64,6 +64,29 @@ describe("admin panel static contract", () => {
     assert.ok(js.includes("Add one under Embedding services in the left menu"));
   });
 
+  it("offers access keys and the server's generated code in a Use in your app tab", async () => {
+    const [html, js] = await Promise.all([readAdminFile("index.html"), readAdminScripts()]);
+    const view = await readAdminFile("js/views/useInApp.js");
+
+    assert.ok(html.includes('data-tab="use"'));
+    assert.ok(html.includes('id="tab-use" role="tabpanel"'));
+    assert.ok(js.includes('use: "use-in-your-app"'), "the tab has its own route");
+    assert.ok(js.includes("elements.playgroundTabBtn, elements.useTabBtn]"), "hidden while a collection is being created");
+    // A client of the access keys API and of the snippets API: the code comes from the server, never built here.
+    assert.ok(js.includes("`${API.admin}/collections/${encodeURIComponent(id)}/access-keys`"));
+    assert.ok(js.includes("`${API.admin}/access-keys/${encodeURIComponent(keyId)}`"));
+    assert.ok(js.includes("`${API.admin}/collections/${encodeURIComponent(id)}/snippets`"));
+    assert.ok(view.includes('adminMutationRequest(adminAccessKeyUrl(key.id), { method: "DELETE" })'));
+    assert.ok(view.includes("elements.useCodeBlock.textContent = snippet?.code"));
+    assert.ok(!view.includes("/v1/rag/collections/"), "the panel does not write code samples itself");
+    // Only admins manage keys (capability from the server); others get the placeholder version of the code.
+    assert.ok(view.includes('canAdminAction("manageAccessKeys")'));
+    // The generated chatbot is never run inside the panel (it would run with the admin's session).
+    assert.ok(!html.includes("<iframe"));
+    assert.ok(!view.includes("srcdoc"));
+    assert.ok(js.includes("navigator.clipboard.writeText(text)"));
+  });
+
   it("manages embedding services through the embedding services API in their own view", async () => {
     const [html, js] = await Promise.all([
       readAdminFile("index.html"),

@@ -522,12 +522,18 @@
                 <input id="user-id-input" type="text" value="frontend-user" spellcheck="false" />
               </div>
               <div class="form-row">
+                <label for="access-key-input">Access key (optional)</label>
+                <input id="access-key-input" type="password" value="" placeholder="rsk_..." spellcheck="false" autocomplete="off" />
+              </div>
+              <div class="form-row">
                 <label for="request-id-output">Last x-request-id</label>
                 <input id="request-id-output" class="readonly mono" type="text" value="No requests yet" readonly />
               </div>
               <p class="hint">
                 Every request from this example sends <code>x-tenant-id</code>,
                 <code>x-user-id</code>, and a generated <code>x-request-id</code>.
+                With an access key (admin panel: a collection's Use in your app tab) it also sends
+                <code>Authorization: Bearer &lt;key&gt;</code>: the key then decides the tenant and the collection.
               </p>
             </div>
           </section>
@@ -666,6 +672,7 @@
       const refreshCollectionsButton = document.getElementById("refresh-collections-button");
       const tenantIdInput = document.getElementById("tenant-id-input");
       const userIdInput = document.getElementById("user-id-input");
+      const accessKeyInput = document.getElementById("access-key-input");
       const requestIdOutput = document.getElementById("request-id-output");
 
       const state = {
@@ -999,6 +1006,10 @@
           "x-user-id": readContextValue(userIdInput, "local-dev"),
           "x-request-id": requestId,
         };
+        const accessKey = accessKeyInput.value.trim();
+        if (accessKey) {
+          requestHeaders.Authorization = `Bearer ${accessKey}`;
+        }
 
         requestIdOutput.value = requestId;
 

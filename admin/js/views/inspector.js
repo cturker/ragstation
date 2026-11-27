@@ -12,6 +12,7 @@ import { loadCollectionFiles, resetFilesTab } from "./documents.js";
 import { clearEditorForm, embeddingServiceName, hasUnsavedCollectionChanges, hasValidationBlockers, hasValidationWarnings, loadConfigDefaults, loadModelDiscovery, providerName, setupEditorTab, validateCollectionOnServer } from "./editor.js";
 import { appendIssueSection } from "./health.js";
 import { loadJobs } from "./jobs.js";
+import { loadUseInAppTab } from "./useInApp.js";
 
 export const VALIDATION_DEPENDENCY_BLOCKERS = new Set([
     "CHROMA_UNREACHABLE",
@@ -430,6 +431,7 @@ export function activateTab(tabName) {
     if (tabName === "ready" && state.selectedCollection) updateReadinessTab();
     if (tabName === "files" && state.selectedCollection) loadCollectionFiles();
     if (tabName === "playground") updatePlaygroundCapabilityState();
+    if (tabName === "use" && state.selectedCollection) loadUseInAppTab();
 }
 
 export function switchTab(tabName) {
@@ -452,7 +454,7 @@ export function switchTab(tabName) {
 }
 
 export function setCollectionTabsEnabled(enabled) {
-    [elements.readyTabBtn, elements.filesTabBtn, elements.playgroundTabBtn].forEach((button) => {
+    [elements.readyTabBtn, elements.filesTabBtn, elements.playgroundTabBtn, elements.useTabBtn].forEach((button) => {
         if (!button) return;
         button.classList.toggle("hidden", !enabled);
         button.disabled = !enabled;

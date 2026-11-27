@@ -9,6 +9,7 @@ import { applyAuditLogFilters, auditOperationOptions, clearAuditLogFilters, clos
 import { chatSettingsModelOptions } from "./views/chatSettings.js";
 import { loadCollections } from "./views/collections.js";
 import { bindDocumentsTabEvents } from "./views/documents.js";
+import { setupUseInAppTab } from "./views/useInApp.js";
 import { embeddingModelOptions, loadModelDiscovery, reconcileEmbeddingModelField, saveCollection, syncEmbeddingReindexNote, syncModelDiscoveryPanel } from "./views/editor.js";
 import { loadHealth } from "./views/health.js";
 import { activateTab, deleteCollection, handleOverlayClick, reindexCollection, requestCloseInspector, updateReadinessTab } from "./views/inspector.js";
@@ -223,6 +224,7 @@ export function bindEvents() {
     bindRouter();
 
     bindDocumentsTabEvents();
+    setupUseInAppTab();
     bindEmbeddingServicesEvents();
 
     elements.pgModeBtns.forEach((button) => {

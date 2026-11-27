@@ -28,6 +28,9 @@ describe("frontend static file", () => {
     assert.ok(content.includes('id="collection-detail-button" class="secondary" disabled'));
     assert.ok(content.includes('No collections available'));
     assert.ok(content.includes("Create a collection and upload its documents in the admin panel (/admin) or with the admin API, then index it."));
+    // An optional collection access key is sent as a bearer token (needed when the server requires keys).
+    assert.ok(content.includes('id="access-key-input" type="password"'));
+    assert.ok(content.includes("requestHeaders.Authorization = `Bearer ${accessKey}`;"));
     for (const gone of ["source.konu", "source.tarih", "source.sayi", "source.pageContent"]) {
       assert.ok(!content.includes(gone), `${gone} is not a source field`);
     }

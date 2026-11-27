@@ -498,6 +498,7 @@
                 <button type="button" role="tab" aria-controls="tab-ready" aria-selected="true" data-tab="ready" class="tab-btn active px-4 py-2 text-sm font-medium border-b-2 border-indigo-600 text-indigo-600">Readiness</button>
                 <button type="button" role="tab" aria-controls="tab-files" aria-selected="false" data-tab="files" class="tab-btn px-4 py-2 text-sm font-medium border-b-2 border-transparent text-slate-500 hover:text-slate-700">Documents</button>
                 <button type="button" role="tab" aria-controls="tab-playground" aria-selected="false" data-tab="playground" class="tab-btn px-4 py-2 text-sm font-medium border-b-2 border-transparent text-slate-500 hover:text-slate-700">Playground</button>
+                <button type="button" role="tab" aria-controls="tab-use" aria-selected="false" data-tab="use" class="tab-btn px-4 py-2 text-sm font-medium border-b-2 border-transparent text-slate-500 hover:text-slate-700 whitespace-nowrap">Use in your app</button>
                 <button type="button" role="tab" aria-controls="tab-editor" aria-selected="false" data-tab="editor" class="tab-btn px-4 py-2 text-sm font-medium border-b-2 border-transparent text-slate-500 hover:text-slate-700">Settings</button>
             </div>
 
@@ -571,6 +572,62 @@
                         <span class="text-slate-500 italic">Results will appear here...</span>
                     </div>
                 </div>
+            </div>
+
+            <!-- Tab: Use in your app (access keys: /v1/admin/collections/:id/access-keys; code: .../snippets) -->
+            <div id="tab-use" role="tabpanel" aria-label="Use in your app" class="tab-content hidden space-y-8">
+                <p class="text-sm text-slate-600">Let an app or a website ask this collection through the RAG API: create an access key, then copy the code below.</p>
+
+                <section class="space-y-3">
+                    <h4 class="text-xs font-bold text-indigo-600 uppercase tracking-wider">Access keys</h4>
+                    <p class="text-xs text-slate-500">A key can only read this collection, only from the websites you allow, and has its own request limit. Web pages that use it show it to their visitors; delete it to stop it at once.</p>
+                    <p id="useKeysRoleNote" class="hidden rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs text-slate-600">Only admins can see and manage access keys. The code below has a placeholder for the key.</p>
+                    <ul id="useKeysWarnings" class="hidden space-y-1 rounded-lg border border-amber-200 bg-amber-50 p-3 pl-6 text-xs text-amber-800 list-disc"></ul>
+                    <div id="useKeysList" class="space-y-2"></div>
+                    <button type="button" id="btnUseKeyNew" class="hidden bg-white border border-slate-200 text-slate-700 hover:bg-slate-100 px-4 py-2 rounded-lg text-sm font-bold transition-all shadow-sm">New access key</button>
+                    <form id="useKeyForm" class="hidden space-y-4 rounded-xl border border-slate-200 bg-slate-50 p-4">
+                        <input type="hidden" id="useKeyEditId">
+                        <div>
+                            <label class="block text-xs font-medium text-slate-500 mb-1" for="useKeyName">Name</label>
+                            <input type="text" id="useKeyName" maxlength="80" required class="w-full p-2 border border-slate-200 rounded-lg text-sm" placeholder="e.g. Company website">
+                        </div>
+                        <div>
+                            <label class="block text-xs font-medium text-slate-500 mb-1" for="useKeyOrigins">Websites that may use it (one per line)</label>
+                            <textarea id="useKeyOrigins" rows="3" class="w-full p-2 border border-slate-200 rounded-lg text-sm font-mono" placeholder="https://www.example.com"></textarea>
+                            <p class="mt-1 text-xs text-slate-500">The address of the site, like https://www.example.com (no path). Leave empty if only server-side apps (Python, curl) use the key; * allows every website.</p>
+                        </div>
+                        <div class="sm:w-64">
+                            <label class="block text-xs font-medium text-slate-500 mb-1" for="useKeyLimit">Requests per minute (all users together)</label>
+                            <input type="number" id="useKeyLimit" min="0" max="10000" step="1" class="w-full p-2 border border-slate-200 rounded-lg text-sm">
+                        </div>
+                        <div class="flex justify-end gap-3">
+                            <button type="button" id="btnUseKeyCancel" class="px-4 py-2 text-slate-600 hover:bg-slate-200 rounded-lg text-sm font-bold">Cancel</button>
+                            <button type="submit" id="btnUseKeySave" class="bg-indigo-600 hover:bg-indigo-700 text-white px-4 py-2 rounded-lg text-sm font-bold shadow-sm">Create key</button>
+                        </div>
+                    </form>
+                </section>
+
+                <section class="space-y-3">
+                    <h4 class="text-xs font-bold text-indigo-600 uppercase tracking-wider">Code</h4>
+                    <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                        <div>
+                            <label class="block text-xs font-medium text-slate-500 mb-1" for="useCodeKey">Access key in the code</label>
+                            <select id="useCodeKey" class="w-full p-2 border border-slate-200 rounded-lg text-sm bg-white"></select>
+                        </div>
+                        <div>
+                            <label class="block text-xs font-medium text-slate-500 mb-1" for="useCodeKind">Code</label>
+                            <select id="useCodeKind" class="w-full p-2 border border-slate-200 rounded-lg text-sm bg-white"></select>
+                        </div>
+                    </div>
+                    <p id="useCodeDescription" class="text-xs text-slate-600"></p>
+                    <ul id="useCodeWarnings" class="hidden space-y-1 rounded-lg border border-amber-200 bg-amber-50 p-3 pl-6 text-xs text-amber-800 list-disc"></ul>
+                    <pre id="useCodeBlock" class="max-h-96 overflow-auto rounded-xl bg-slate-900 p-4 font-mono text-xs leading-relaxed text-slate-100 whitespace-pre"></pre>
+                    <div class="flex flex-wrap items-center gap-3">
+                        <button type="button" id="btnUseCodeCopy" class="bg-indigo-600 hover:bg-indigo-700 text-white px-4 py-2 rounded-lg text-sm font-bold shadow-sm">Copy code</button>
+                        <button type="button" id="btnUseCodeDownload" class="hidden bg-white border border-slate-200 text-slate-700 hover:bg-slate-100 px-4 py-2 rounded-lg text-sm font-bold shadow-sm">Download</button>
+                        <p class="text-xs text-slate-500">To try a question without code, use the Playground tab.</p>
+                    </div>
+                </section>
             </div>
 
             <!-- Tab: Editor -->
