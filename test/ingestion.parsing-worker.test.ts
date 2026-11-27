@@ -123,8 +123,9 @@ describe("document parsing worker", () => {
       splitDocuments: async (...args: Parameters<typeof inProcessParser.splitDocuments>) => { calls.push("split"); return inProcessParser.splitDocuments(...args); },
     };
     const controller = new AbortController();
+    // The collection's documents are the files in dir: its id is the folder's name, its uploads root the parent.
     const collection = {
-      id: "c1", tenantId: "default", displayName: "T", status: "indexing", sourceKind: "folder", sourcePath: dir, documentsChanged: false,
+      id: path.basename(dir), tenantId: "default", displayName: "T", status: "indexing", documentsChanged: false,
       embeddingProvider: "builtin", embeddingModel: "m", distanceMetric: "l2", chunkSize: 100, chunkOverlap: 0, retrievalK: 5,
       retrievalDistanceThreshold: 1, createdBy: "t", createdAt: "x", updatedAt: "x",
     } as const;
@@ -134,7 +135,7 @@ describe("document parsing worker", () => {
       collection: collection as never,
       targetPhysicalCollection: "phys",
       targetVersion: "v1",
-      runtimeConfig: config,
+      runtimeConfig: { ...config, uploadsDir: path.dirname(dir) },
       log: () => {},
       signal: controller.signal,
       deps: {
@@ -157,7 +158,7 @@ describe("document parsing worker", () => {
       collection: collection as never,
       targetPhysicalCollection: "phys",
       targetVersion: "v1",
-      runtimeConfig: config,
+      runtimeConfig: { ...config, uploadsDir: path.dirname(dir) },
       log: () => {},
       signal: abortController.signal,
       deps: {

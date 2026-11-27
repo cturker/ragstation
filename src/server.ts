@@ -180,7 +180,7 @@ export async function startServer(input: {
   staleJobCheckIntervalMs?: number;
 } = {}) {
   const runtimeConfig = input.runtimeConfig ?? config;
-  const registry = input.registry ?? createSqliteCollectionRegistry({ dbPath: runtimeConfig.registryPath, projectRoot: runtimeConfig.projectRoot });
+  const registry = input.registry ?? createSqliteCollectionRegistry({ dbPath: runtimeConfig.registryPath });
   const log = input.log ?? console;
   const rawLogEvent = input.logEvent ?? createConsoleLogSink();
   const logEvent = createPersistentOperationalLogSink(rawLogEvent, registry);

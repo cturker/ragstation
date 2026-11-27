@@ -12,7 +12,6 @@ const tick = () => new Promise((resolve) => setImmediate(resolve));
 async function queuedJob(registry: CollectionRegistry, name: string) {
   const collection = await registry.createCollection(context, {
     displayName: name,
-    sourcePath: "data",
     embeddingModel: "m",
     distanceMetric: "l2",
     chunkSize: 500,

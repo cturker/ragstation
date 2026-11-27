@@ -34,7 +34,6 @@ const context: RequestContext = {
 const collectionInput: CreateCollectionInput = {
   displayName: "Cleanup Test Collection",
   description: "Cleanup test collection",
-  sourcePath: "data",
   embeddingModel: "bge-m3",
   distanceMetric: "l2",
   chunkSize: 500,

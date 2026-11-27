@@ -7,7 +7,6 @@ import { errorHandler, notFoundHandler, sendErrorResponse } from "./http/errors.
 import { createRequestContext } from "./http/requestContext.js";
 import { createRateLimitMiddleware, createInMemoryRequestRateLimiter, type RequestRateLimiter } from "./http/rateLimit.js";
 import { createAdminAuthService } from "./http/adminAuth.js";
-import { checkIndexingSourceHealth, type IndexingSourceHealthDetails } from "./index.js";
 import { createAdminRouter } from "./http/adminRouter.js";
 import type { deleteSourceChunks } from "./collections/chromaCollections.js";
 import { createRagRouter } from "./http/ragRouter.js";
@@ -74,7 +73,6 @@ export type AppDependencies = {
     checkChatProvider?: typeof checkChatProvider;
     /** Free GET /models check of one chat service (POST /v1/admin/chat-services/test, GET /v1/admin/models). */
     checkChatConnection?: typeof listChatConnectionModels;
-    checkIndexingSourceHealth?: typeof checkIndexingSourceHealth;
   };
   /** Removes a deleted document's chunks from the active index (Chroma). */
   documentIndex?: {
@@ -371,13 +369,11 @@ async function getReadinessPayload(registry: CollectionRegistry | undefined, con
   const healthChecks = deps.healthChecks;
   const observedAt = new Date().toISOString();
   const defaultEmbedding = defaultEmbeddingTarget(runtimeConfig);
-  const [chroma, embeddingStatus, dataSource, registryHealth] = await Promise.all([
+  const [chroma, embeddingStatus, registryHealth] = await Promise.all([
     (healthChecks?.checkChromaHealth ?? checkChromaHealth)(runtimeConfig),
     (healthChecks?.checkEmbeddingTarget ?? checkEmbeddingTarget)(runtimeConfig, defaultEmbedding),
-    (healthChecks?.checkIndexingSourceHealth ?? checkIndexingSourceHealth)(runtimeConfig),
     checkRegistryHealth(registry),
   ]);
-  const dataSourceDetails = (dataSource.details ?? {}) as Partial<IndexingSourceHealthDetails>;
   const chromaReachable = chroma.ok;
   const operationsAggregate = registry
     ? await registry.getSystemOperationsSummary(observedAt).catch(() => emptySystemOperationsAggregateSummary(observedAt))
@@ -434,53 +430,6 @@ async function getReadinessPayload(registry: CollectionRegistry | undefined, con
 
   checks.push({ name: "Chat LLM", capabilities: ["query"], ...describeChatReadiness(chatProvider, chatTarget) });
 
-  checks.push({
-    code: dataSource.ok ? "INDEXING_SOURCE_READABLE" : "INDEXING_SOURCE_UNREADABLE",
-    name: "Indexing data source",
-    status: dataSource.ok ? "pass" : "fail",
-    blocking: true,
-    capabilities: ["index"],
-    message: dataSource.ok
-      ? `Indexing source is readable at ${runtimeConfig.sourcePath}.`
-      : `Indexing source cannot be read at ${runtimeConfig.sourcePath}. ${dataSource.error ?? ""}`.trim(),
-    details: {
-      sourcePath: runtimeConfig.sourcePath,
-      latencyMs: dataSource.latencyMs,
-      error: dataSource.error,
-    },
-  });
-
-  if (dataSource.ok) {
-    const documentCount = typeof dataSourceDetails.documentCount === "number"
-      ? dataSourceDetails.documentCount
-      : 0;
-    // Counted in files for people; documentCount counts loaded parts (a PDF gives one per page).
-    const indexedFileCount = typeof dataSourceDetails.indexedFileCount === "number"
-      ? dataSourceDetails.indexedFileCount
-      : null;
-
-    checks.push({
-      code: documentCount > 0 ? "INDEXABLE_DOCUMENTS_PRESENT" : "NO_INDEXABLE_DOCUMENTS",
-      name: "Indexable document availability",
-      status: documentCount > 0 ? "pass" : "fail",
-      blocking: true,
-      capabilities: ["index"],
-      message: documentCount > 0
-        ? (indexedFileCount === null
-          ? "Indexing source contains documents with indexable content."
-          : `Indexing source contains ${indexedFileCount} file${indexedFileCount === 1 ? "" : "s"} with indexable content.`)
-        : "Indexing source does not contain any documents with indexable content so indexing cannot proceed.",
-      details: {
-        sourcePath: runtimeConfig.sourcePath,
-        fileCount: dataSourceDetails.fileCount,
-        indexedFileCount: dataSourceDetails.indexedFileCount,
-        loadedDocumentCount: dataSourceDetails.loadedDocumentCount,
-        documentCount,
-        unsupportedFiles: dataSourceDetails.unsupportedFiles,
-      },
-    });
-  }
-
   const blockers = checks
     .filter((check) => check.status === "fail" && check.blocking)
     .map((check) => ({
@@ -521,7 +470,7 @@ async function getReadinessPayload(registry: CollectionRegistry | undefined, con
             ? "index"
             : "neither";
   const overallSummary = systemReadyFor === "query-and-index"
-    ? "System is ready to serve RAG queries and to run indexing from the configured data source."
+    ? "System is ready to serve RAG queries and to index uploaded documents."
     : systemReadyFor === "retrieve-and-index"
       ? chatEnabled
         ? "System can retrieve evidence and run indexing, but answer generation (/query) is not ready."
@@ -596,10 +545,6 @@ async function getReadinessPayload(registry: CollectionRegistry | undefined, con
         embedding: embeddingStatus,
         // Never includes the API key.
         chat: chatProvider,
-      },
-      dataSource: {
-        path: runtimeConfig.sourcePath,
-        ...dataSource,
       },
       operations,
       operationalAlerts,

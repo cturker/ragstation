@@ -56,7 +56,6 @@ export type IndexJobEventProgress = {
 };
 
 export type CollectionIndexSnapshot = {
-  sourcePath: string;
   distanceMetric: DistanceMetric;
   chunkSize: number;
   chunkOverlap: number;
@@ -94,13 +93,6 @@ export type CollectionIndexState = {
   note: string;
 };
 
-/**
- * Where a collection's documents come from:
- * - "uploads": its own folder (`data/collections/<id>`), managed through the files API.
- * - "folder": a folder on the server chosen by path; the API only lists its files.
- */
-export type CollectionSourceKind = "uploads" | "folder";
-
 export type RagCollection = {
   id: string;
   tenantId: string;
@@ -109,8 +101,6 @@ export type RagCollection = {
   status: CollectionStatus;
   activePhysicalCollection?: string;
   activeVersion?: string;
-  sourceKind: CollectionSourceKind;
-  sourcePath: string;
   /** Embedding for the next re-index (desired). Reads always use the active pair below. */
   embeddingProvider: EmbeddingProvider;
   embeddingModel: string;
@@ -291,13 +281,6 @@ export type SystemOperationsAggregateSummary = {
 export type CreateCollectionInput = {
   displayName: string;
   description?: string;
-  /** Defaults to "folder". */
-  sourceKind?: CollectionSourceKind;
-  /**
-   * For "folder": the folder to index. For "uploads": the uploads root (e.g. `data/collections`);
-   * the registry stores `<uploads root>/<collection id>` once the id is generated.
-   */
-  sourcePath: string;
   /** Defaults to "builtin" when omitted (the HTTP API always fills it from the configured default). */
   embeddingProvider?: EmbeddingProvider;
   embeddingModel: string;
@@ -314,7 +297,6 @@ export type UpdateCollectionPatch = {
   displayName?: RagCollection["displayName"];
   description?: RagCollection["description"] | null;
   status?: RagCollection["status"];
-  sourcePath?: RagCollection["sourcePath"];
   embeddingProvider?: RagCollection["embeddingProvider"];
   embeddingModel?: RagCollection["embeddingModel"];
   embeddingServiceId?: RagCollection["embeddingServiceId"] | null;

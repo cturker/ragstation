@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { createSqliteCollectionRegistry } from "../src/collections/sqliteRegistry.js";
 import type { CollectionRegistry } from "../src/collections/types.js";
 import { config, type ResolvedConfig } from "../src/config.js";
+import { collectionFolder } from "../src/documents/collectionFiles.js";
 import type { EmbeddingTargetStatus } from "../src/embeddings/index.js";
 import { DEFAULT_BUILTIN_EMBEDDING_MODEL } from "../src/embeddings/models.js";
 import type { IndexJobRunner } from "../src/indexing/jobRunner.js";
@@ -42,10 +43,14 @@ describe("first-run sample collection", () => {
     projectRoot = await mkdtemp(path.join(os.tmpdir(), "rag-sample-"));
     await mkdir(path.join(projectRoot, "data", "sample"), { recursive: true });
     await writeFile(path.join(projectRoot, "data", "sample", "doc.md"), "# Sample\nHello.");
-    registry = createSqliteCollectionRegistry({ dbPath: ":memory:", projectRoot });
+    // Neither indexed nor uploadable: skipped by the copy, as an upload would refuse them.
+    await writeFile(path.join(projectRoot, "data", "sample", ".hidden.md"), "hidden");
+    await writeFile(path.join(projectRoot, "data", "sample", "notes.xyz"), "unsupported");
+    registry = createSqliteCollectionRegistry({ dbPath: ":memory:" });
     runtimeConfig = {
       ...config,
       projectRoot,
+      uploadsDir: path.join(projectRoot, "data", "collections"),
       sampleCollectionEnabled: true,
       embedding: { ...config.embedding, provider: "builtin", model: DEFAULT_BUILTIN_EMBEDDING_MODEL, baseUrl: "" },
     };
@@ -55,7 +60,7 @@ describe("first-run sample collection", () => {
     await rm(projectRoot, { recursive: true, force: true });
   });
 
-  it("creates the sample collection from data/sample and starts indexing it on an empty registry", async () => {
+  it("creates the sample collection, copies data/sample into its folder and starts indexing it on an empty registry", async () => {
     const started: string[] = [];
     const result = await ensureSampleCollection({
       registry, jobRunner: recordingRunner(started), runtimeConfig, log: silentLog, checkEmbedding: availableBuiltin,
@@ -65,7 +70,11 @@ describe("first-run sample collection", () => {
     const collections = await registry.listVisibleCollections({ tenantId: "default", userId: "x", requestId: "r" });
     assert.equal(collections.length, 1);
     assert.equal(collections[0].displayName, SAMPLE_COLLECTION_NAME);
-    assert.equal(collections[0].sourcePath, "data/sample");
+    // The sample documents are in the collection's own folder, as if uploaded; the originals stay.
+    const folder = collectionFolder(runtimeConfig, collections[0].id);
+    assert.deepEqual(await readdir(folder), ["doc.md"]);
+    assert.equal(await readFile(path.join(folder, "doc.md"), "utf8"), "# Sample\nHello.");
+    assert.deepEqual((await readdir(path.join(projectRoot, "data", "sample"))).sort(), [".hidden.md", "doc.md", "notes.xyz"]);
     assert.equal(collections[0].embeddingProvider, "builtin");
     assert.equal(started.length, 1);
   });

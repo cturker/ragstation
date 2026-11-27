@@ -95,7 +95,7 @@ describe("collection files API", () => {
       adminAuth: { ...config.adminAuth, enabled: false },
       embedding: { ...config.embedding, provider: "builtin", model: DEFAULT_BUILTIN_EMBEDDING_MODEL, baseUrl: "" },
     };
-    registry = createSqliteCollectionRegistry({ dbPath: ":memory:", projectRoot });
+    registry = createSqliteCollectionRegistry({ dbPath: ":memory:" });
   });
 
   afterEach(async () => {
@@ -113,8 +113,6 @@ describe("collection files API", () => {
     const folder = path.join(projectRoot, "data", "collections", id);
 
     const empty = await listFiles(id);
-    assert.equal(empty.sourceKind, "uploads");
-    assert.equal(empty.writable, true);
     assert.deepEqual(empty.files, []);
 
     const first = await upload(id, [
@@ -256,22 +254,16 @@ describe("collection files API", () => {
     await stat(path.join(projectRoot, "data")); // still there
   });
 
-  it("keeps folder collections read-only and blocks changes while an index job is active", async () => {
-    await mkdir(path.join(projectRoot, "data", "docs"), { recursive: true });
-    await writeFile(path.join(projectRoot, "data", "docs", "server.md"), "# On the server");
+  it("refuses a source path, blocks document changes while an index job is active, and hides other tenants", async () => {
     await start();
-    const folderId = await createCollection({ displayName: "Server folder", sourcePath: path.join(projectRoot, "data", "docs") });
-
-    const listed = await listFiles(folderId);
-    assert.equal(listed.sourceKind, "folder");
-    assert.equal(listed.writable, false);
-    assert.deepEqual(listed.files.map((file: any) => file.name), ["server.md"]);
-
-    const readOnly = await upload(folderId, [{ name: "x.md", content: "x" }]);
-    assert.equal(readOnly.status, 409);
-    assert.equal((await readOnly.json() as any).code, "COLLECTION_FILES_READ_ONLY");
-    const readOnlyDelete = await fetch(`${baseUrl}/v1/admin/collections/${folderId}/files/server.md`, { method: "DELETE" });
-    assert.equal(readOnlyDelete.status, 409);
+    // Collections never read a folder on the server: the field is not accepted at all.
+    const withPath = await fetch(`${baseUrl}/v1/admin/collections`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ displayName: "Server folder", sourcePath: "data" }),
+    });
+    assert.equal(withPath.status, 400);
+    assert.equal((await withPath.json() as any).code, "INVALID_REQUEST_BODY");
 
     const id = await createCollection();
     const patch = await fetch(`${baseUrl}/v1/admin/collections/${id}`, {
@@ -290,19 +282,16 @@ describe("collection files API", () => {
     assert.equal(otherTenant.status, 403);
   });
 
-  it("deletes an uploads collection's folder with it, but never a folder collection's files", async () => {
-    await mkdir(path.join(projectRoot, "data", "docs"), { recursive: true });
-    await writeFile(path.join(projectRoot, "data", "docs", "server.md"), "# On the server");
+  it("deletes a collection's folder with it, and only that folder", async () => {
     await start();
     const id = await createCollection();
+    const other = await createCollection({ displayName: "Other" });
     assert.equal((await upload(id, [{ name: "a.md", content: "x" }])).status, 201);
-    const folderId = await createCollection({ displayName: "Server folder", sourcePath: path.join(projectRoot, "data", "docs") });
+    assert.equal((await upload(other, [{ name: "b.md", content: "y" }])).status, 201);
 
     assert.equal((await fetch(`${baseUrl}/v1/admin/collections/${id}`, { method: "DELETE" })).status, 204);
     await assert.rejects(stat(path.join(projectRoot, "data", "collections", id)), { code: "ENOENT" });
-
-    assert.equal((await fetch(`${baseUrl}/v1/admin/collections/${folderId}`, { method: "DELETE" })).status, 204);
-    await stat(path.join(projectRoot, "data", "docs", "server.md"));
+    await stat(path.join(projectRoot, "data", "collections", other, "b.md"));
   });
 
   it("requires the manageDocuments capability and an action token when admin auth is on", async () => {
@@ -347,7 +336,7 @@ describe("collection files API", () => {
     const viewer = await login("viewer");
     assert.equal((await actionToken(viewer, "POST", filesPath)).status, 403);
     assert.equal((await upload(id, [{ name: "a.md", content: "x" }], { cookie: viewer })).status, 403);
-    assert.equal((await listFiles(id, { cookie: viewer })).sourceKind, "uploads");
+    assert.deepEqual((await listFiles(id, { cookie: viewer })).files, []);
 
     assert.equal((await upload(id, [{ name: "a.md", content: "x" }], { cookie: operator })).status, 403);
     const uploadToken = await actionToken(operator, "POST", filesPath);

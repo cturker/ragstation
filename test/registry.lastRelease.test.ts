@@ -21,6 +21,30 @@ const ADDED_COLUMNS: Array<[table: string, column: string]> = [
   ["chat_services", "max_parallel_requests"],
 ];
 
+/**
+ * Columns the last release had and this version removed. Collections stored the folder they read; its column is
+ * NOT NULL without a default, so an insert that leaves it out fails until the column is dropped.
+ */
+const REMOVED_COLLECTION_COLUMNS = ["source_path", "source_kind"];
+
+/**
+ * Gives the collections table back the removed columns as the last release defined them. A NOT NULL column without
+ * a default cannot be added with ALTER TABLE to a table with rows, so the table is rebuilt (foreign keys off).
+ */
+function addRemovedCollectionColumns(db: Database.Database): void {
+  const current = (db.prepare("PRAGMA table_info(collections)").all() as Array<{ name: string }>).map((column) => column.name);
+  const createSql = (db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'collections'").get() as { sql: string }).sql;
+  const oldSql = createSql
+    .replace(/CREATE TABLE (IF NOT EXISTS )?"?collections"?/, "CREATE TABLE collections_last_release")
+    .replace(/(active_version TEXT,)/, "$1 source_path TEXT NOT NULL, source_kind TEXT NOT NULL DEFAULT 'folder',");
+  assert.notEqual(oldSql, createSql);
+  db.pragma("foreign_keys = OFF");
+  db.exec(oldSql);
+  db.exec(`INSERT INTO collections_last_release (${current.join(", ")}, source_path) SELECT ${current.join(", ")}, 'data/sample' FROM collections`);
+  db.exec("DROP TABLE collections");
+  db.exec("ALTER TABLE collections_last_release RENAME TO collections");
+}
+
 function columnsOf(dbPath: string, table: string): string[] {
   const db = new Database(dbPath, { readonly: true });
   try {
@@ -37,7 +61,7 @@ describe("a registry created by the last release", () => {
     if (tempDir) await rm(tempDir, { recursive: true, force: true });
   });
 
-  it("opens, gains the new columns and runs a re-index job and services without SQL errors", async () => {
+  it("opens, gains the new columns, loses the removed ones and runs a re-index job and services without SQL errors", async () => {
     tempDir = await mkdtemp(path.join(os.tmpdir(), "rag-last-release-"));
     const dbPath = path.join(tempDir, "registry.sqlite");
 
@@ -45,7 +69,6 @@ describe("a registry created by the last release", () => {
     const fresh = createSqliteCollectionRegistry({ dbPath });
     const serverCollection = await fresh.createCollection(context, {
       displayName: "On the server service",
-      sourcePath: "data/sample",
       embeddingProvider: "openai-compatible",
       embeddingServiceId: "server",
       embeddingModel: "bge-m3",
@@ -60,12 +83,16 @@ describe("a registry created by the last release", () => {
     // The last release stored no id for a collection on the "server" embedding service.
     old.prepare("UPDATE collections SET embedding_service_id = NULL, active_embedding_provider = 'openai-compatible', active_embedding_service_id = NULL WHERE id = ?").run(serverCollection.id);
     for (const [table, column] of ADDED_COLUMNS) old.exec(`ALTER TABLE ${table} DROP COLUMN ${column}`);
+    addRemovedCollectionColumns(old);
     old.close();
     for (const [table, column] of ADDED_COLUMNS) assert.equal(columnsOf(dbPath, table).includes(column), false);
+    for (const column of REMOVED_COLLECTION_COLUMNS) assert.ok(columnsOf(dbPath, "collections").includes(column), column);
 
     const registry: CollectionRegistry = createSqliteCollectionRegistry({ dbPath });
     try {
       for (const [table, column] of ADDED_COLUMNS) assert.ok(columnsOf(dbPath, table).includes(column), `${table}.${column}`);
+      // The folder columns are gone, so new collections (which never name a folder) can be inserted.
+      for (const column of REMOVED_COLLECTION_COLUMNS) assert.equal(columnsOf(dbPath, "collections").includes(column), false, column);
 
       const migrated = await registry.getVisibleCollection(context, serverCollection.id);
       assert.equal(migrated?.embeddingServiceId, "server");
@@ -73,7 +100,6 @@ describe("a registry created by the last release", () => {
 
       const collection = await registry.createCollection(context, {
         displayName: "Old registry",
-        sourcePath: "data/sample",
         embeddingModel: "onnx-community/embeddinggemma-2-ONNX",
         distanceMetric: "l2",
         chunkSize: 500,

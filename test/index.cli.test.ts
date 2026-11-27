@@ -23,7 +23,6 @@ describe("CLI indexing command contract", () => {
     const context = { tenantId: "default", userId: "local-dev", requestId: "setup" };
     const collection = await registry.createCollection(context, {
       displayName: "CLI Fail Test",
-      sourcePath: "data",
       embeddingModel: "test",
       distanceMetric: "l2",
       chunkSize: 500,
@@ -64,7 +63,6 @@ describe("CLI indexing command contract", () => {
     const context = { tenantId: "default", userId: "local-dev", requestId: "setup-success" };
     const collection = await registry.createCollection(context, {
       displayName: "CLI Success Test",
-      sourcePath: "data",
       embeddingModel: "test",
       distanceMetric: "l2",
       chunkSize: 500,
@@ -111,7 +109,6 @@ describe("CLI indexing command contract", () => {
     const context = { tenantId: "default", userId: "local-dev", requestId: "setup-mode" };
     const collection = await registry.createCollection(context, {
       displayName: "CLI Mode Test",
-      sourcePath: "data",
       embeddingModel: "test",
       distanceMetric: "l2",
       chunkSize: 500,

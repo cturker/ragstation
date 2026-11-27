@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
+import { mkdtempSync, rmSync } from "node:fs";
 import path from "node:path";
 import os from "node:os";
 import type { Server } from "node:http";
@@ -22,6 +23,7 @@ import type { RateLimitInput, RequestRateLimiter } from "../../src/http/rateLimi
 import type { OperationalLogEvent } from "../../src/observability/logger.js";
 import { RagQueryError } from "../../src/rag.js";
 import { INDEX_FORMAT_VERSION } from "../../src/ingestion/chunking.js";
+import { writeCollectionFiles } from "../helpers/collections.js";
 
 // These tests exercise the API contract, so they must not depend on operator choices that
 // `npm run onboard` writes to config/rag.config.yaml (models, rate limit, admin auth).
@@ -29,8 +31,14 @@ import { INDEX_FORMAT_VERSION } from "../../src/ingestion/chunking.js";
 // this pinned copy. Embeddings use a fake openai-compatible service whose model listing is stubbed
 // (availableEmbeddingModels), so no test ever downloads a model or calls a real service.
 const TEST_CHAT_API_KEY = "test-secret-chat-key";
+// Collections keep their uploaded documents under <uploadsDir>/<id>: a temp folder, never the repo's data/.
+const TEST_ROOT = mkdtempSync(path.join(os.tmpdir(), "rag-api-endpoints-"));
+after(() => rmSync(TEST_ROOT, { recursive: true, force: true }));
 const config = {
   ...loadedConfig,
+  projectRoot: TEST_ROOT,
+  uploadsDir: path.join(TEST_ROOT, "data", "collections"),
+  registryPath: path.join(TEST_ROOT, "data", "registry.sqlite"),
   embedding: {
     ...loadedConfig.embedding,
     provider: "openai-compatible" as const,
@@ -351,7 +359,6 @@ describe("v1 admin and rag api endpoints", () => {
       body: JSON.stringify({
         displayName: "API Test Collection",
         description: "Test description",
-        sourcePath: "data/api-test",
         distanceMetric: "cosine",
       }),
     });
@@ -374,7 +381,7 @@ describe("v1 admin and rag api endpoints", () => {
       headers: { "content-type": "application/json" },
       body: JSON.stringify({
         displayName: "Defaults Test Collection",
-        // sourcePath is omitted to test auto-fill
+        // No settings given: the server's defaults apply.
       }),
     });
 
@@ -386,9 +393,9 @@ describe("v1 admin and rag api endpoints", () => {
     assert.ok(saved);
     
     assert.equal(saved.displayName, "Defaults Test Collection");
-    // Without a sourcePath the collection gets its own folder for uploaded documents.
-    assert.equal(saved.sourceKind, "uploads");
-    assert.equal(saved.sourcePath, path.join(config.uploadsDir, saved.id));
+    // The documents folder is worked out from the id; the collection names no folder.
+    assert.equal("sourcePath" in saved, false);
+    assert.equal("sourceKind" in saved, false);
     assert.equal("ozelgeDataPath" in saved, false);
     
     // Assert defaults from config
@@ -812,7 +819,6 @@ describe("v1 admin and rag api endpoints", () => {
     try {
       auditCollection = await auditRegistry.createCollection(auditContext, {
         displayName: "Audit Collection",
-        sourcePath: "data/audit",
         embeddingModel: "embed-audit",
         distanceMetric: "cosine",
         chunkSize: 128,
@@ -830,7 +836,6 @@ describe("v1 admin and rag api endpoints", () => {
 
       otherTenantCollection = await auditRegistry.createCollection(otherTenantContext, {
         displayName: "Other Tenant Audit Collection",
-        sourcePath: "data/other-audit",
         embeddingModel: "embed-other",
         distanceMetric: "cosine",
         chunkSize: 128,
@@ -841,7 +846,6 @@ describe("v1 admin and rag api endpoints", () => {
 
       auditPeerCollection = await auditRegistry.createCollection(auditContext, {
         displayName: "Audit Peer Collection",
-        sourcePath: "data/audit-peer",
         embeddingModel: "embed-peer",
         distanceMetric: "cosine",
         chunkSize: 128,
@@ -1186,7 +1190,6 @@ describe("v1 admin and rag api endpoints", () => {
     const ctx = { tenantId: "default", userId: "local-dev", requestId: "retrieve-only" };
     let collection = await retrieveOnlyRegistry.createCollection(ctx, {
       displayName: "Retrieve Only",
-      sourcePath: "data/retrieve-only",
       embeddingModel: config.embedding.model,
       distanceMetric: "l2",
       chunkSize: 100,
@@ -1265,7 +1268,6 @@ describe("v1 admin and rag api endpoints", () => {
       body: JSON.stringify({
         displayName: "API Patched Collection",
         description: null,
-        sourcePath: "data/api-test-updated",
         embeddingModel: "embed-patched-http",
         distanceMetric: "ip",
         chunkSize: 321,
@@ -1278,7 +1280,7 @@ describe("v1 admin and rag api endpoints", () => {
     const body = await response.json() as any;
     assert.equal(response.status, 200);
     assert.equal(body.collection.displayName, "API Patched Collection");
-    assert.equal(body.collection.sourcePath, "data/api-test-updated");
+    assert.equal("sourcePath" in body.collection, false);
     assert.equal("ozelgeDataPath" in body.collection, false);
     assert.equal(body.collection.embeddingModel, "embed-patched-http");
     assert.equal("chatModel" in body.collection, false);
@@ -1298,7 +1300,6 @@ describe("v1 admin and rag api endpoints", () => {
     const saved = await registry.getVisibleCollection(ctx, createdCollection.id);
     assert.equal(saved?.displayName, "API Patched Collection");
     assert.equal(saved?.description, undefined);
-    assert.equal(saved?.sourcePath, "data/api-test-updated");
     assert.equal(saved?.embeddingModel, "embed-patched-http");
     assert.equal(saved?.distanceMetric, "ip");
     assert.equal(saved?.chunkSize, 321);
@@ -1314,7 +1315,7 @@ describe("v1 admin and rag api endpoints", () => {
     assert.equal(response.status, 200);
     assert.equal(body.collection.id, createdCollection.id);
     assert.equal(body.collection.displayName, "API Patched Collection");
-    assert.equal(body.collection.sourcePath, "data/api-test-updated");
+    assert.equal("sourcePath" in body.collection, false);
     assert.equal("ozelgeDataPath" in body.collection, false);
     assert.equal(body.collection.embeddingModel, "embed-patched-http");
     assert.equal("chatModel" in body.collection, false);
@@ -1383,7 +1384,6 @@ describe("v1 admin and rag api endpoints", () => {
       headers: { "content-type": "application/json" },
       body: JSON.stringify({
         displayName: "Validation Draft",
-        sourcePath: "missing/source/path",
         chunkSize: 64,
         chunkOverlap: 64,
         embeddingModel: "bge-m3",
@@ -1393,13 +1393,13 @@ describe("v1 admin and rag api endpoints", () => {
 
     assert.equal(response.status, 200);
     assert.equal(Array.isArray(body.blockers), true);
-    assert.equal(body.blockers.some((issue: any) => issue.code === "INDEXING_SOURCE_UNREADABLE"), true);
     assert.equal(body.blockers.some((issue: any) => issue.code === "COLLECTION_CHUNK_OVERLAP_INVALID"), true);
     assert.equal(Array.isArray(body.warnings), true);
     assert.equal(Array.isArray(body.recommendedActions), true);
     assert.equal(body.impact.reindexRequired, true);
     assert.equal(body.impact.immediateFields.includes("displayName"), true);
-    assert.equal(body.impact.reindexFields.includes("sourcePath"), true);
+    assert.equal(body.impact.reindexFields.includes("chunkSize"), true);
+    assert.equal(body.impact.reindexFields.includes("sourcePath"), false);
     assert.equal((await registry.listVisibleCollections(ctx)).length, beforeCollections.length);
     assert.equal((await registry.listJobs(ctx)).jobs.length, beforeJobs.jobs.length);
   });
@@ -1423,7 +1423,6 @@ describe("v1 admin and rag api endpoints", () => {
       headers: { "content-type": "application/json" },
       body: JSON.stringify({
         displayName: "Validation Base Collection",
-        sourcePath: "data",
         chunkSize: 128,
         chunkOverlap: 32,
         retrievalK: 5,
@@ -1433,6 +1432,8 @@ describe("v1 admin and rag api endpoints", () => {
     });
     const createBody = await createResponse.json() as any;
     assert.equal(createResponse.status, 201);
+    // A collection with a document to index (as after an upload): nothing blocks a re-index.
+    await writeCollectionFiles(config, createBody.collection.id, { "guide.md": "# Guide. Some text." });
 
     const response = await request(`/v1/admin/collections/${createBody.collection.id}/validate`, {
       method: "POST",
@@ -1469,7 +1470,6 @@ describe("v1 admin and rag api endpoints", () => {
       headers: { "content-type": "application/json" },
       body: JSON.stringify({
         displayName: "Impact Test Collection",
-        sourcePath: "data",
         chunkSize: 128,
         chunkOverlap: 32,
         retrievalK: 5,
@@ -1508,7 +1508,6 @@ describe("v1 admin and rag api endpoints", () => {
       headers: { "content-type": "application/json" },
       body: JSON.stringify({
         displayName: "Immediate Impact Collection",
-        sourcePath: "data",
         chunkSize: 128,
         chunkOverlap: 32,
         retrievalK: 5,
@@ -1568,7 +1567,6 @@ describe("v1 admin and rag api endpoints", () => {
 
     assert.equal(response.status, 200);
     assert.deepEqual(body.collectionDefaults, {
-      sourcePath: config.collectionDefaults.sourcePath,
       distanceMetric: config.chromaDistanceMetric,
       chunkSize: config.collectionDefaults.chunkSize,
       chunkOverlap: config.collectionDefaults.chunkOverlap,
@@ -1647,7 +1645,6 @@ describe("v1 admin and rag api endpoints", () => {
     ) {
       return registry.createCollection(preflightCtx, {
         displayName,
-        sourcePath: "data",
         embeddingProvider,
         embeddingModel,
         ...(embeddingProvider === "openai-compatible" ? { embeddingServiceId: "server" } : {}),
@@ -1924,7 +1921,6 @@ describe("v1 admin and rag api endpoints", () => {
     const ctx = { tenantId: "default", userId: "local-dev", requestId: "physical-visibility" };
     const collection = await registry.createCollection(ctx, {
       displayName: "Physical Visibility",
-      sourcePath: "data",
       embeddingModel: "embed",
       distanceMetric: "l2",
       chunkSize: 500,
@@ -2177,7 +2173,6 @@ describe("v1 admin and rag api endpoints", () => {
     const ctx = { tenantId: "default", userId: "local-dev", requestId: "job-context-flags" };
     const input = {
       displayName: "Job Flags",
-      sourcePath: "data",
       embeddingModel: "embed",
       distanceMetric: "l2" as const,
       chunkSize: 500,
@@ -2238,7 +2233,6 @@ describe("v1 admin and rag api endpoints", () => {
     const ctx = { tenantId: "default", userId: "local-dev", requestId: "job-delete-terminal" };
     const collection = await registry.createCollection(ctx, {
       displayName: "Job Delete Terminal",
-      sourcePath: "data",
       embeddingModel: "embed",
       distanceMetric: "l2",
       chunkSize: 500,
@@ -2289,7 +2283,6 @@ describe("v1 admin and rag api endpoints", () => {
     const ctx = { tenantId: "default", userId: "local-dev", requestId: "job-delete-running" };
     const collection = await registry.createCollection(ctx, {
       displayName: "Job Delete Running",
-      sourcePath: "data",
       embeddingModel: "embed",
       distanceMetric: "l2",
       chunkSize: 500,
@@ -2312,7 +2305,6 @@ describe("v1 admin and rag api endpoints", () => {
     const ctx = { tenantId: "default", userId: "local-dev", requestId: "job-events" };
     const collection = await registry.createCollection(ctx, {
       displayName: "Job Events",
-      sourcePath: "data",
       embeddingModel: "embed",
       distanceMetric: "l2",
       chunkSize: 500,
@@ -2347,7 +2339,6 @@ describe("v1 admin and rag api endpoints", () => {
     const ctx = { tenantId: "default", userId: "local-dev", requestId: "job-progress" };
     const collection = await registry.createCollection(ctx, {
       displayName: "Job Progress",
-      sourcePath: "data",
       embeddingModel: "embed",
       distanceMetric: "l2",
       chunkSize: 500,
@@ -2456,7 +2447,6 @@ describe("v1 admin and rag api endpoints", () => {
     const createTerminalJob = async (displayName: string) => {
       const collection = await registry.createCollection(ctx, {
         displayName,
-        sourcePath: "data",
         embeddingModel: "embed",
         distanceMetric: "l2",
         chunkSize: 500,
@@ -2522,7 +2512,6 @@ describe("v1 admin and rag api endpoints", () => {
 
     const terminalCollection = await registry.createCollection(ctx, {
       displayName: "Job Bulk Delete Terminal",
-      sourcePath: "data",
       embeddingModel: "embed",
       distanceMetric: "l2",
       chunkSize: 500,
@@ -2551,7 +2540,6 @@ describe("v1 admin and rag api endpoints", () => {
 
     const queuedCollection = await registry.createCollection(ctx, {
       displayName: "Job Bulk Delete Queued",
-      sourcePath: "data",
       embeddingModel: "embed",
       distanceMetric: "l2",
       chunkSize: 500,
@@ -2677,7 +2665,6 @@ describe("v1 admin and rag api endpoints", () => {
     // Ensure registry has the collection for this test specifically
     const created = await registry.createCollection(ctx, {
       displayName: 'Signal Test',
-      sourcePath: 'data/signal',
       embeddingModel: 'embed-test',
       distanceMetric: 'cosine',
       chunkSize: 1000,
@@ -2757,7 +2744,6 @@ describe("v1 admin and rag api endpoints", () => {
 
     const created = await registry.createCollection(ctx, {
       displayName: "Normal Signal Test",
-      sourcePath: "data/normal-signal",
       embeddingModel: "embed-test",
       distanceMetric: "cosine",
       chunkSize: 1000,
@@ -2863,7 +2849,6 @@ describe("v1 admin and rag api endpoints", () => {
     // 1. Create collection with v1 model
     const created = await registry.createCollection(ctx, {
       displayName: 'Snapshot Test',
-      sourcePath: 'data/p25',
       embeddingProvider: 'openai-compatible',
       embeddingServiceId: 'server',
       embeddingModel: 'embed-v1',
@@ -2943,7 +2928,6 @@ describe("v1 admin and rag api endpoints", () => {
     const created = await registry.createCollection(ctx, {
       displayName: 'Sanitization Test',
       description: 'Public description',
-      sourcePath: 'internal/path',
       embeddingModel: 'embed-internal',
       distanceMetric: 'cosine',
       chunkSize: 1000,
@@ -3038,7 +3022,6 @@ describe("v1 admin and rag api endpoints", () => {
     const ctx = { tenantId: 'default', userId: 'local-dev', requestId: 'p36-test' };
     const collection = await registry.createCollection(ctx, {
       displayName: 'Abort Test',
-      sourcePath: 'data',
       embeddingModel: 'embed',
       distanceMetric: 'l2',
       chunkSize: 500,
@@ -3073,7 +3056,6 @@ describe("v1 admin and rag api endpoints", () => {
     // 1. Create a new collection
     const created = await registry.createCollection(ctx, {
       displayName: 'API Cancel Test',
-      sourcePath: 'data',
       embeddingProvider: config.embedding.provider,
       embeddingModel: config.embedding.model,
       embeddingServiceId: 'server',

@@ -23,7 +23,6 @@ export const AUDIT_COLLECTION_PANEL_WIDTH_CLASS = "w-[min(92vw,34rem)]";
 export const EDIT_FIELD_IDS = {
     displayName: "editDisplayName",
     description: "editDescription",
-    sourcePath: "editSourcePath",
     distanceMetric: "editDistanceMetric",
     chunkSize: "editChunkSize",
     chunkOverlap: "editChunkOverlap",
@@ -247,7 +246,6 @@ export const elements = {
     configDefaultsStatus: document.getElementById("configDefaultsStatus"),
     editDisplayName: document.getElementById("editDisplayName"),
     editDescription: document.getElementById("editDescription"),
-    editSourcePath: document.getElementById("editSourcePath"),
     editDistanceMetric: document.getElementById("editDistanceMetric"),
     editChunkSize: document.getElementById("editChunkSize"),
     editChunkOverlap: document.getElementById("editChunkOverlap"),
@@ -299,8 +297,5 @@ export const elements = {
     filesUploadStatus: document.getElementById("filesUploadStatus"),
     filesRejected: document.getElementById("filesRejected"),
     filesList: document.getElementById("filesList"),
-    sourceKindChoice: document.getElementById("sourceKindChoice"),
-    sourceKindReadonly: document.getElementById("sourceKindReadonly"),
-    sourcePathField: document.getElementById("sourcePathField"),
     toastContainer: document.getElementById("toastContainer"),
 };

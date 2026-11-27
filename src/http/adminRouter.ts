@@ -53,9 +53,8 @@ import {
   findCollectionFile,
   listCollectionFiles,
   placeUploadedFile,
-  removeUploadsFolder,
-  resolveCollectionFolder,
-  resolveUploadsFolder,
+  removeCollectionFolder,
+  collectionFolder,
   type RejectedUpload,
 } from "../documents/collectionFiles.js";
 import { SUPPORTED_EXTENSIONS } from "../ingestion/pipeline.js";
@@ -452,7 +451,6 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
   function getConfigDefaults() {
     return {
       collectionDefaults: {
-        sourcePath: runtimeConfig.collectionDefaults.sourcePath,
         distanceMetric: runtimeConfig.chromaDistanceMetric,
         chunkSize: runtimeConfig.collectionDefaults.chunkSize,
         chunkOverlap: runtimeConfig.collectionDefaults.chunkOverlap,
@@ -977,13 +975,6 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
       const context = res.locals.requestContext as RequestContext;
       const existing = await requireVisibleCollection(context, collectionId);
       const patch = await withUpdateEmbeddingService(context, existing, parsed.data);
-      if (existing.sourceKind === "uploads" && parsed.data.sourcePath !== undefined && parsed.data.sourcePath !== existing.sourcePath) {
-        throw new HttpError(
-          400,
-          "INVALID_REQUEST_BODY",
-          "This collection stores uploaded documents in its own folder; its sourcePath cannot be changed.",
-        );
-      }
       const collection = await deps.registry!.updateCollection(context, collectionId, patch);
       res.json({ collection });
     } catch (error) {
@@ -1002,13 +993,8 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
         await deps.jobRunner!.abort(jobId);
       }
 
-      // Uploaded documents belong to the collection; a folder collection's files are never touched.
-      if (collection.sourceKind === "uploads") {
-        await removeUploadsFolder(
-          resolveCollectionFolder(collection.sourcePath, runtimeConfig.projectRoot),
-          runtimeConfig.uploadsDir,
-        );
-      }
+      // The uploaded documents belong to the collection and go with it.
+      await removeCollectionFolder(runtimeConfig, collection.id);
 
       res.locals.collectionId = collectionId;
       res.status(204).send();
@@ -1024,12 +1010,9 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
       const collectionId = req.params.collectionId as string;
       const context = res.locals.requestContext as RequestContext;
       const collection = await requireVisibleCollection(context, collectionId);
-      const folder = resolveCollectionFolder(collection.sourcePath, runtimeConfig.projectRoot);
-      const files = await listCollectionFiles(folder, runtimeConfig);
+      const files = await listCollectionFiles(collectionFolder(runtimeConfig, collection.id));
       res.json({
         collectionId,
-        sourceKind: collection.sourceKind,
-        writable: collection.sourceKind === "uploads",
         files,
         fileCount: files.length,
         totalBytes: files.reduce((sum, file) => sum + file.sizeBytes, 0),
@@ -1040,16 +1023,9 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
     }
   });
 
-  /** Checks shared by upload and delete: visible, an uploads collection, and no index job reading the folder. */
+  /** Checks shared by upload and delete: visible, and no index job reading the folder. */
   async function requireWritableCollection(context: RequestContext, collectionId: string) {
     const collection = await requireVisibleCollection(context, collectionId);
-    if (collection.sourceKind !== "uploads") {
-      throw new HttpError(
-        409,
-        "COLLECTION_FILES_READ_ONLY",
-        "This collection reads a folder on the server; manage its files there. Create a collection without a sourcePath to upload documents.",
-      );
-    }
     const activeJob = await deps.registry!.getActiveJobForCollection(context, collectionId);
     if (activeJob && (activeJob.status === "queued" || activeJob.status === "running")) {
       throw new HttpError(
@@ -1059,7 +1035,7 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
         { jobId: activeJob.id, status: activeJob.status },
       );
     }
-    return { collection, folder: resolveUploadsFolder(collection.sourcePath, runtimeConfig) };
+    return { collection, folder: collectionFolder(runtimeConfig, collection.id) };
   }
 
   const uploadParser = multer({

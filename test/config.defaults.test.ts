@@ -15,7 +15,6 @@ describe("config defaults (the config file is optional)", () => {
     assert.equal(resolved.port, 3010);
     assert.equal(resolved.chromaUrl, "http://localhost:8000");
     assert.equal(resolved.registryPath, path.resolve(process.cwd(), "data/registry.sqlite"));
-    assert.equal(resolved.collectionDefaults.sourcePath, path.resolve(process.cwd(), "data"));
     assert.equal(resolved.chunkSize, 500);
     assert.equal(resolved.chunkOverlap, 200);
     assert.equal(resolved.embedding.provider, "builtin");

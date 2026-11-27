@@ -5,7 +5,6 @@ import { SLOW_SERVER_TEXT, appendText, clearNode, createButton, createEl, format
 import { describeUploadLimits } from "../serverInfo.js";
 import { elements, state } from "../state.js";
 import { loadAdminCollectionDetail, mergeCollectionIntoState } from "./collections.js";
-import { syncSourceKindFields } from "./editor.js";
 import { reindexCollection, renderCollectionIndexStateBanner } from "./inspector.js";
 
 // ---- Documents tab (a client of the files API) ----
@@ -67,7 +66,6 @@ export function renderCollectionFiles() {
     const files = state.files || {};
     const data = files.data;
     const canManage = canAdminAction("manageDocuments");
-    const writable = Boolean(data?.writable);
     clearNode(elements.filesList);
     clearNode(elements.filesRejected);
     elements.filesRejected.classList.add("hidden");
@@ -81,11 +79,9 @@ export function renderCollectionFiles() {
         return;
     }
 
-    elements.filesIntro.textContent = writable
-        ? "Documents of this collection. Uploading a file with an existing name replaces it. Re-index after changes to make them searchable."
-        : `This collection reads a folder on the server (${state.selectedCollection?.sourcePath || "its source path"}). Manage its files there, then re-index; this list is read-only.`;
+    elements.filesIntro.textContent = "Documents of this collection. Uploading a file with an existing name replaces it. Re-index after changes to make them searchable.";
 
-    elements.filesDropZone.classList.toggle("hidden", !writable || !canManage);
+    elements.filesDropZone.classList.toggle("hidden", !canManage);
     elements.filesDropZone.classList.toggle("opacity-50", Boolean(files.uploading));
     elements.filesDropZone.classList.toggle("pointer-events-none", Boolean(files.uploading));
     elements.filesDropHint.textContent = describeUploadLimits();
@@ -117,7 +113,7 @@ export function renderCollectionFiles() {
         elements.filesList.appendChild(createEl(
             "p",
             "text-sm text-slate-500 italic",
-            writable ? "No documents yet. Drop files above to upload them." : "No files were found in this folder.",
+            canManage ? "No documents yet. Drop files above to upload them." : "No documents yet.",
         ));
         return;
     }
@@ -140,7 +136,7 @@ export function renderCollectionFiles() {
         row.appendChild(createEl("td", "px-3 py-2 text-slate-500 whitespace-nowrap", formatBytes(file.sizeBytes)));
         row.appendChild(createEl("td", "px-3 py-2 text-slate-500 whitespace-nowrap", formatDateTime(file.modifiedAt)));
         const actionCell = createEl("td", "px-3 py-2 text-right");
-        if (writable && canManage) {
+        if (canManage) {
             actionCell.appendChild(createButton(
                 "Delete",
                 "text-red-500 hover:text-red-700 text-xs font-bold",
@@ -262,7 +258,4 @@ export function bindDocumentsTabEvents() {
         });
     });
     elements.btnFilesReindex?.addEventListener("click", () => reindexCollection());
-    document.querySelectorAll('input[name="sourceKind"]').forEach((radio) => {
-        radio.addEventListener("change", () => syncSourceKindFields(null));
-    });
 }

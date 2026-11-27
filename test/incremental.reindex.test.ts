@@ -14,7 +14,6 @@ import { createChromaIndexReader, type ActiveIndexReader, type IndexedChunk } fr
 import type { CollectionIndexSnapshot, CreateIndexJobEventInput, IndexJobPlan, RagCollection } from "../src/collections/types.js";
 
 const snapshot: CollectionIndexSnapshot = {
-  sourcePath: "docs",
   distanceMetric: "l2",
   chunkSize: 200,
   chunkOverlap: 20,
@@ -185,13 +184,18 @@ function memoryStore(records: StoredRecord[] = []) {
   return { records, reads, reader };
 }
 
-const baseCollection = (sourcePath: string): RagCollection => ({
-  id: "col-inc",
+/** Uploads root of each test collection: a collection's documents are in <uploadsDir>/<id>. */
+const uploadsDirOf = new Map<string, string>();
+
+/** A collection whose documents are the files in `folder` (its id is the folder's name, its uploads root the parent). */
+const baseCollection = (folder: string): RagCollection => {
+  const id = path.basename(folder);
+  uploadsDirOf.set(id, path.dirname(folder));
+  return {
+  id,
   tenantId: "default",
   displayName: "Incremental",
   status: "ready",
-  sourceKind: "folder",
-  sourcePath,
   documentsChanged: true,
   embeddingProvider: "builtin",
   embeddingModel: "model-a",
@@ -204,7 +208,8 @@ const baseCollection = (sourcePath: string): RagCollection => ({
   createdBy: "test",
   createdAt: "2026-11-21T00:00:00.000Z",
   updatedAt: "2026-11-21T00:00:00.000Z",
-});
+  };
+};
 
 async function runBuild(input: {
   collection: RagCollection;
@@ -224,7 +229,7 @@ async function runBuild(input: {
     collection: input.collection,
     targetPhysicalCollection: `rag_${input.version}`,
     targetVersion: input.version,
-    runtimeConfig: config,
+    runtimeConfig: { ...config, uploadsDir: uploadsDirOf.get(input.collection.id) ?? config.uploadsDir },
     mode: input.mode,
     signal: input.signal,
     log: () => {},
@@ -273,7 +278,7 @@ function indexedCollection(collection: RagCollection, version: string): RagColle
     indexState: {
       status: "reindex_required",
       reindexRequired: true,
-      activeSnapshot: { ...snapshot, sourcePath: collection.sourcePath, chunkSize: collection.chunkSize, chunkOverlap: collection.chunkOverlap },
+      activeSnapshot: { ...snapshot, chunkSize: collection.chunkSize, chunkOverlap: collection.chunkOverlap },
       desiredSnapshot: snapshot,
       changedFields: [],
       documentsChanged: true,

@@ -16,7 +16,6 @@ function createRegistry() {
 async function queuedJob(registry: CollectionRegistry) {
   const collection = await registry.createCollection(context, {
     displayName: "Docs",
-    sourcePath: "data",
     embeddingModel: "m",
     distanceMetric: "l2",
     chunkSize: 500,

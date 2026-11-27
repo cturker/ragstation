@@ -196,17 +196,6 @@ function createHealthyHealthChecks(): HealthChecks {
     checkEmbeddingTarget: async (_runtimeConfig: ResolvedConfig, target: EmbeddingTarget) => builtinStatus(target, true),
     // Mirrors the real free check: nothing to probe when no chat LLM is configured.
     checkChatProvider: async (runtimeConfig: ResolvedConfig) => chatProviderStatus(runtimeConfig, true),
-    checkIndexingSourceHealth: async () => ({
-      ok: true,
-      latencyMs: 1,
-      details: {
-        sourcePath: "data",
-        fileCount: 1,
-        loadedDocumentCount: 1,
-        documentCount: 1,
-        unsupportedFiles: [],
-      },
-    }),
   };
 }
 
@@ -402,31 +391,17 @@ describe("app foundation", () => {
     assert.ok(Array.isArray(body.operationalAlerts));
   });
 
-  it("counts the indexing source in files, not in loaded document parts", async () => {
-    const started = await startServer(createHealthyRegistryStub(), {
-      ...createHealthyHealthChecks(),
-      // Two files, one of them a 21-page PDF: 22 loaded parts.
-      checkIndexingSourceHealth: async () => ({
-        ok: true,
-        latencyMs: 1,
-        details: {
-          sourcePath: "data",
-          fileCount: 2,
-          indexedFileCount: 2,
-          loadedDocumentCount: 22,
-          documentCount: 22,
-          unsupportedFiles: [],
-        },
-      }),
-    });
+  it("bases index readiness on Chroma, the registry and the embedding only: no server folder is checked", async () => {
+    const started = await startServer(createHealthyRegistryStub(), createHealthyHealthChecks());
 
     try {
       const body = await (await fetch(`${started.baseUrl}/ready?details=true`)).json() as any;
-      const check = body.checks.find((item: any) => item.code === "INDEXABLE_DOCUMENTS_PRESENT");
-      assert.ok(check);
-      assert.equal(check.message, "Indexing source contains 2 files with indexable content.");
-      assert.equal(check.details.indexedFileCount, 2);
-      assert.equal(check.details.documentCount, 22);
+      assert.equal(body.indexReady, true);
+      assert.equal(body.dataSource, undefined);
+      const codes = body.checks.map((check: any) => check.code);
+      for (const gone of ["INDEXING_SOURCE_READABLE", "INDEXING_SOURCE_UNREADABLE", "INDEXABLE_DOCUMENTS_PRESENT", "NO_INDEXABLE_DOCUMENTS"]) {
+        assert.equal(codes.includes(gone), false, gone);
+      }
     } finally {
       await stopServer(started.server);
     }

@@ -7,7 +7,6 @@ const baseRawConfig = {
   registry: { path: "data/registry.sqlite" },
   chroma: { url: "http://localhost:8000" },
   collectionDefaults: {
-    sourcePath: "data",
     distanceMetric: "l2",
     chunkSize: 500,
     chunkOverlap: 200,
@@ -20,7 +19,7 @@ const baseRawConfig = {
 
 describe("removed config keys", () => {
   it("rejects keys that were removed (no backward compatibility)", () => {
-    for (const key of ["ozelgeDataPath", "indexSampleSize"]) {
+    for (const key of ["ozelgeDataPath", "indexSampleSize", "sourcePath"]) {
       assert.throws(
         () => parseConfig({ ...baseRawConfig, collectionDefaults: { ...baseRawConfig.collectionDefaults, [key]: 0 } }),
         /Invalid config file/,

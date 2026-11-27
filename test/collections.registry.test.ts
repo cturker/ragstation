@@ -28,7 +28,6 @@ const context: RequestContext = {
 const collectionInput: CreateCollectionInput = {
   displayName: "Test Belgeleri",
   description: "Test collection",
-  sourcePath: "data",
   embeddingModel: "bge-m3",
   distanceMetric: "l2",
   chunkSize: 500,
@@ -123,7 +122,6 @@ describe("sqlite collection registry", () => {
       displayName: "Patched Belgeler",
       description: null,
       status: "ready",
-      sourcePath: "data/patched-source",
       embeddingModel: "embed-v2",
       distanceMetric: "cosine",
       chromaCollectionConfiguration: {
@@ -149,7 +147,6 @@ describe("sqlite collection registry", () => {
     assert.equal(updated.displayName, "Patched Belgeler");
     assert.equal(updated.description, undefined);
     assert.equal(updated.status, "ready");
-    assert.equal(updated.sourcePath, "data/patched-source");
     assert.equal(updated.embeddingModel, "embed-v2");
     assert.equal(updated.distanceMetric, "cosine");
     assert.deepEqual(updated.chromaCollectionConfiguration, {

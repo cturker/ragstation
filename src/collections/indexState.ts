@@ -5,7 +5,6 @@ export { SERVER_EMBEDDING_SERVICE_ID };
 import type { CollectionIndexSnapshot, CollectionIndexState, RagCollection } from "./types.js";
 
 const INDEX_SNAPSHOT_FIELDS = [
-  "sourcePath",
   "distanceMetric",
   "chunkSize",
   "chunkOverlap",
@@ -25,10 +24,9 @@ export function normalizeEmbeddingServiceId(provider: EmbeddingProvider, service
 
 export function buildCollectionIndexSnapshot(collection: Pick<
   RagCollection,
-  "sourcePath" | "distanceMetric" | "chunkSize" | "chunkOverlap" | "embeddingProvider" | "embeddingModel"
+  "distanceMetric" | "chunkSize" | "chunkOverlap" | "embeddingProvider" | "embeddingModel"
 > & { embeddingServiceId?: string | null }): CollectionIndexSnapshot {
   return {
-    sourcePath: collection.sourcePath,
     distanceMetric: collection.distanceMetric,
     chunkSize: collection.chunkSize,
     chunkOverlap: collection.chunkOverlap,
@@ -42,9 +40,9 @@ export function parseCollectionIndexSnapshot(input: unknown): CollectionIndexSna
   if (!input || typeof input !== "object" || Array.isArray(input)) return null;
   const value = input as Partial<Record<keyof CollectionIndexSnapshot, unknown>>;
 
+  // A snapshot from before collections stopped reading server folders also carries sourcePath; it is ignored.
   if (
-    typeof value.sourcePath !== "string"
-    || !isDistanceMetric(value.distanceMetric)
+    !isDistanceMetric(value.distanceMetric)
     || typeof value.chunkSize !== "number"
     || typeof value.chunkOverlap !== "number"
     || !isEmbeddingProvider(value.embeddingProvider)
@@ -54,7 +52,6 @@ export function parseCollectionIndexSnapshot(input: unknown): CollectionIndexSna
   }
 
   return {
-    sourcePath: value.sourcePath,
     distanceMetric: value.distanceMetric,
     chunkSize: value.chunkSize,
     chunkOverlap: value.chunkOverlap,
@@ -81,7 +78,7 @@ export function parseCollectionIndexSnapshot(input: unknown): CollectionIndexSna
 export function buildCollectionIndexState(
   collection: Pick<
     RagCollection,
-    "sourcePath" | "distanceMetric" | "chunkSize" | "chunkOverlap" | "embeddingProvider" | "embeddingModel" | "activePhysicalCollection"
+    "distanceMetric" | "chunkSize" | "chunkOverlap" | "embeddingProvider" | "embeddingModel" | "activePhysicalCollection"
   > & { documentsChanged?: boolean; embeddingServiceId?: string | null },
   activeSnapshot: CollectionIndexSnapshot | null,
 ): CollectionIndexState {

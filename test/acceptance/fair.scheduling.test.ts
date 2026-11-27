@@ -39,7 +39,6 @@ const build = (async (input: Parameters<typeof buildPhysicalCollection>[0]) => {
 async function createCollection(name: string) {
   return registry.createCollection(context, {
     displayName: name,
-    sourcePath: "data",
     embeddingModel: "onnx-community/embeddinggemma-2-ONNX",
     distanceMetric: "l2",
     chunkSize: 500,

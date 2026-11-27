@@ -1,29 +1,13 @@
 import { fileURLToPath } from "node:url";
-import { RecursiveCharacterTextSplitter } from "@langchain/textsplitters";
 import { config, type ResolvedConfig } from "./config.js";
 import { startReindexJob, runIndexJob } from "./indexing/jobs.js";
 import type { IndexJobRequestedMode } from "./collections/types.js";
 import { createSqliteCollectionRegistry } from "./collections/sqliteRegistry.js";
 import {
-  analyzeIndexingSource as analyzeMixedIndexingSource,
-  sourceScanExcludes,
-  type UnsupportedSourceFile,
-} from "./ingestion/pipeline.js";
-import {
   createConsoleLogSink,
   createPersistentOperationalLogSink,
   type OperationalLogSink,
 } from "./observability/logger.js";
-
-export type IndexingSourceHealthDetails = {
-  sourcePath: string;
-  fileCount?: number;
-  /** Files with indexable content (loadedDocumentCount counts loaded parts: a PDF gives one per page). */
-  indexedFileCount?: number;
-  loadedDocumentCount?: number;
-  documentCount?: number;
-  unsupportedFiles?: UnsupportedSourceFile[];
-};
 
 export type IndexingRunResult = {
   sourceDocumentCount: number;
@@ -31,48 +15,6 @@ export type IndexingRunResult = {
   indexedFileCount: number;
   chunkCount: number;
 };
-
-export async function analyzeIndexingSource(runtimeConfig = config) {
-  return analyzeMixedIndexingSource({
-    sourcePath: runtimeConfig.sourcePath,
-    ...sourceScanExcludes(runtimeConfig),
-  });
-}
-
-export async function checkIndexingSourceHealth(runtimeConfig = config): Promise<{
-  ok: boolean;
-  latencyMs: number;
-  error?: string;
-  details: IndexingSourceHealthDetails;
-}> {
-  const startedAt = Date.now();
-
-  try {
-    const analysis = await analyzeIndexingSource(runtimeConfig);
-
-    return {
-      ok: true,
-      latencyMs: Date.now() - startedAt,
-      details: {
-        sourcePath: runtimeConfig.sourcePath,
-        fileCount: analysis.fileCount,
-        indexedFileCount: analysis.sourceFiles.length,
-        loadedDocumentCount: analysis.loadedDocumentCount,
-        documentCount: analysis.documents.length,
-        unsupportedFiles: analysis.unsupportedFiles,
-      },
-    };
-  } catch (error) {
-    return {
-      ok: false,
-      latencyMs: Date.now() - startedAt,
-      error: error instanceof Error ? error.message : String(error),
-      details: {
-        sourcePath: runtimeConfig.sourcePath,
-      },
-    };
-  }
-}
 
 export async function runIndexing(
   runtimeConfig: ResolvedConfig = config,
@@ -98,7 +40,7 @@ export async function runIndexing(
   const mode = options.mode ?? "auto";
   log(`Starting reindex job for logical collection "${collectionId}" (mode: ${mode})`);
 
-  const registry = createSqliteCollectionRegistry({ dbPath: runtimeConfig.registryPath, projectRoot: runtimeConfig.projectRoot });
+  const registry = createSqliteCollectionRegistry({ dbPath: runtimeConfig.registryPath });
   const logEvent = createPersistentOperationalLogSink(options.logEvent ?? createConsoleLogSink(), registry);
   const context = {
     tenantId: "default",

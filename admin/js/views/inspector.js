@@ -1048,9 +1048,7 @@ export async function deleteCollection() {
         showToast("Your role cannot delete collections.", "error");
         return;
     }
-    const deleteNote = state.selectedCollection.sourceKind === "uploads"
-        ? "Its uploaded documents are deleted too."
-        : "This is a soft delete; the files in its folder are not touched.";
+    const deleteNote = "Its uploaded documents are deleted too.";
     const name = state.selectedCollection.displayName || state.selectedCollection.id;
     const confirmed = await confirmDialog({
         title: `Delete "${name}"?`,

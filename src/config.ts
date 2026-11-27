@@ -136,7 +136,6 @@ export const configSchema = z.object({
   embedding: embeddingSchema.default({}),
   chat: chatSchema.optional(),
   collectionDefaults: z.object({
-    sourcePath: z.string().trim().min(1).default("data"),
     distanceMetric: distanceMetricSchema.default("l2"),
     chunkSize: z.number().int().positive().default(500),
     chunkOverlap: z.number().int().nonnegative().default(200),
@@ -214,6 +213,7 @@ const REMOVED_CONFIG_KEYS: ReadonlyArray<{ path: [string, string]; replacement: 
   { path: ["observability", "includeDebugTimings"], replacement: "nothing: every retrieve and query response has timings" },
   { path: ["collectionDefaults", "ozelgeDataPath"], replacement: "nothing (removed)" },
   { path: ["collectionDefaults", "indexSampleSize"], replacement: "nothing (removed)" },
+  { path: ["collectionDefaults", "sourcePath"], replacement: "nothing: every collection's documents are uploaded (data/collections/<collection id>)" },
 ];
 
 function removedConfigKeysIn(rawConfig: unknown): string[] {
@@ -363,7 +363,6 @@ export function resolveConfig(
   options: ResolveConfigOptions = {},
 ) {
   const collectionDefaults = {
-    sourcePath: path.resolve(cwd, rawConfig.collectionDefaults.sourcePath),
     distanceMetric: rawConfig.collectionDefaults.distanceMetric,
     chunkSize: rawConfig.collectionDefaults.chunkSize,
     chunkOverlap: rawConfig.collectionDefaults.chunkOverlap,
@@ -382,7 +381,6 @@ export function resolveConfig(
     embedding: resolveEmbeddingConfig(rawConfig.embedding, cwd, options),
     chat: resolveChatConfig(rawConfig.chat, cwd, options),
     collectionDefaults,
-    sourcePath: collectionDefaults.sourcePath,
     chunkSize: collectionDefaults.chunkSize,
     chunkOverlap: collectionDefaults.chunkOverlap,
     retrievalK: collectionDefaults.retrievalK,
@@ -409,7 +407,7 @@ export function resolveConfig(
     /** null: operational logs (and the audit log) are kept forever. */
     logRetentionDays: rawConfig.observability?.logRetentionDays ?? null,
     sampleCollectionEnabled: rawConfig.sampleCollection.enabled,
-    /** Uploads collections live in `<uploadsDir>/<collection id>`; folder collections never scan it. */
+    /** Every collection's uploaded documents live in `<uploadsDir>/<collection id>`. */
     uploadsDir: path.resolve(cwd, UPLOADS_DIR),
     uploadMaxFileSizeBytes: Math.round(rawConfig.uploads.maxFileSizeMb * 1024 * 1024),
   };
@@ -440,7 +438,6 @@ export const CONFIG_ENV_OVERRIDES = [
   { env: "RAG_QUEUE_TIMEOUT_MS", path: ["limits", "queueTimeoutMs"], type: "integer" },
   { env: "RAG_MAX_CONCURRENT_INDEX_JOBS", path: ["limits", "maxConcurrentIndexJobs"], type: "integer" },
   { env: "RAG_RATE_LIMIT_PER_MINUTE", path: ["rateLimit", "maxRequestsPerMinute"], type: "integer" },
-  { env: "RAG_SOURCE_PATH", path: ["collectionDefaults", "sourcePath"], type: "string" },
   { env: "RAG_SAMPLE_COLLECTION", path: ["sampleCollection", "enabled"], type: "boolean" },
 ] as const;
 

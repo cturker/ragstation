@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it, before, after } from "node:test";
 import { createSqliteCollectionRegistry } from "../src/collections/sqliteRegistry.js";
 import { startReindexJob, runIndexJob } from "../src/indexing/jobs.js";
-import { addMetadataToChunks } from "../src/indexing/buildPhysicalCollection.js";
+import { addMetadataToChunks, NO_DOCUMENTS_MESSAGE } from "../src/indexing/buildPhysicalCollection.js";
 import { config } from "../src/config.js";
 import type { CollectionRegistry } from "../src/collections/types.js";
 import type { OperationalLogEvent } from "../src/observability/logger.js";
@@ -14,7 +14,6 @@ describe("indexing jobs", () => {
   async function createCollection(context: { tenantId: string; userId: string; requestId: string }, displayName: string) {
     return registry.createCollection(context, {
       displayName,
-      sourcePath: "data",
       embeddingModel: "test-model",
       distanceMetric: "l2",
       chunkSize: 500,
@@ -210,8 +209,6 @@ describe("indexing jobs", () => {
         tenantId: "tenant-x",
         displayName: "Test",
         status: "indexing",
-        sourceKind: "folder" as const,
-        sourcePath: "data",
         documentsChanged: false,
         embeddingProvider: "builtin",
         embeddingModel: "embed",
@@ -523,7 +520,7 @@ describe("indexing jobs", () => {
       log: () => {},
       deps: {
         buildPhysicalCollection: async () => {
-          throw new Error("No indexable documents found in data. To prevent empty collections, build is aborted.");
+          throw new Error(NO_DOCUMENTS_MESSAGE);
         },
       },
     });
@@ -533,7 +530,7 @@ describe("indexing jobs", () => {
     const physical = await registry.getPhysicalCollection(job.targetPhysicalCollection);
 
     assert.equal(failedJob?.status, "failed");
-    assert.match(failedJob?.error || "", /No indexable documents found/);
+    assert.match(failedJob?.error || "", /no indexable documents/i);
     assert.equal(updatedCollection?.status, "ready");
     assert.equal(updatedCollection?.activePhysicalCollection, "rag_tenant-empty-fail_v_old");
     assert.equal(physical?.status, "failed_build");

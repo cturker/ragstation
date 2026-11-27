@@ -16,7 +16,6 @@ import {
   type ResolvedConfig,
 } from "../config.js";
 import { defaultAdminSessionSecretFilePath, validateAdminAuthConfig } from "../http/adminAuth.js";
-import { analyzeIndexingSource } from "../index.js";
 import { checkChatGeneration, checkChatProvider, LLM_CONCURRENCY_NOTE } from "../chat.js";
 import {
   defaultChatApiKeyFilePath,
@@ -470,7 +469,6 @@ async function promptAdvancedConfig(rawConfig: RawConfig): Promise<PromptedConfi
           chatApiKeyAction = action;
         }),
         collectionDefaults: {
-          sourcePath: await promptString(rl, "collectionDefaults.sourcePath", rawConfig.collectionDefaults.sourcePath),
           distanceMetric: await promptEnum(
             rl,
             "collectionDefaults.distanceMetric",
@@ -586,15 +584,11 @@ function nonNegativeNumber(value: number): string | null {
   return value >= 0 ? null : "Please enter a non-negative number.";
 }
 
-/** Paths inside the project are written relative (e.g. `data`), so the config works on other machines. */
+/** Paths inside the project are written relative (e.g. `data/registry.sqlite`), so the config works on other machines. */
 function withPortablePaths(rawConfig: RawConfig): RawConfig {
   return {
     ...rawConfig,
     registry: { ...rawConfig.registry, path: toPortablePath(rawConfig.registry.path) },
-    collectionDefaults: {
-      ...rawConfig.collectionDefaults,
-      sourcePath: toPortablePath(rawConfig.collectionDefaults.sourcePath),
-    },
   };
 }
 
@@ -625,7 +619,6 @@ async function printConfigSummary(runtimeConfig: ResolvedConfig, env: NodeJS.Pro
   console.log(runtimeConfig.chat.enabled
     ? `- chat: ${runtimeConfig.chat.model} @ ${runtimeConfig.chat.baseUrl}, api key: ${runtimeConfig.chat.apiKeySource === "none" ? "not set" : runtimeConfig.chat.apiKeySource}`
     : "- chat: disabled (/query off, retrieve-only)");
-  console.log(`- collectionDefaults.sourcePath: ${runtimeConfig.sourcePath}`);
   console.log(`- collectionDefaults.distanceMetric: ${runtimeConfig.chromaDistanceMetric}`);
   console.log(`- collectionDefaults.chunkSize/chunkOverlap: ${runtimeConfig.chunkSize}/${runtimeConfig.chunkOverlap}`);
   console.log(`- collectionDefaults.retrievalK: ${runtimeConfig.retrievalK}`);
@@ -639,25 +632,6 @@ async function printConfigSummary(runtimeConfig: ResolvedConfig, env: NodeJS.Pro
   console.log(`- adminAuth.sessionSecretEnvVar: ${runtimeConfig.adminAuth.sessionSecretEnvVar}`);
   console.log(`- adminAuth.sessionSecretConfigured: ${sessionSecretConfigured}`);
   console.log(`- adminAuth.users: ${runtimeConfig.adminAuth.users.length}`);
-}
-
-async function printSourceAnalysis(runtimeConfig: ResolvedConfig): Promise<number> {
-  const analysis = await analyzeIndexingSource(runtimeConfig);
-
-  console.log("\nSource analysis:");
-  console.log(`- sourcePath: ${analysis.sourcePath}`);
-  console.log(`- files: ${analysis.fileCount}`);
-  console.log(`- parsed/indexable documents: ${analysis.loadedDocumentCount}/${analysis.documents.length}`);
-
-  for (const sourceFile of analysis.sourceFiles) {
-    console.log(`  - ${sourceFile.path} (${sourceFile.sourceType}): ${sourceFile.loadedDocumentCount}`);
-  }
-
-  for (const unsupportedFile of analysis.unsupportedFiles) {
-    console.warn(`  ! unsupported ${unsupportedFile.path} (${unsupportedFile.extension}): ${unsupportedFile.reason}`);
-  }
-
-  return analysis.documents.length;
 }
 
 type SetupIssue = {
@@ -841,25 +815,8 @@ async function main(): Promise<void> {
     env: process.env,
   });
 
-  // Onboarding's job is the config; source and dependency problems are reported with a fix, not fatal.
+  // Onboarding's job is the config; dependency problems are reported with a fix, not fatal.
   const issues: SetupIssue[] = [];
-  try {
-    const documentCount = await printSourceAnalysis(runtimeConfig);
-    if (documentCount === 0) {
-      issues.push({
-        problem: `No indexable documents found under ${runtimeConfig.sourcePath}.`,
-        fix: "Add .txt, .md, .pdf, .doc or .docx files there, or set collectionDefaults.sourcePath to a folder that has them.",
-      });
-    }
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    console.log(`\nSource analysis: fail - ${message}`);
-    issues.push({
-      problem: `Default source path ${runtimeConfig.sourcePath} cannot be read.`,
-      fix: "Create the folder or set collectionDefaults.sourcePath to an existing folder.",
-    });
-  }
-
   issues.push(...await runDependencyChecks(runtimeConfig));
   printSetupIssues(issues, configWritten);
 

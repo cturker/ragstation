@@ -20,7 +20,6 @@ const baseRawConfig = {
   registry: { path: "data/registry.sqlite" },
   chroma: { url: "http://localhost:8000" },
   collectionDefaults: {
-    sourcePath: "data",
     distanceMetric: "l2",
     chunkSize: 500,
     chunkOverlap: 200,

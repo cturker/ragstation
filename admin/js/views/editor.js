@@ -146,7 +146,7 @@ export function syncModelDiscoveryPanel() {
 }
 
 /** Settings that apply only at the next re-index (shown in the note when an existing collection changes them). */
-const REINDEX_FIELDS = ["sourcePath", "chunkSize", "chunkOverlap", "distanceMetric", "embeddingProvider", "embeddingServiceId", "embeddingModel"];
+const REINDEX_FIELDS = ["chunkSize", "chunkOverlap", "distanceMetric", "embeddingProvider", "embeddingServiceId", "embeddingModel"];
 
 /** Editing an existing collection: once a setting that applies at the next re-index changes, say which. */
 export function syncEmbeddingReindexNote() {
@@ -281,10 +281,9 @@ export function syncConfigDefaultsPanel() {
 
     // Edit mode: a saved collection has concrete values, so there is no "default" to show.
     const clearHelpers = (text = "Server default unavailable") => {
-        ["sourcePath", "distanceMetric", "chunkSize", "chunkOverlap", "retrievalK", "retrievalDistanceThreshold", "embeddingProvider", "embeddingModel"].forEach((field) => {
+        ["distanceMetric", "chunkSize", "chunkOverlap", "retrievalK", "retrievalDistanceThreshold", "embeddingProvider", "embeddingModel"].forEach((field) => {
             setCreateFieldDefault(field, text);
         });
-        if (elements.editSourcePath) elements.editSourcePath.placeholder = "";
         if (elements.editChunkSize) elements.editChunkSize.placeholder = "";
         if (elements.editChunkOverlap) elements.editChunkOverlap.placeholder = "";
         if (elements.editRetrievalK) elements.editRetrievalK.placeholder = "";
@@ -333,7 +332,6 @@ export function syncConfigDefaultsPanel() {
     }
 
     const summaryParts = [
-        `Source path: ${formatConfigDefault(collectionDefaults.sourcePath)}`,
         `Distance metric: ${formatConfigDefault(collectionDefaults.distanceMetric)}`,
         `Chunk size/overlap: ${formatConfigDefault(collectionDefaults.chunkSize)}/${formatConfigDefault(collectionDefaults.chunkOverlap)}`,
         `Retrieval K: ${formatConfigDefault(collectionDefaults.retrievalK)}`,
@@ -350,8 +348,6 @@ export function syncConfigDefaultsPanel() {
         elements.configDefaultsSummary.textContent = summaryParts.join(" | ");
     }
 
-    // A server folder has no default: without a source path the collection gets its own uploads folder.
-    setCreateFieldDefault("sourcePath", "");
     setCreateFieldDefault("distanceMetric", `Server default: ${formatConfigDefault(collectionDefaults.distanceMetric)}`);
     setCreateFieldDefault("chunkSize", `Server default: ${formatConfigDefault(collectionDefaults.chunkSize)}`);
     setCreateFieldDefault("chunkOverlap", `Server default: ${formatConfigDefault(collectionDefaults.chunkOverlap)}`);
@@ -360,7 +356,6 @@ export function syncConfigDefaultsPanel() {
     setCreateFieldDefault("embeddingProvider", "Leave it on the server default unless this collection needs another provider.");
     setCreateFieldDefault("embeddingModel", `Server default: ${formatConfigDefault(modelDefaults.embeddingModel)}`);
 
-    if (elements.editSourcePath) elements.editSourcePath.placeholder = "data/my-docs";
     if (elements.editChunkSize) elements.editChunkSize.placeholder = String(formatConfigDefault(collectionDefaults.chunkSize));
     if (elements.editChunkOverlap) elements.editChunkOverlap.placeholder = String(formatConfigDefault(collectionDefaults.chunkOverlap));
     if (elements.editRetrievalK) elements.editRetrievalK.placeholder = String(formatConfigDefault(collectionDefaults.retrievalK));
@@ -378,7 +373,6 @@ export async function loadConfigDefaults() {
         state.configDefaults = {
             loaded: true,
             collectionDefaults: {
-                sourcePath: typeof data?.collectionDefaults?.sourcePath === "string" ? data.collectionDefaults.sourcePath : "",
                 distanceMetric: typeof data?.collectionDefaults?.distanceMetric === "string" ? data.collectionDefaults.distanceMetric : "",
                 chunkSize: Number.isFinite(data?.collectionDefaults?.chunkSize) ? data.collectionDefaults.chunkSize : "",
                 chunkOverlap: Number.isFinite(data?.collectionDefaults?.chunkOverlap) ? data.collectionDefaults.chunkOverlap : "",
@@ -460,9 +454,6 @@ export function clearEditorForm() {
     });
     elements.editId.value = "";
 
-    const uploadsRadio = document.querySelector('input[name="sourceKind"][value="uploads"]');
-    if (uploadsRadio) uploadsRadio.checked = true;
-    syncSourceKindFields(null);
     syncModelDiscoveryPanel();
     syncConfigDefaultsPanel();
 }
@@ -482,7 +473,6 @@ export function setupEditorTab(collection) {
     elements.editId.value = collection.id || "";
     elements.editDisplayName.value = fieldValueFromCollection(collection, "displayName");
     elements.editDescription.value = fieldValueFromCollection(collection, "description");
-    elements.editSourcePath.value = fieldValueFromCollection(collection, "sourcePath");
     elements.editDistanceMetric.value = collection.distanceMetric || "";
     elements.editDistanceMetric.dataset.value = collection.distanceMetric || "";
     elements.editChunkSize.value = collection.chunkSize ?? "";
@@ -497,7 +487,6 @@ export function setupEditorTab(collection) {
     // An openai-compatible collection without a service id uses "server" (.env / config).
     syncEmbeddingServiceField(collection.embeddingProvider === "openai-compatible" ? collection.embeddingServiceId || "server" : "");
     elements.editEmbeddingModel.value = fieldValueFromCollection(collection, "embeddingModel");
-    syncSourceKindFields(collection);
     state.editorInitialSnapshot = readEditorValues();
     syncModelDiscoveryPanel();
     syncConfigDefaultsPanel();
@@ -527,7 +516,6 @@ export function readEditorValues() {
     return {
         displayName: readTrimmed(EDIT_FIELD_IDS.displayName),
         description: readTrimmed(EDIT_FIELD_IDS.description),
-        sourcePath: readTrimmed(EDIT_FIELD_IDS.sourcePath),
         distanceMetric: readTrimmed(EDIT_FIELD_IDS.distanceMetric),
         chunkSize: readOptionalInteger(EDIT_FIELD_IDS.chunkSize),
         chunkOverlap: readOptionalInteger(EDIT_FIELD_IDS.chunkOverlap),
@@ -540,16 +528,12 @@ export function readEditorValues() {
 }
 
 /**
- * Only what the panel must know to build the request: a number field that is not a number, and a folder
- * path when "Use a folder" is chosen. Every rule (ranges, overlap < chunk size, allowed metrics...) is the
+ * Only what the panel must know to build the request: a number field that is not a number. Every rule (ranges, overlap < chunk size, allowed metrics...) is the
  * server's: it checks the request (POST /v1/admin/collections/validate) and its issues are shown.
  */
 export function validateCollectionForm(mode) {
     const values = readEditorValues();
     const errors = [];
-    if (mode === "create" && getSelectedSourceKind() === "folder" && !values.sourcePath) {
-        errors.push("Enter the server folder path (for example data/my-docs), or choose Upload files.");
-    }
     for (const field of ["chunkSize", "chunkOverlap", "retrievalK", "retrievalDistanceThreshold"]) {
         if (Number.isNaN(values[field])) errors.push(`${formatValidationFieldLabel(field)} must be a number.`);
     }
@@ -571,8 +555,6 @@ export function buildCollectionPayload(mode) {
     if (mode === "create") {
         payload.displayName = values.displayName;
         addIfText(payload, "description", values.description);
-        // No sourcePath = the collection gets its own folder for uploaded documents.
-        if (getSelectedSourceKind() === "folder") addIfText(payload, "sourcePath", values.sourcePath);
         if (values.distanceMetric) payload.distanceMetric = values.distanceMetric;
         addIfNumber(payload, "chunkSize", values.chunkSize);
         addIfNumber(payload, "chunkOverlap", values.chunkOverlap);
@@ -592,7 +574,7 @@ export function buildCollectionPayload(mode) {
         else if (initial.description) payload.description = null;
     }
 
-    ["sourcePath", "embeddingProvider", "embeddingModel"].forEach((key) => {
+    ["embeddingProvider", "embeddingModel"].forEach((key) => {
         if (values[key] && values[key] !== initial[key]) payload[key] = values[key];
     });
     if (selectedEmbeddingProvider() === "openai-compatible"
@@ -672,12 +654,10 @@ export async function saveCollection() {
             const createdId = data?.collection?.id;
             await loadCollections();
             if (createdId) {
-                // Open the new collection on its next step: uploading documents, or indexing its folder.
-                await openInspector(createdId, { tab: payload.sourcePath ? "ready" : "files" });
+                // Open the new collection on its next step: uploading documents.
+                await openInspector(createdId, { tab: "files" });
                 if (hasWarnings) renderCollectionValidation(validation, getValidationTitle(mode));
-                showToast(payload.sourcePath
-                    ? "Collection created. Re-index it to make its folder searchable."
-                    : "Collection created. Add documents here, then re-index.", "success");
+                showToast("Collection created. Add documents here, then re-index.", "success");
                 return;
             }
             showToast("Collection created.", "success");
@@ -708,30 +688,6 @@ export async function saveCollection() {
     } finally {
         setButtonLoading(elements.btnSave, false);
         syncSaveButtonAccess();
-    }
-}
-
-export function getSelectedSourceKind() {
-    const checked = document.querySelector('input[name="sourceKind"]:checked');
-    return checked?.value === "folder" ? "folder" : "uploads";
-}
-
-/** collection === null: create mode (choose uploads or a server folder). */
-export function syncSourceKindFields(collection) {
-    if (!collection) {
-        elements.sourceKindChoice?.classList.remove("hidden");
-        elements.sourceKindReadonly?.classList.add("hidden");
-        elements.sourcePathField?.classList.toggle("hidden", getSelectedSourceKind() !== "folder");
-        return;
-    }
-    const uploads = collection.sourceKind === "uploads";
-    elements.sourceKindChoice?.classList.add("hidden");
-    elements.sourcePathField?.classList.toggle("hidden", uploads);
-    if (elements.sourceKindReadonly) {
-        elements.sourceKindReadonly.classList.toggle("hidden", !uploads);
-        elements.sourceKindReadonly.textContent = uploads
-            ? `Documents: uploaded files, stored in ${collection.sourcePath}. Manage them in the Documents tab.`
-            : "";
     }
 }
 

@@ -13,13 +13,11 @@ import {
   SERVER_EMBEDDING_SERVICE_ID,
 } from "./indexState.js";
 import { BUILTIN_EMBEDDING_SERVICE_ID } from "../embeddings/models.js";
-import { toPortablePath } from "../paths.js";
 import type { OperationalLogEvent } from "../observability/logger.js";
 import type {
   AuditLogRecord,
   BeginIndexJobInput,
   CollectionRegistry,
-  CollectionSourceKind,
   CollectionStatus,
   CompleteIndexJobResult,
   CreateIndexJobEventInput,
@@ -56,11 +54,6 @@ import { DEFAULT_MAX_PARALLEL_REQUESTS } from "./types.js";
 
 type SqliteRegistryOptions = {
   dbPath: string;
-  /**
-   * When set, collection source paths inside this folder are stored relative to it, so the registry stays
-   * valid after the repo is moved.
-   */
-  projectRoot?: string;
 };
 
 type CollectionRow = {
@@ -71,8 +64,6 @@ type CollectionRow = {
   status: CollectionStatus;
   active_physical_collection: string | null;
   active_version: string | null;
-  source_kind: CollectionSourceKind;
-  source_path: string;
   embedding_provider: EmbeddingProvider;
   embedding_model: string;
   distance_metric: "l2" | "cosine" | "ip";
@@ -213,7 +204,7 @@ export function createSqliteCollectionRegistry(options: SqliteRegistryOptions): 
   const db = openDatabase(options.dbPath);
   initializeSchema(db);
 
-  return new SqliteCollectionRegistry(db, options.projectRoot);
+  return new SqliteCollectionRegistry(db);
 }
 
 function openDatabase(dbPath: string): SqliteDatabase {
@@ -236,8 +227,6 @@ function initializeSchema(db: SqliteDatabase): void {
       status TEXT NOT NULL,
       active_physical_collection TEXT,
       active_version TEXT,
-      source_path TEXT NOT NULL,
-      source_kind TEXT NOT NULL DEFAULT 'folder',
       documents_changed INTEGER NOT NULL DEFAULT 0,
       embedding_provider TEXT NOT NULL DEFAULT 'builtin',
       embedding_model TEXT NOT NULL,
@@ -418,6 +407,10 @@ function migrateSchema(db: SqliteDatabase): void {
   // Per-service concurrency.
   ensureColumn(db, "embedding_services", "max_parallel_requests", "INTEGER NOT NULL DEFAULT 1");
   ensureColumn(db, "chat_services", "max_parallel_requests", "INTEGER NOT NULL DEFAULT 1");
+  // Collections no longer read a folder on the server: each one's documents live in <uploadsDir>/<id>, worked out
+  // from the id. The last release stored the folder (NOT NULL, no default), so its column must go, or inserts fail.
+  dropColumnIfExists(db, "collections", "source_path");
+  dropColumnIfExists(db, "collections", "source_kind");
   // The last release stored no id for an openai-compatible collection on the "server" service; every one now names it.
   db.exec(`
     UPDATE collections SET embedding_service_id = 'server'
@@ -438,15 +431,17 @@ function ensureColumn(db: SqliteDatabase, tableName: string, columnName: string,
   db.exec(`ALTER TABLE ${tableName} ADD COLUMN ${columnName} ${definition}`);
 }
 
-class SqliteCollectionRegistry implements CollectionRegistry {
-  constructor(
-    private readonly db: SqliteDatabase,
-    private readonly projectRoot?: string,
-  ) {}
-
-  private storedSourcePath(sourcePath: string): string {
-    return this.projectRoot ? toPortablePath(sourcePath, this.projectRoot) : sourcePath;
+function dropColumnIfExists(db: SqliteDatabase, tableName: string, columnName: string): void {
+  const columns = db.prepare(`PRAGMA table_info(${tableName})`).all() as Array<{ name: string }>;
+  if (!columns.some((column) => column.name === columnName)) {
+    return;
   }
+
+  db.exec(`ALTER TABLE ${tableName} DROP COLUMN ${columnName}`);
+}
+
+class SqliteCollectionRegistry implements CollectionRegistry {
+  constructor(private readonly db: SqliteDatabase) {}
 
   async listVisibleCollections(context: RequestContext): Promise<RagCollection[]> {
     const rows = this.db
@@ -1070,9 +1065,6 @@ class SqliteCollectionRegistry implements CollectionRegistry {
     assertEmbeddingServiceChosen(input.embeddingProvider ?? "builtin", input.embeddingServiceId);
     const now = new Date().toISOString();
     const id = this.createUniqueCollectionId(input.displayName);
-    const sourceKind = input.sourceKind ?? "folder";
-    // Uploads collections get their own folder under the uploads root, named after the collection id.
-    const sourcePath = sourceKind === "uploads" ? path.join(input.sourcePath, id) : input.sourcePath;
     const chromaConfiguration = normalizeChromaCollectionConfiguration(
       input.distanceMetric,
       input.chromaCollectionConfiguration,
@@ -1085,8 +1077,6 @@ class SqliteCollectionRegistry implements CollectionRegistry {
         display_name,
         description,
         status,
-        source_kind,
-        source_path,
         embedding_provider,
         embedding_model,
         embedding_service_id,
@@ -1105,8 +1095,6 @@ class SqliteCollectionRegistry implements CollectionRegistry {
         @displayName,
         @description,
         'creating',
-        @sourceKind,
-        @sourcePath,
         @embeddingProvider,
         @embeddingModel,
         @embeddingServiceId,
@@ -1125,8 +1113,6 @@ class SqliteCollectionRegistry implements CollectionRegistry {
       tenantId: context.tenantId,
       displayName: input.displayName,
       description: input.description ?? null,
-      sourceKind,
-      sourcePath: this.storedSourcePath(sourcePath),
       embeddingProvider: input.embeddingProvider ?? "builtin",
       embeddingModel: input.embeddingModel,
       embeddingServiceId: input.embeddingProvider === "openai-compatible" ? input.embeddingServiceId ?? null : null,
@@ -1175,13 +1161,6 @@ class SqliteCollectionRegistry implements CollectionRegistry {
     addPatch("displayName", "display_name", patch.displayName, updates, values);
     addNullablePatch("description", "description", patch.description, updates, values);
     addPatch("status", "status", patch.status, updates, values);
-    addPatch(
-      "sourcePath",
-      "source_path",
-      patch.sourcePath === undefined ? undefined : this.storedSourcePath(patch.sourcePath),
-      updates,
-      values,
-    );
     addPatch("embeddingProvider", "embedding_provider", patch.embeddingProvider, updates, values);
     addPatch("embeddingModel", "embedding_model", patch.embeddingModel, updates, values);
     addNullablePatch("embeddingServiceId", "embedding_service_id", patch.embeddingServiceId, updates, values);
@@ -1705,7 +1684,6 @@ class SqliteCollectionRegistry implements CollectionRegistry {
         lastIndexedAt: now,
         indexedSnapshotJson: JSON.stringify({
           ...buildCollectionIndexSnapshot({
-            sourcePath: collection.source_path,
             // The settings the build used (when given), not the collection's now: it may have been edited meanwhile.
             distanceMetric: result.indexSettings?.distanceMetric ?? collection.distance_metric,
             chunkSize: result.indexSettings?.chunkSize ?? collection.chunk_size,
@@ -2305,8 +2283,6 @@ function mapCollectionRow(row: CollectionRow): RagCollection {
     status: row.status,
     activePhysicalCollection: row.active_physical_collection ?? undefined,
     activeVersion: row.active_version ?? undefined,
-    sourceKind: row.source_kind === "uploads" ? "uploads" : "folder",
-    sourcePath: row.source_path,
     embeddingProvider: row.embedding_provider,
     embeddingModel: row.embedding_model,
     distanceMetric: row.distance_metric,

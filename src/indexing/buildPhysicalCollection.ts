@@ -1,4 +1,5 @@
-import { analyzeIndexingSource, sourceScanExcludes } from "../ingestion/pipeline.js";
+import { analyzeIndexingSource, SUPPORTED_EXTENSIONS } from "../ingestion/pipeline.js";
+import { collectionFolder } from "../documents/collectionFiles.js";
 import { getSharedParser, type SourceParser } from "../ingestion/parsingWorkerHost.js";
 import {
   createPhysicalChromaCollection,
@@ -30,6 +31,9 @@ import { Document } from "@langchain/core/documents";
 
 const JOB_PHASE_COUNT = 6;
 /** Chunks embedded and then written together in step 5 (a slice is written only once it is fully embedded). */
+/** A build of a collection without documents (none uploaded yet, or none of a supported type) stops with this. */
+export const NO_DOCUMENTS_MESSAGE = `This collection has no indexable documents. Upload documents (${SUPPORTED_EXTENSIONS.join(", ")}), then re-index.`;
+
 export const WRITE_SLICE_SIZE = 64;
 
 /**
@@ -298,14 +302,16 @@ export async function buildPhysicalCollection(input: {
       return parser.loadFile(file);
     };
 
-    log(`Analyzing indexing source from ${collection.sourcePath}`);
+    // The collection's own folder of uploaded documents; it does not exist until the first upload.
+    const sourceFolder = collectionFolder(runtimeConfig, collection.id);
+    log(`Analyzing indexing source from ${sourceFolder}`);
     await onEvent?.({
       status: "running",
       stage: "loading_source",
       code: "SOURCE_ANALYSIS_STARTED",
       message: "Analyzing indexing source.",
       details: {
-        sourcePath: collection.sourcePath,
+        sourcePath: sourceFolder,
       },
       progress: {
         phase: 3,
@@ -313,11 +319,13 @@ export async function buildPhysicalCollection(input: {
       },
     });
     const analysis = await loadSource({
-      sourcePath: collection.sourcePath,
+      sourcePath: sourceFolder,
       logEvent: input.logEvent,
-      ...sourceScanExcludes(runtimeConfig),
       loadFile,
       signal,
+    }).catch((error: unknown) => {
+      if ((error as NodeJS.ErrnoException)?.code === "ENOENT") throw new Error(NO_DOCUMENTS_MESSAGE);
+      throw error;
     });
     await onEvent?.({
       status: "running",
@@ -341,7 +349,7 @@ export async function buildPhysicalCollection(input: {
     const documents = analysis.documents;
 
     if (documents.length === 0) {
-      throw new Error(`No indexable documents found in ${collection.sourcePath}. To prevent empty collections, build is aborted.`);
+      throw new Error(NO_DOCUMENTS_MESSAGE);
     }
 
     if (signal?.aborted) throw new Error("Build aborted");

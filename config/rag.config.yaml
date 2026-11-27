@@ -42,8 +42,6 @@ chat:
 
 # Defaults for new collections.
 collectionDefaults:
-  # Default source folder (relative to the project root).
-  sourcePath: data
   # Vector distance metric: l2, cosine or ip.
   distanceMetric: l2
   # Characters per chunk.

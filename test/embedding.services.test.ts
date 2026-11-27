@@ -30,7 +30,6 @@ const tenantB = { tenantId: "tenant-b", userId: "admin", requestId: "r2" };
 
 const openaiInput = (extra: Partial<CreateCollectionInput> = {}): CreateCollectionInput => ({
   displayName: "External",
-  sourcePath: "data",
   embeddingProvider: "openai-compatible",
   embeddingModel: "bge-m3",
   embeddingServiceId: "server",
@@ -138,7 +137,6 @@ describe("embedding services in the registry", () => {
     assert.equal(normalizeEmbeddingServiceId("openai-compatible", "server"), "server");
     assert.equal(normalizeEmbeddingServiceId("openai-compatible", "ollama-1"), "ollama-1");
     const parsed = parseCollectionIndexSnapshot({
-      sourcePath: "data",
       distanceMetric: "l2",
       chunkSize: 500,
       chunkOverlap: 100,
@@ -147,7 +145,7 @@ describe("embedding services in the registry", () => {
     });
     assert.equal(parsed?.embeddingServiceId, null);
     const state = buildCollectionIndexState(
-      { sourcePath: "data", distanceMetric: "l2", chunkSize: 500, chunkOverlap: 100, embeddingProvider: "builtin", embeddingModel: "m", activePhysicalCollection: "x" },
+      { distanceMetric: "l2", chunkSize: 500, chunkOverlap: 100, embeddingProvider: "builtin", embeddingModel: "m", activePhysicalCollection: "x" },
       parsed,
     );
     assert.equal(state.status, "synced");

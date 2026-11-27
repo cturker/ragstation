@@ -1,7 +1,9 @@
 import fs from "node:fs";
+import { copyFile, mkdir } from "node:fs/promises";
 import path from "node:path";
 import type { CollectionRegistry, RequestContext } from "../collections/types.js";
 import type { ResolvedConfig } from "../config.js";
+import { checkUploadName, collectionFolder } from "../documents/collectionFiles.js";
 import { SERVER_EMBEDDING_SERVICE_ID } from "../embeddings/models.js";
 import { buildCreateCollectionInput } from "../http/collectionValidation.js";
 import { assertEmbeddingAvailable } from "../http/modelAvailability.js";
@@ -10,8 +12,8 @@ import { startReindexJob } from "../indexing/jobs.js";
 import { emitOperationalLog, type OperationalLogSink } from "../observability/logger.js";
 
 /**
- * First-run experience: when the registry has never had a collection, create one from the bundled
- * sample documents and start indexing it, so a new user can search right away.
+ * First-run experience: when the registry has never had a collection, create one, copy the bundled sample
+ * documents into its folder (as if they were uploaded) and start indexing it, so a new user can search right away.
  *
  * Runs once per registry: a deleted sample is only archived, so it is never recreated, and existing
  * installs (which already have collections) never get one.
@@ -56,8 +58,8 @@ export async function ensureSampleCollection(input: {
   if (!runtimeConfig.sampleCollectionEnabled) return { status: "disabled" };
   if (await registry.countAllCollections() > 0) return { status: "not-first-start" };
 
-  const sourcePath = findSampleSourcePath(runtimeConfig.projectRoot);
-  if (!sourcePath) {
+  const sampleDir = findSampleSourcePath(runtimeConfig.projectRoot);
+  if (!sampleDir) {
     log.log("Sample collection skipped: no sample documents found (data/sample or samples/).");
     return { status: "no-sample-documents" };
   }
@@ -65,10 +67,10 @@ export async function ensureSampleCollection(input: {
   const collection = await registry.createCollection(SAMPLE_CONTEXT, buildCreateCollectionInput({
     displayName: SAMPLE_COLLECTION_NAME,
     description: "English documents about this backend and how RAG works. Created on the first start; delete it any time.",
-    sourcePath,
     // The default embedding comes from .env / config, so an external default is the "server" service.
     ...(runtimeConfig.embedding.provider === "openai-compatible" ? { embeddingServiceId: SERVER_EMBEDDING_SERVICE_ID } : {}),
   }, runtimeConfig));
+  await copySampleDocuments(sampleDir, collectionFolder(runtimeConfig, collection.id));
 
   try {
     await assertEmbeddingAvailable({
@@ -101,4 +103,15 @@ export async function ensureSampleCollection(input: {
     status: "started",
   });
   return { status: "created-and-indexing", collectionId: collection.id, jobId: job.id };
+}
+
+/** Copies the sample files into the collection's folder; only names an upload would accept (no subfolders). */
+async function copySampleDocuments(sampleDir: string, folder: string): Promise<void> {
+  await mkdir(folder, { recursive: true });
+  for (const entry of fs.readdirSync(sampleDir, { withFileTypes: true })) {
+    if (!entry.isFile()) continue;
+    const checked = checkUploadName(entry.name);
+    if (!checked.ok) continue;
+    await copyFile(path.join(sampleDir, entry.name), path.join(folder, checked.name));
+  }
 }

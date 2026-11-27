@@ -33,10 +33,6 @@ export type IndexingSourceAnalysis = {
 export type AnalyzeIndexingSourceOptions = {
   sourcePath: string;
   logEvent?: OperationalLogSink;
-  /** Files to skip entirely (not counted, not reported as unsupported), e.g. the SQLite registry. */
-  excludePaths?: string[];
-  /** Folders to skip entirely, e.g. the uploads root (other collections' documents) when scanning `data/`. */
-  excludeDirs?: string[];
   /**
    * Reads, hashes and normalizes one file (default: in this thread). The index build passes the parsing worker's
    * loader, so a large PDF never stops the HTTP thread.
@@ -55,36 +51,11 @@ export type SourceFileToLoad = {
 /** File extensions the ingestion pipeline can index. */
 export const SUPPORTED_EXTENSIONS = [".txt", ".md", ".pdf", ".doc", ".docx"] as const;
 
-/** The SQLite registry file and its sidecar files; they can live inside a source folder (default `data/`). */
-export function registryExcludePaths(registryPath: string): string[] {
-  return ["", "-wal", "-shm", "-journal"].map((suffix) => `${registryPath}${suffix}`);
-}
-
-/**
- * What every scan of a collection source skips: the SQLite registry, and the uploads root, so a folder
- * collection such as `data` never picks up other collections' (or other tenants') uploaded documents.
- * A collection inside the uploads root starts below it, so its own folder is still scanned.
- */
-export function sourceScanExcludes(runtimeConfig: { registryPath: string; uploadsDir?: string }): {
-  excludePaths: string[];
-  excludeDirs: string[];
-} {
-  return {
-    excludePaths: registryExcludePaths(runtimeConfig.registryPath),
-    excludeDirs: runtimeConfig.uploadsDir ? [runtimeConfig.uploadsDir] : [],
-  };
-}
-
-function normalizeComparablePath(filePath: string): string {
-  const resolved = path.resolve(filePath);
-  return process.platform === "win32" ? resolved.toLowerCase() : resolved;
-}
-
 export async function analyzeIndexingSource(
   options: AnalyzeIndexingSourceOptions,
 ): Promise<IndexingSourceAnalysis> {
   const sourcePath = path.resolve(options.sourcePath);
-  const sourceFilePaths = await listSourceFilePaths(sourcePath, options);
+  const sourceFilePaths = await listSourceFilePaths(sourcePath);
   const sourceFiles: SourceFileSummary[] = [];
   const unsupportedFiles: UnsupportedSourceFile[] = [];
   const loadedDocuments: Document[] = [];
@@ -150,22 +121,14 @@ export async function loadSourceDocuments(
 }
 
 /**
- * Every file an index of `sourcePath` would look at, without reading them: hidden entries and
- * node_modules are skipped, as are `excludePaths` files and everything below `excludeDirs`.
- * Throws when the source does not exist.
+ * Every file an index of `sourcePath` (a collection's folder) would look at, without reading them: hidden
+ * entries and node_modules are skipped. Throws when the source does not exist.
  */
-export async function listSourceFilePaths(
-  sourcePath: string,
-  options: Pick<AnalyzeIndexingSourceOptions, "excludePaths" | "excludeDirs"> = {},
-): Promise<string[]> {
-  const resolved = path.resolve(sourcePath);
-  const excludedFiles = new Set((options.excludePaths ?? []).map(normalizeComparablePath));
-  const excludedDirs = new Set((options.excludeDirs ?? []).map(normalizeComparablePath));
-  return (await collectSourceFiles(resolved, excludedDirs))
-    .filter((filePath) => !excludedFiles.has(normalizeComparablePath(filePath)));
+export async function listSourceFilePaths(sourcePath: string): Promise<string[]> {
+  return collectSourceFiles(path.resolve(sourcePath));
 }
 
-async function collectSourceFiles(sourcePath: string, excludedDirs: Set<string>): Promise<string[]> {
+async function collectSourceFiles(sourcePath: string): Promise<string[]> {
   const stats = await fs.stat(sourcePath);
 
   if (stats.isFile()) {
@@ -176,10 +139,10 @@ async function collectSourceFiles(sourcePath: string, excludedDirs: Set<string>)
     throw new Error(`Indexing source path is neither a file nor a directory: ${sourcePath}`);
   }
 
-  return walkDirectory(sourcePath, excludedDirs);
+  return walkDirectory(sourcePath);
 }
 
-async function walkDirectory(dir: string, excludedDirs: Set<string>): Promise<string[]> {
+async function walkDirectory(dir: string): Promise<string[]> {
   let files: string[] = [];
   const entries = await fs.readdir(dir, { withFileTypes: true });
 
@@ -189,8 +152,7 @@ async function walkDirectory(dir: string, excludedDirs: Set<string>): Promise<st
 
     const fullPath = path.join(dir, entry.name);
     if (entry.isDirectory()) {
-      if (excludedDirs.has(normalizeComparablePath(fullPath))) continue;
-      files = files.concat(await walkDirectory(fullPath, excludedDirs));
+      files = files.concat(await walkDirectory(fullPath));
     } else if (entry.isFile()) {
       files.push(fullPath);
     }

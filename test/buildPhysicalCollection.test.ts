@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { Document } from "@langchain/core/documents";
-import { buildPhysicalCollection } from "../src/indexing/buildPhysicalCollection.js";
+import path from "node:path";
+import { buildPhysicalCollection, NO_DOCUMENTS_MESSAGE } from "../src/indexing/buildPhysicalCollection.js";
 import { summarizeJobProgress } from "../src/indexing/jobProgress.js";
 import { config } from "../src/config.js";
 import { documentEmbeddingBatchSize } from "../src/embeddings/index.js";
@@ -24,8 +25,6 @@ describe("buildPhysicalCollection", () => {
         tenantId: "default",
         displayName: "Test",
         status: "indexing",
-        sourceKind: "folder" as const,
-        sourcePath: "data",
         documentsChanged: false,
         embeddingProvider: "builtin" as const,
         embeddingModel: "embed-build-specific",
@@ -127,8 +126,6 @@ describe("buildPhysicalCollection", () => {
         tenantId: "default",
         displayName: "Files",
         status: "indexing",
-        sourceKind: "uploads" as const,
-        sourcePath: "data",
         documentsChanged: false,
         embeddingProvider: "builtin" as const,
         embeddingModel: "m",
@@ -189,8 +186,6 @@ describe("buildPhysicalCollection", () => {
         tenantId: "t1",
         displayName: "Test",
         status: "indexing",
-        sourceKind: "folder" as const,
-        sourcePath: "data",
         documentsChanged: false,
         embeddingProvider: "builtin" as const,
         embeddingModel: "m1",
@@ -251,8 +246,6 @@ describe("buildPhysicalCollection", () => {
           tenantId: "default",
           displayName: "Test",
           status: "indexing",
-          sourceKind: "folder" as const,
-          sourcePath: "data",
           documentsChanged: false,
           embeddingProvider: "builtin" as const,
           embeddingModel: "embed-build-specific",
@@ -299,8 +292,6 @@ describe("buildPhysicalCollection", () => {
       tenantId: "t1",
       displayName: "Empty Docs",
       status: "indexing" as const,
-      sourceKind: "folder" as const,
-      sourcePath: "empty/path",
       documentsChanged: false,
       embeddingProvider: "builtin" as const,
       embeddingModel: "m1",
@@ -332,10 +323,32 @@ describe("buildPhysicalCollection", () => {
           },
         },
       }),
-      /No indexable documents found/
+      /no indexable documents/i
     );
 
     assert.equal(deleteCalledWith, "rag_t1_col-empty-docs_v1");
+
+    // Nothing uploaded yet (or a collection that used to read a server folder): its folder does not exist.
+    // The job ends with the same upload advice, not a file system error.
+    let scanned: string | undefined;
+    await assert.rejects(
+      () => buildPhysicalCollection({
+        collection: { ...collection, id: "col-no-folder" },
+        targetPhysicalCollection: "rag_t1_col-no-folder_v1",
+        targetVersion: "v1",
+        runtimeConfig: config,
+        deps: {
+          createPhysicalChromaCollection: async () => {},
+          analyzeIndexingSource: async ({ sourcePath }) => {
+            scanned = sourcePath;
+            throw Object.assign(new Error(`ENOENT: no such file or directory, stat '${sourcePath}'`), { code: "ENOENT" });
+          },
+          deletePhysicalChromaCollection: async () => {},
+        },
+      }),
+      (error: Error) => error.message === NO_DOCUMENTS_MESSAGE,
+    );
+    assert.equal(scanned, path.join(config.uploadsDir, "col-no-folder"));
   });
 
   it("fails if no chunks are produced and cleans up the collection", async () => {
@@ -345,8 +358,6 @@ describe("buildPhysicalCollection", () => {
       tenantId: "t1",
       displayName: "Empty Chunks",
       status: "indexing" as const,
-      sourceKind: "folder" as const,
-      sourcePath: "path",
       documentsChanged: false,
       embeddingProvider: "builtin" as const,
       embeddingModel: "m1",
@@ -425,8 +436,6 @@ describe("buildPhysicalCollection", () => {
           tenantId: "default",
           displayName: "Slices",
           status: "indexing" as const,
-          sourceKind: "uploads" as const,
-          sourcePath: "data",
           documentsChanged: false,
           embeddingProvider: options.provider ?? "builtin",
           embeddingModel: "m",

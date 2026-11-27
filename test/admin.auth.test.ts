@@ -466,7 +466,7 @@ describe("admin auth routes", () => {
         cookie: operatorCookie!,
         "content-type": "application/json",
       },
-      body: JSON.stringify({ displayName: "Demo", sourcePath: "data" }),
+      body: JSON.stringify({ displayName: "Demo" }),
     });
     assert.equal(missingTokenMutationResponse.status, 403);
 

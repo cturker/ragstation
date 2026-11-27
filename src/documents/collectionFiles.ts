@@ -3,19 +3,17 @@ import path from "node:path";
 import {
   SUPPORTED_EXTENSIONS,
   listSourceFilePaths,
-  sourceScanExcludes,
   sourceTypeForExtension,
 } from "../ingestion/pipeline.js";
 
 /**
- * Documents of a collection, managed through the files API.
- *
- * Only "uploads" collections are writable: their folder is `<uploadsDir>/<collection id>` and every path
- * is checked to stay inside it. "folder" collections are listed read-only.
+ * Documents of a collection, managed through the files API. Every collection's documents live in
+ * `<uploadsDir>/<collection id>`; the folder is worked out from the id (never stored, never given by a client)
+ * and every path is checked to stay inside it.
  */
 
 export type CollectionFile = {
-  /** Path relative to the collection folder, with "/" separators (uploads collections: just the file name). */
+  /** Path relative to the collection folder, with "/" separators (an uploaded file: just its name). */
   name: string;
   sizeBytes: number;
   modifiedAt: string;
@@ -42,15 +40,11 @@ export function isInsideFolder(parent: string, candidate: string): boolean {
   return relative !== "" && !relative.startsWith("..") && !path.isAbsolute(relative);
 }
 
-export function resolveCollectionFolder(sourcePath: string, projectRoot: string): string {
-  return path.resolve(projectRoot, sourcePath);
-}
-
-/** Folder of an uploads collection; throws if it is not inside the uploads root (never write elsewhere). */
-export function resolveUploadsFolder(sourcePath: string, runtimeConfig: { projectRoot: string; uploadsDir: string }): string {
-  const folder = resolveCollectionFolder(sourcePath, runtimeConfig.projectRoot);
-  if (!isInsideFolder(runtimeConfig.uploadsDir, folder)) {
-    throw new Error(`Collection folder ${folder} is outside the uploads folder ${runtimeConfig.uploadsDir}.`);
+/** The folder of a collection's documents; throws if the id would lead outside the uploads root. */
+export function collectionFolder(runtimeConfig: { uploadsDir: string }, collectionId: string): string {
+  const folder = path.join(path.resolve(runtimeConfig.uploadsDir), collectionId);
+  if (!isInsideFolder(runtimeConfig.uploadsDir, folder) || path.dirname(folder) !== path.resolve(runtimeConfig.uploadsDir)) {
+    throw new Error(`Collection id ${JSON.stringify(collectionId)} does not name a folder inside ${runtimeConfig.uploadsDir}.`);
   }
   return folder;
 }
@@ -88,14 +82,11 @@ export function checkUploadName(original: string):
   return { ok: true, name };
 }
 
-/** Files of a collection folder, as the indexer would see them. A missing uploads folder has no files yet. */
-export async function listCollectionFiles(
-  folder: string,
-  runtimeConfig: { registryPath: string; uploadsDir?: string },
-): Promise<CollectionFile[]> {
+/** Files of a collection folder, as the indexer would see them. A missing folder has no files yet. */
+export async function listCollectionFiles(folder: string): Promise<CollectionFile[]> {
   let filePaths: string[];
   try {
-    filePaths = await listSourceFilePaths(folder, sourceScanExcludes(runtimeConfig));
+    filePaths = await listSourceFilePaths(folder);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
     throw error;
@@ -147,8 +138,7 @@ export async function placeUploadedFile(folder: string, tempPath: string, name: 
   await fs.rename(tempPath, target);
 }
 
-/** Removes the folder of a deleted uploads collection; never touches anything outside the uploads root. */
-export async function removeUploadsFolder(folder: string, uploadsDir: string): Promise<void> {
-  if (!isInsideFolder(uploadsDir, folder)) return;
-  await fs.rm(folder, { recursive: true, force: true });
+/** Removes the folder of a deleted collection; never touches anything outside the uploads root. */
+export async function removeCollectionFolder(runtimeConfig: { uploadsDir: string }, collectionId: string): Promise<void> {
+  await fs.rm(collectionFolder(runtimeConfig, collectionId), { recursive: true, force: true });
 }

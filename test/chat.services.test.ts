@@ -342,7 +342,6 @@ describe("chat services API", () => {
           provider: target.provider, model: target.model, configured: true, supported: true,
           reachable: true, authOk: true, modelListed: true, ok: true, latencyMs: 0,
         }),
-        checkIndexingSourceHealth: async () => ({ ok: true, latencyMs: 0 }),
         listEmbeddingModels: async () => ({
           default: { provider: "builtin", model: "m" },
           providers: {
@@ -377,7 +376,6 @@ describe("chat services API", () => {
     const context = { tenantId: "default", userId: "u", requestId: "r" };
     const collection = await registry.createCollection(context, {
       displayName: "Docs",
-      sourcePath: "data",
       embeddingProvider: "builtin",
       embeddingModel: "m",
       distanceMetric: "l2",

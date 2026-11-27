@@ -1,27 +1,9 @@
 import assert from "node:assert/strict";
-import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { after, before, describe, it } from "node:test";
+import { describe, it } from "node:test";
 import { applyConfigEnvOverrides, parseConfig } from "../src/config.js";
-import { createSqliteCollectionRegistry } from "../src/collections/sqliteRegistry.js";
-import type { CreateCollectionInput } from "../src/collections/types.js";
 import { toPortablePath } from "../src/paths.js";
-
-const context = { tenantId: "default", userId: "local-dev", requestId: "portability" };
-
-function collectionInput(sourcePath: string): CreateCollectionInput {
-  return {
-    displayName: "Portable",
-    sourcePath,
-    embeddingModel: "bge-m3",
-    distanceMetric: "l2",
-    chunkSize: 500,
-    chunkOverlap: 50,
-    retrievalK: 5,
-    retrievalDistanceThreshold: 1,
-  };
-}
 
 describe("toPortablePath", () => {
   const root = path.resolve(os.tmpdir(), "portable-root");
@@ -45,42 +27,12 @@ describe("toPortablePath", () => {
   });
 });
 
-describe("registry source path portability", () => {
-  let tempDir: string;
-
-  before(async () => {
-    tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "ragstation-portable-"));
-  });
-
-  after(async () => {
-    await fs.rm(tempDir, { recursive: true, force: true });
-  });
-
-  it("stores new and patched source paths inside the project relative to it", async () => {
-    const registry = createSqliteCollectionRegistry({ dbPath: path.join(tempDir, "new.sqlite"), projectRoot: tempDir });
-    try {
-      const created = await registry.createCollection(context, collectionInput(path.join(tempDir, "data", "dataset1")));
-      assert.equal(created.sourcePath, "data/dataset1");
-
-      const patched = await registry.updateCollection(context, created.id, { sourcePath: path.join(tempDir, "docs") });
-      assert.equal(patched.sourcePath, "docs");
-
-      const outside = path.resolve(os.tmpdir(), "outside-project");
-      const external = await registry.createCollection(context, collectionInput(outside));
-      assert.equal(external.sourcePath, outside);
-    } finally {
-      registry.close?.();
-    }
-  });
-});
-
 describe("config environment overrides", () => {
   const raw = {
     server: { port: 3010 },
     registry: { path: "data/registry.sqlite" },
     chroma: { url: "http://localhost:8000" },
     collectionDefaults: {
-      sourcePath: "data",
       distanceMetric: "l2",
       chunkSize: 500,
       chunkOverlap: 200,
@@ -99,6 +51,7 @@ describe("config environment overrides", () => {
       RAG_EMBEDDING_BASE_URL: "http://host.docker.internal:11434/v1",
       RAG_EMBEDDING_MODEL: "nomic-embed-text",
       RAG_EMBEDDING_CACHE_DIR: "/models",
+      // Removed with server folder collections: no longer read.
       RAG_SOURCE_PATH: "/data",
       RAG_CHAT_BASE_URL: "http://ollama:11434/v1",
       RAG_CHAT_MODEL: "gemma3:4b",
@@ -117,7 +70,7 @@ describe("config environment overrides", () => {
     });
     // The chat section does not exist in the file; the override creates it.
     assert.deepEqual(overridden.chat, { baseUrl: "http://ollama:11434/v1", model: "gemma3:4b", maxParallelRequests: 1 });
-    assert.equal(overridden.collectionDefaults.sourcePath, "/data");
+    assert.equal("sourcePath" in overridden.collectionDefaults, false);
     assert.equal(raw.server.port, 3010);
   });
 

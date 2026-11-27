@@ -45,9 +45,13 @@ describe("admin panel static contract", () => {
     assert.ok(js.includes("`${API.admin}/collections/${id}/files`"));
     assert.ok(js.includes('adminMutationRequest(adminCollectionFilesUrl(collection.id), { method: "POST", body: form })'));
     assert.ok(js.includes('adminMutationRequest(adminCollectionFilesUrl(collection.id, fileName), { method: "DELETE" })'));
-    // Uploads collections are created without a sourcePath; a server folder is the advanced option.
-    assert.ok(html.includes('name="sourceKind" value="uploads"'));
-    assert.ok(js.includes('if (getSelectedSourceKind() === "folder") addIfText(payload, "sourcePath", values.sourcePath);'));
+    // Documents always live in the collection's own folder: no server-folder option remains in the panel.
+    assert.ok(!html.includes('name="sourceKind"'));
+    assert.ok(!html.includes('id="editSourcePath"'));
+    assert.ok(!html.includes('id="sourcePathField"'));
+    assert.ok(!js.includes("sourceKind"));
+    assert.ok(!js.includes("getSelectedSourceKind"));
+    assert.ok(!js.includes('addIfText(payload, "sourcePath"'));
     // What the session may do comes from the server; the panel keeps no role table.
     assert.ok(js.includes("return state.auth.capabilities.includes(capability);"));
     assert.ok(!js.includes('"cancelJob", "manageDocuments"'));
@@ -184,7 +188,7 @@ describe("admin panel static contract", () => {
     assert.ok(html.includes('id="configDefaultsPanel"'));
     assert.ok(html.includes('id="configDefaultsSummary"'));
     assert.ok(html.includes('id="configDefaultsStatus"'));
-    assert.ok(html.includes('data-default-for="sourcePath"'));
+    assert.ok(!html.includes('data-default-for="sourcePath"'));
     assert.ok(html.includes('data-default-for="distanceMetric"'));
     assert.ok(html.includes('data-default-for="embeddingModel"'));
     assert.ok(js.includes('function loadConfigDefaults()'));

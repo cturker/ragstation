@@ -4,7 +4,6 @@ import { EMBEDDING_PROVIDERS } from "../embeddings/models.js";
 export const collectionCreateSchema = z.object({
   displayName: z.string().trim().min(1),
   description: z.string().optional(),
-  sourcePath: z.string().trim().min(1).optional(),
   distanceMetric: z.enum(["l2", "cosine", "ip"]).optional(),
   chunkSize: z.number().int().positive().optional(),
   chunkOverlap: z.number().int().nonnegative().optional(),
@@ -19,7 +18,6 @@ export const collectionCreateSchema = z.object({
 export const collectionUpdateSchema = z.object({
   displayName: z.string().trim().min(1).optional(),
   description: z.string().nullable().optional(),
-  sourcePath: z.string().trim().min(1).optional(),
   distanceMetric: z.enum(["l2", "cosine", "ip"]).optional(),
   chunkSize: z.number().int().positive().optional(),
   chunkOverlap: z.number().int().nonnegative().optional(),
