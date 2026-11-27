@@ -22,6 +22,17 @@ Running the backend day to day: health checks, limits, logs, index lifecycle and
 - `observability.logRetentionDays` (off by default) deletes `operational_logs` entries older than that many days, once at startup and then daily, in the same maintenance cycle that runs every minute (see below). The audit log (`GET /v1/admin/audit-log`) reads the same table, so **this also deletes the audit history** older than that; leave it off if you need a complete audit trail.
 - Every query and retrieve response has `timings` (`queueMs`, `embeddingMs`, `searchMs`, plus `generationQueueMs` and `generationMs` for query, and `totalMs`); the operational log stores them in `details.timings`. With `Accept: text/event-stream` the request also reports its stage while it runs ([user API](./user_api_endpoints.md#request-stages-and-timings)).
 - `GET /v1/admin/runtime` shows what the server is busy with right now: the built-in models' queues (state, what runs, queued searches and batches, CPU threads), the external embedding services' queues (with each service's `maxParallelRequests` and calls in flight), running and queued index jobs, answers in progress and waiting per chat service, the process's CPU, memory and event loop lag, and `uptimeSec`. Other tenants' services are never named. The admin panel shows it in the Health view.
+- Above those numbers, the Health view's **What this means** box says in one sentence what is waiting right now and which setting is behind it. It reads the same snapshot, with no history, so a hint shows only while its condition holds; otherwise it says "Nothing is waiting right now." A hint names who can change the setting: a service's `maxParallelRequests` is the tenant admin's (Embedding / Chat services), an env variable is the server operator's (restart).
+
+  | Hint | Shown when | What to do |
+  |---|---|---|
+  | Answers waiting for a chat service | A chat service has answers waiting for a slot | If the LLM server handles more requests in parallel, raise the service's `maxParallelRequests` (`RAG_CHAT_MAX_PARALLEL_REQUESTS` for "server"). Waits longer than `queueTimeoutMs` end with 503 |
+  | Built-in model loading | A built-in model is still loading (the first start downloads it) | Wait; searches and indexing start when it is ready |
+  | Searches waiting for index batches | Searches are queued while the built-in model runs an index batch | Each search waits for at most one batch. More CPU threads (`RAG_EMBEDDING_BUILTIN_THREADS`) speed up both, or index at a quieter time |
+  | Index call slots in use | Every index call slot of an external embedding service is in use (its models added up) and batches wait | Searches are not affected. If the service handles more, raise its `maxParallelRequests` (`RAG_EMBEDDING_MAX_PARALLEL_REQUESTS` for "server") |
+  | Index jobs waiting for a slot | `limits.maxConcurrentIndexJobs` jobs run and more are queued | Raise `RAG_MAX_CONCURRENT_INDEX_JOBS` to start more at once; on the built-in model they share one model and do not finish sooner |
+
+  The event loop lag is shown but gets no hint: what is too much depends on the machine.
 
 ## Concurrency model
 

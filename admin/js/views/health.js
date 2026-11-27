@@ -1,5 +1,6 @@
 import { apiRequest, normalizeError } from "../api.js";
 import { appendJsonDetails, appendText, clearNode, createBadge, createEl, createMetaItem, formatBoolean, formatCount, formatDateTime, formatDurationSeconds, getStatusColor, isRecord, showErrorToast, stringifyForDisplay } from "../dom.js";
+import { loadHints, NO_LOAD_HINTS } from "../loadHints.js";
 import { API, elements, state } from "../state.js";
 import { chatServiceName } from "./chatSettings.js";
 import { renderCollections } from "./collections.js";
@@ -367,6 +368,23 @@ export function renderRuntimeCard(grid, runtime) {
     const card = createEl("div", "rounded-lg border border-slate-200 bg-white p-6 shadow-sm md:col-span-3");
     card.id = "healthRuntime";
     card.appendChild(createEl("h3", "mb-3 text-sm font-bold uppercase text-slate-500", "Load right now"));
+
+    // What the numbers below mean right now, and who can change the setting behind each bottleneck.
+    const hints = loadHints(runtime, state.serverInfo?.limits, { embedding: embeddingServiceName, chat: chatServiceName });
+    const hintBox = createEl("div", hints.length > 0
+        ? "mb-3 rounded border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800"
+        : "mb-3 rounded border border-slate-100 bg-slate-50 px-3 py-2 text-xs text-slate-600");
+    hintBox.id = "healthLoadHints";
+    hintBox.appendChild(createEl("div", "mb-1 font-semibold", "What this means"));
+    if (hints.length > 0) {
+        const hintList = createEl("ul", "list-disc space-y-1 pl-4");
+        hints.forEach((hint) => hintList.appendChild(createEl("li", "", hint)));
+        hintBox.appendChild(hintList);
+    } else {
+        hintBox.appendChild(createEl("div", "", NO_LOAD_HINTS));
+    }
+    card.appendChild(hintBox);
+
     const list = createEl("div", "space-y-2");
     const addRow = (label, value) => {
         const row = createEl("div", "flex items-center justify-between gap-3 rounded border border-slate-100 bg-slate-50 px-3 py-2 text-xs");
