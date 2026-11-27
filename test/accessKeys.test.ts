@@ -142,6 +142,15 @@ describe("the public RAG API with access keys", () => {
         resolveReadableCollection: async (req) =>
           requireVisibleRagCollection(reg, req.res!.locals.requestContext as RequestContext, req.params.collectionId as string),
         retrieveSources: async () => ({ distanceScoreThreshold: 1, sources: [{ content: "Answer text", sourcePath: "data/collections/x/a.md", distanceScore: 0.2 }] }),
+        answerQuestion: async () => ({
+          answer: "Written answer",
+          embeddingProvider: "builtin",
+          embeddingModel: DEFAULT_BUILTIN_EMBEDDING_MODEL,
+          chatServiceId: "llm-prod",
+          chatModel: "big-model",
+          distanceScoreThreshold: 1,
+          sources: [{ content: "Answer text", sourcePath: "data/collections/x/a.md", distanceScore: 0.2 }],
+        }),
       },
       healthChecks: {
         checkChromaHealth: async () => ({ ok: true, latencyMs: 0, details: { reachable: true, collectionReadable: true } }),
@@ -244,6 +253,32 @@ describe("the public RAG API with access keys", () => {
     const response = await call("GET", `/v1/rag/collections/${own.id}`, { headers: bearer });
     assert.equal(response.status, 200);
     assert.equal(response.headers.get("x-ratelimit-limit"), null);
+  });
+
+  it("a key gets answers and sources, not which services and models serve the collection", async () => {
+    const { registry: reg } = await start();
+    const { own, bearer } = await seed(reg);
+    const service = await reg.createChatService(tenantA, { displayName: "LLM prod", baseUrl: "http://llm.test/v1" });
+    await reg.setChatSettings(tenantA, { serviceId: service.id, model: "big-model" });
+    const hidden = ["activeVersion", "chatModel", "chatServiceId", "embeddingProvider", "embeddingModel", "embeddingServiceId"];
+
+    const query = await call("POST", `/v1/rag/collections/${own.id}/query`, { body: { question: "q" }, headers: bearer });
+    assert.equal(query.status, 200);
+    assert.equal(query.body.answer, "Written answer");
+    assert.equal(query.body.sources[0].content, "Answer text");
+    assert.equal(query.body.collectionId, own.id);
+    assert.ok(query.body.timings === undefined || typeof query.body.timings === "object");
+    for (const field of hidden) assert.equal(field in query.body, false, `query ${field}`);
+
+    const retrieve = await call("POST", `/v1/rag/collections/${own.id}/retrieve`, { body: { question: "q" }, headers: bearer });
+    assert.equal(retrieve.status, 200);
+    assert.deepEqual([retrieve.body.question, retrieve.body.sourceCount], ["q", 1]);
+    for (const field of hidden) assert.equal(field in retrieve.body, false, `retrieve ${field}`);
+
+    // The tenant's own clients (no key) still see them.
+    const own2 = await call("POST", `/v1/rag/collections/${own.id}/query`, { body: { question: "q" }, headers: { "x-tenant-id": "tenant-a" } });
+    assert.equal(own2.body.chatServiceId, "llm-prod");
+    assert.equal(own2.body.activeVersion, "v1");
   });
 
   it("a deleted key stops working at once and lastUsedAt records use", async () => {

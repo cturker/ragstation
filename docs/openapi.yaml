@@ -3098,6 +3098,10 @@ components:
           maximum: 50
     RetrieveResponse:
       type: object
+      description: >-
+        activeVersion, embeddingProvider, embeddingModel (and embeddingServiceId when the collection
+        has one) are returned to the tenant's own clients (no access key) and left out for a request with a
+        collection access key.
       required:
         - question
         - k
@@ -3106,9 +3110,6 @@ components:
         - sources
         - collectionId
         - collectionDisplayName
-        - activeVersion
-        - embeddingProvider
-        - embeddingModel
         - timings
       properties:
         question:
@@ -3333,17 +3334,16 @@ components:
           minLength: 1
     QueryResponse:
       type: object
+      description: >-
+        activeVersion, embeddingProvider, embeddingModel, chatModel and chatServiceId (and embeddingServiceId when the collection
+        has one) are returned to the tenant's own clients (no access key) and left out for a request with a
+        collection access key.
       required:
         - answer
-        - embeddingProvider
-        - embeddingModel
-        - chatModel
-        - chatServiceId
         - distanceScoreThreshold
         - sources
         - collectionId
         - collectionDisplayName
-        - activeVersion
         - timings
       properties:
         answer:

@@ -45,6 +45,20 @@ function createRequestAbortSignal(req: Request, res: Response): AbortSignal {
   return controller.signal;
 }
 
+/**
+ * Fields a request with an access key does not get: which services and models serve the collection, and its index
+ * version. A key is publishable (anyone who opens a page that uses it can read these answers) and apps do not need
+ * them; the tenant's own clients (admin panel, sessions, header requests) still get them.
+ */
+const SERVICE_DETAIL_FIELDS = ["activeVersion", "chatModel", "chatServiceId", "embeddingProvider", "embeddingModel", "embeddingServiceId"] as const;
+
+function forCaller(context: RequestContext, body: Record<string, unknown>): Record<string, unknown> {
+  if (!context.accessKey) return body;
+  const trimmed = { ...body };
+  for (const field of SERVICE_DETAIL_FIELDS) delete trimmed[field];
+  return trimmed;
+}
+
 /** The same body as JSON, or as the stream's final `result` event. */
 function sendResult(res: Response, stream: StageStream | null, body: unknown): void {
   if (stream) stream.result(body);
@@ -179,7 +193,7 @@ export function createRagRouter(deps: AppDependencies, runtimeConfig: ResolvedCo
       });
       const publicResult = result;
 
-      sendResult(res, stream, {
+      sendResult(res, stream, forCaller(context, {
         question: parsed.data.question,
         k: parsed.data.k ?? collection.retrievalK,
         sourceCount: publicResult.sources.length,
@@ -190,7 +204,7 @@ export function createRagRouter(deps: AppDependencies, runtimeConfig: ResolvedCo
         embeddingProvider: embedding.provider,
         embeddingModel: embedding.model,
         ...(embedding.serviceId ? { embeddingServiceId: embedding.serviceId } : {}),
-      });
+      }));
     } catch (error) {
       if (stream) stream.fail(error);
       else next(error);
@@ -257,7 +271,7 @@ export function createRagRouter(deps: AppDependencies, runtimeConfig: ResolvedCo
       });
       const { chatModel, chatServiceId, embeddingProvider, embeddingModel, ...publicResult } = result;
 
-      sendResult(res, stream, {
+      sendResult(res, stream, forCaller(context, {
         ...publicResult,
         collectionId: collection.id,
         collectionDisplayName: collection.displayName,
@@ -267,7 +281,7 @@ export function createRagRouter(deps: AppDependencies, runtimeConfig: ResolvedCo
         embeddingProvider,
         embeddingModel,
         ...(embedding.serviceId ? { embeddingServiceId: embedding.serviceId } : {}),
-      });
+      }));
     } catch (error) {
       if (stream) stream.fail(error);
       else next(error);

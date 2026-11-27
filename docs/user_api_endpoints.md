@@ -30,6 +30,7 @@ Authorization: Bearer rsk_...
 
 - **Scope.** A key reads one collection: `GET /v1/rag/collections` lists only it, its detail, `ready`, `retrieve` and `query` work, and any other collection id is `404 COLLECTION_NOT_FOUND` (its existence is not revealed). The key decides the tenant; `x-tenant-id` and `x-user-id` are ignored.
 - **Short readiness.** With a key, `GET /v1/rag/collections/:collectionId/ready` returns only `{ id, status, activeVersion, capabilities }`: enough to enable an app's buttons, without the model and service details.
+- **No service details.** With a key, `retrieve` and `query` responses leave out `activeVersion`, `embeddingProvider`, `embeddingModel`, `embeddingServiceId`, `chatModel` and `chatServiceId` (anyone who opens a page that uses the key can read its answers). The answer, `sources`, `timings`, `collectionId` and `collectionDisplayName` stay. Requests without a key (the tenant's own clients) get every field.
 - **Limit.** A key has its own request limit per minute (`maxRequestsPerMinute`), shared by everyone who uses it, for every route (reads included). Over it: `429 RATE_LIMIT_EXCEEDED` with `Retry-After`.
 - **Publishable.** A web page that uses a key shows it to its visitors; this is expected. What protects the collection is the key's scope: one collection, read only, the websites allowed for it, its own limit. Deleting the key stops it at once.
 
