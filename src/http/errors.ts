@@ -38,6 +38,10 @@ export type ApiErrorCode =
   | "CHAT_SERVICE_IN_USE"
   | "CHAT_SERVICE_READ_ONLY"
   | "CHAT_MODEL_MISSING"
+  | "ACCESS_KEY_INVALID"
+  | "ACCESS_KEY_REQUIRED"
+  | "ACCESS_KEY_ORIGIN_NOT_ALLOWED"
+  | "ACCESS_KEY_NOT_FOUND"
   | "INTERNAL_ERROR";
 
 export type ApiErrorResponse = {

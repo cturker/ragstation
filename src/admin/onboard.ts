@@ -454,6 +454,8 @@ async function promptAdvancedConfig(rawConfig: RawConfig): Promise<PromptedConfi
     return {
       rawConfig: {
         server: {
+          // publicBaseUrl is not asked: kept as it is (set it in the YAML or with RAG_PUBLIC_BASE_URL).
+          ...rawConfig.server,
           port: await promptNumber(rl, "server.port", rawConfig.server.port, positiveInteger),
         },
         registry: {
@@ -556,6 +558,8 @@ async function promptAdvancedConfig(rawConfig: RawConfig): Promise<PromptedConfi
           // Not asked: kept as it is in the file (off unless set by hand).
           logRetentionDays: rawConfig.observability?.logRetentionDays ?? null,
         },
+        // Not asked: kept, so re-running onboarding never turns requireAccessKey off unnoticed.
+        ragApi: rawConfig.ragApi,
         sampleCollection: rawConfig.sampleCollection,
         uploads: rawConfig.uploads,
       },

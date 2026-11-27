@@ -28,6 +28,25 @@ describe("config defaults (the config file is optional)", () => {
     assert.throws(() => parseConfig({ collectionDefaults: { retrievalK: 51 } }));
   });
 
+  it("reads the public API settings: server.publicBaseUrl (http(s), no trailing slash) and ragApi.requireAccessKey", () => {
+    const missing = path.join(os.tmpdir(), `rag-missing-public-${process.pid}-${Date.now()}.yaml`);
+    const defaults = loadConfig(missing, {});
+    assert.equal(defaults.publicBaseUrl, "");
+    assert.equal(defaults.requireAccessKey, false);
+    assert.deepEqual(defaults.publicApiSources, { requireAccessKey: "default", publicBaseUrl: "default" });
+
+    const fromEnv = loadConfig(missing, { RAG_PUBLIC_BASE_URL: "https://rag.example.com/", RAG_REQUIRE_ACCESS_KEY: "true" });
+    assert.equal(fromEnv.publicBaseUrl, "https://rag.example.com");
+    assert.equal(fromEnv.requireAccessKey, true);
+    assert.deepEqual(fromEnv.publicApiSources, { requireAccessKey: "env", publicBaseUrl: "env" });
+
+    assert.equal(parseConfig({ server: { publicBaseUrl: "http://localhost:3010/rag" } }).server.publicBaseUrl, "http://localhost:3010/rag");
+    for (const bad of ["ftp://example.com", "example.com", "https://example.com/?x=1", "https://user@example.com"]) {
+      assert.throws(() => parseConfig({ server: { publicBaseUrl: bad } }), /publicBaseUrl/, bad);
+    }
+    assert.throws(() => applyConfigEnvOverrides({}, { RAG_REQUIRE_ACCESS_KEY: "yes" }));
+  });
+
   it("turns the sample collection off with sampleCollection.enabled or RAG_SAMPLE_COLLECTION", () => {
     assert.equal(parseConfig({ sampleCollection: { enabled: false } }).sampleCollection.enabled, false);
 

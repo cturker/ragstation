@@ -1,6 +1,6 @@
 ﻿import { mkdirSync } from "node:fs";
 import path from "node:path";
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import Database from "better-sqlite3";
 import type { DistanceMetric } from "../config.js";
 import type { EmbeddingProvider } from "../embeddings/models.js";
@@ -15,7 +15,10 @@ import {
 import { BUILTIN_EMBEDDING_SERVICE_ID } from "../embeddings/models.js";
 import type { OperationalLogEvent } from "../observability/logger.js";
 import type {
+  AccessKey,
   AuditLogRecord,
+  CreateAccessKeyInput,
+  UpdateAccessKeyPatch,
   BeginIndexJobInput,
   CollectionRegistry,
   CollectionStatus,
@@ -128,6 +131,20 @@ type ServiceConnectionRow = {
   created_by: string;
   created_at: string;
   updated_at: string;
+};
+
+type AccessKeyRow = {
+  id: string;
+  tenant_id: string;
+  collection_id: string;
+  name: string;
+  key: string;
+  allowed_origins: string;
+  max_requests_per_minute: number;
+  created_by: string;
+  created_at: string;
+  updated_at: string;
+  last_used_at: string | null;
 };
 
 /** Tables of service connections; the name is never taken from input. */
@@ -353,6 +370,23 @@ function initializeSchema(db: SqliteDatabase): void {
       updated_at TEXT NOT NULL
     );
 
+    CREATE TABLE IF NOT EXISTS access_keys (
+      id TEXT PRIMARY KEY,
+      tenant_id TEXT NOT NULL,
+      collection_id TEXT NOT NULL,
+      name TEXT NOT NULL,
+      key TEXT NOT NULL UNIQUE,
+      allowed_origins TEXT NOT NULL DEFAULT '[]',
+      max_requests_per_minute INTEGER NOT NULL,
+      created_by TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      last_used_at TEXT
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_access_keys_collection
+      ON access_keys(tenant_id, collection_id);
+
     CREATE TABLE IF NOT EXISTS operational_logs (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       timestamp TEXT NOT NULL,
@@ -533,6 +567,80 @@ class SqliteCollectionRegistry implements CollectionRegistry {
 
   async clearChatSettings(context: RequestContext): Promise<void> {
     this.db.prepare("DELETE FROM chat_settings WHERE tenant_id = ?").run(context.tenantId);
+  }
+
+  async listAccessKeys(context: RequestContext, collectionId: string): Promise<AccessKey[]> {
+    const rows = this.db
+      .prepare("SELECT * FROM access_keys WHERE tenant_id = ? AND collection_id = ? ORDER BY created_at, id")
+      .all(context.tenantId, collectionId) as AccessKeyRow[];
+    return rows.map(mapAccessKeyRow);
+  }
+
+  async getAccessKey(context: RequestContext, keyId: string): Promise<AccessKey | null> {
+    const row = this.db
+      .prepare("SELECT * FROM access_keys WHERE tenant_id = ? AND id = ?")
+      .get(context.tenantId, keyId) as AccessKeyRow | undefined;
+    return row ? mapAccessKeyRow(row) : null;
+  }
+
+  async createAccessKey(context: RequestContext, collectionId: string, input: CreateAccessKeyInput): Promise<AccessKey> {
+    if (!this.getCollectionRow(context.tenantId, collectionId)) {
+      throw new Error(`Collection not found: ${collectionId}`);
+    }
+    const now = new Date().toISOString();
+    const id = `ak_${randomBytes(8).toString("hex")}`;
+    this.db.prepare(`
+      INSERT INTO access_keys (id, tenant_id, collection_id, name, key, allowed_origins, max_requests_per_minute, created_by, created_at, updated_at)
+      VALUES (@id, @tenantId, @collectionId, @name, @key, @allowedOrigins, @maxRequestsPerMinute, @createdBy, @now, @now)
+    `).run({
+      id,
+      tenantId: context.tenantId,
+      collectionId,
+      name: input.name,
+      // 32 random bytes: a key cannot be guessed, so a lookup by its value is safe.
+      key: `rsk_${randomBytes(32).toString("base64url")}`,
+      allowedOrigins: JSON.stringify(input.allowedOrigins),
+      maxRequestsPerMinute: input.maxRequestsPerMinute,
+      createdBy: context.userId,
+      now,
+    });
+    return (await this.getAccessKey(context, id))!;
+  }
+
+  async updateAccessKey(context: RequestContext, keyId: string, patch: UpdateAccessKeyPatch): Promise<AccessKey> {
+    const existing = await this.getAccessKey(context, keyId);
+    if (!existing) throw new Error(`Access key ${keyId} not found.`);
+    const updates: string[] = [];
+    const values: Record<string, unknown> = { tenantId: context.tenantId, id: keyId };
+    if (patch.name !== undefined) { updates.push("name = @name"); values.name = patch.name; }
+    if (patch.allowedOrigins !== undefined) {
+      updates.push("allowed_origins = @allowedOrigins");
+      values.allowedOrigins = JSON.stringify(patch.allowedOrigins);
+    }
+    if (patch.maxRequestsPerMinute !== undefined) {
+      updates.push("max_requests_per_minute = @maxRequestsPerMinute");
+      values.maxRequestsPerMinute = patch.maxRequestsPerMinute;
+    }
+    if (updates.length > 0) {
+      updates.push("updated_at = @updatedAt");
+      values.updatedAt = new Date().toISOString();
+      this.db.prepare(`UPDATE access_keys SET ${updates.join(", ")} WHERE tenant_id = @tenantId AND id = @id`).run(values);
+    }
+    return (await this.getAccessKey(context, keyId))!;
+  }
+
+  async deleteAccessKey(context: RequestContext, keyId: string): Promise<void> {
+    const result = this.db.prepare("DELETE FROM access_keys WHERE tenant_id = ? AND id = ?").run(context.tenantId, keyId);
+    if (result.changes !== 1) throw new Error(`Access key ${keyId} not found.`);
+  }
+
+  async findAccessKeyBySecret(secret: string): Promise<AccessKey | null> {
+    const row = this.db.prepare("SELECT * FROM access_keys WHERE key = ?").get(secret) as AccessKeyRow | undefined;
+    return row ? mapAccessKeyRow(row) : null;
+  }
+
+  async touchAccessKey(keyId: string, at: string): Promise<void> {
+    this.db.prepare("UPDATE access_keys SET last_used_at = ? WHERE id = ?").run(at, keyId);
   }
 
   private listServiceConnections(table: ServiceConnectionTable, context: RequestContext): ServiceConnection[] {
@@ -2088,6 +2196,9 @@ class SqliteCollectionRegistry implements CollectionRegistry {
         WHERE collection_id = @collectionId AND status != 'deleted'
       `).run({ now, collectionId });
 
+      // Its access keys stop working at once (the collection row stays, archived, so nothing cascades).
+      this.db.prepare("DELETE FROM access_keys WHERE tenant_id = ? AND collection_id = ?").run(context.tenantId, collectionId);
+
       // Soft delete the collection
       this.db.prepare(`
         UPDATE collections
@@ -2324,6 +2435,29 @@ function parseCollectionIndexSnapshotJson(value: string | null): ReturnType<type
   } catch {
     return null;
   }
+}
+
+function mapAccessKeyRow(row: AccessKeyRow): AccessKey {
+  let allowedOrigins: string[] = [];
+  try {
+    const parsed = JSON.parse(row.allowed_origins) as unknown;
+    if (Array.isArray(parsed)) allowedOrigins = parsed.filter((origin): origin is string => typeof origin === "string");
+  } catch {
+    // A damaged list allows no website (the safe side).
+  }
+  return {
+    id: row.id,
+    tenantId: row.tenant_id,
+    collectionId: row.collection_id,
+    name: row.name,
+    key: row.key,
+    allowedOrigins,
+    maxRequestsPerMinute: row.max_requests_per_minute,
+    createdBy: row.created_by,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+    lastUsedAt: row.last_used_at,
+  };
 }
 
 function mapServiceConnectionRow(row: ServiceConnectionRow): ServiceConnection {

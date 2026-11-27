@@ -1,0 +1,190 @@
+import type { RequestHandler, Response, Router } from "express";
+import { z } from "zod";
+import type { AccessKey, CollectionRegistry, RagCollection } from "../collections/types.js";
+import type { ResolvedConfig } from "../config.js";
+import { HttpError } from "./errors.js";
+import type { RequestContext } from "./requestContext.js";
+
+/**
+ * Collection access keys (/v1/admin/collections/:id/access-keys, /v1/admin/access-keys/:keyId): the publishable
+ * keys apps and web pages use to read one collection through /v1/rag. Every rule lives here, so any API client
+ * (the admin panel included) gets the same result.
+ */
+
+export const MAX_ALLOWED_ORIGINS = 20;
+export const MAX_KEY_REQUESTS_PER_MINUTE = 10_000;
+
+/** A website origin as browsers send it (scheme://host[:port], no path), lower-cased; or "*" for any website. */
+export function normalizeAllowedOrigin(value: string): string | null {
+  const trimmed = value.trim();
+  if (trimmed === "*") return "*";
+  try {
+    const url = new URL(trimmed);
+    if (url.protocol !== "http:" && url.protocol !== "https:") return null;
+    if (url.username || url.password || url.search || url.hash || (url.pathname !== "/" && url.pathname !== "")) return null;
+    if (trimmed.replace(/\/$/, "").toLowerCase() !== url.origin.toLowerCase()) return null;
+    return url.origin.toLowerCase();
+  } catch {
+    return null;
+  }
+}
+
+const allowedOriginsSchema = z.array(z.string()).max(MAX_ALLOWED_ORIGINS).transform((values, ctx) => {
+  const normalized: string[] = [];
+  for (const value of values) {
+    const origin = normalizeAllowedOrigin(value);
+    if (!origin) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: `"${value}" is not a website origin: use https://example.com (scheme, host and port only) or *.`,
+      });
+      continue;
+    }
+    if (!normalized.includes(origin)) normalized.push(origin);
+  }
+  return normalized;
+});
+
+const nameSchema = z.string().trim().min(1).max(80);
+const maxRequestsSchema = z.number().int().min(0).max(MAX_KEY_REQUESTS_PER_MINUTE);
+
+const createSchema = z.object({
+  name: nameSchema,
+  allowedOrigins: allowedOriginsSchema.optional(),
+  maxRequestsPerMinute: maxRequestsSchema.optional(),
+}).strict();
+
+const updateSchema = z.object({
+  name: nameSchema.optional(),
+  allowedOrigins: allowedOriginsSchema.optional(),
+  maxRequestsPerMinute: maxRequestsSchema.optional(),
+}).strict();
+
+export type AccessKeyRouteDeps = {
+  registry: CollectionRegistry;
+  runtimeConfig: ResolvedConfig;
+  requireVisibleCollection: (context: RequestContext, collectionId: string) => Promise<RagCollection>;
+};
+
+export function serializeAccessKey(key: AccessKey) {
+  return {
+    id: key.id,
+    collectionId: key.collectionId,
+    name: key.name,
+    key: key.key,
+    allowedOrigins: key.allowedOrigins,
+    maxRequestsPerMinute: key.maxRequestsPerMinute,
+    createdBy: key.createdBy,
+    createdAt: key.createdAt,
+    updatedAt: key.updatedAt,
+    lastUsedAt: key.lastUsedAt,
+  };
+}
+
+export function registerAccessKeyRoutes(
+  router: Router,
+  deps: AccessKeyRouteDeps,
+  options: { middleware: RequestHandler[]; adminAuthEnabled: () => boolean },
+) {
+  const context = (res: Response) => res.locals.requestContext as RequestContext;
+  const serverLimit = deps.runtimeConfig.rateLimitEnabled ? deps.runtimeConfig.rateLimitMaxRequestsPerWindow : 0;
+
+  function parse<T>(schema: z.ZodType<T, z.ZodTypeDef, unknown>, body: unknown, message: string): T {
+    const parsed = schema.safeParse(body ?? {});
+    if (!parsed.success) throw new HttpError(400, "INVALID_REQUEST_BODY", message, { issues: parsed.error.issues });
+    return parsed.data;
+  }
+
+  /** Keys bypass the server's own request limit; "no limit" for a key is only allowed when the server has none. */
+  function checkLimit(maxRequestsPerMinute: number | undefined): void {
+    if (maxRequestsPerMinute === 0 && serverLimit > 0) {
+      throw new HttpError(400, "INVALID_REQUEST_BODY",
+        `maxRequestsPerMinute must be at least 1 while the server limits requests (rateLimit.maxRequestsPerMinute = ${serverLimit}).`);
+    }
+  }
+
+  /** What every key of this server is subject to. */
+  function serverWarnings(): string[] {
+    const warnings: string[] = [];
+    if (!options.adminAuthEnabled()) {
+      warnings.push("Admin auth is off: anyone who can reach this server can create and read access keys. "
+        + "Turn on admin auth before other people can reach it.");
+    }
+    if (!deps.runtimeConfig.requireAccessKey) {
+      warnings.push("This server also answers /v1/rag requests without a key (ragApi.requireAccessKey is off): "
+        + "the key limits web pages of other websites, not other clients.");
+    }
+    return warnings;
+  }
+
+  function warningsFor(key: AccessKey): string[] {
+    const warnings = serverWarnings();
+    if (key.allowedOrigins.length === 0) {
+      warnings.push("No website may use this key yet: web pages on other websites are refused until you add theirs. "
+        + "Server-side apps (curl, Python) can use it.");
+    }
+    return warnings;
+  }
+
+  async function requireKey(res: Response, keyId: string): Promise<AccessKey> {
+    const key = await deps.registry.getAccessKey(context(res), keyId);
+    if (!key) throw new HttpError(404, "ACCESS_KEY_NOT_FOUND", `Access key not found: ${keyId}`, { keyId });
+    // Changes to a key show up in its collection's activity log.
+    res.locals.collectionId = key.collectionId;
+    res.locals.auditDetails = { accessKeyId: key.id, accessKeyName: key.name };
+    return key;
+  }
+
+  router.get("/collections/:collectionId/access-keys", ...options.middleware, async (req, res, next) => {
+    try {
+      const collection = await deps.requireVisibleCollection(context(res), req.params.collectionId as string);
+      res.setHeader("Cache-Control", "no-store");
+      const keys = await deps.registry.listAccessKeys(context(res), collection.id);
+      res.json({ accessKeys: keys.map(serializeAccessKey), warnings: serverWarnings() });
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  router.post("/collections/:collectionId/access-keys", ...options.middleware, async (req, res, next) => {
+    try {
+      const input = parse(createSchema, req.body, "Invalid access key");
+      checkLimit(input.maxRequestsPerMinute);
+      const collection = await deps.requireVisibleCollection(context(res), req.params.collectionId as string);
+      res.locals.collectionId = collection.id;
+      const key = await deps.registry.createAccessKey(context(res), collection.id, {
+        name: input.name,
+        allowedOrigins: input.allowedOrigins ?? [],
+        maxRequestsPerMinute: input.maxRequestsPerMinute ?? serverLimit,
+      });
+      res.locals.auditDetails = { accessKeyId: key.id, accessKeyName: key.name };
+      res.setHeader("Cache-Control", "no-store");
+      res.status(201).json({ accessKey: serializeAccessKey(key), warnings: warningsFor(key) });
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  router.patch("/access-keys/:keyId", ...options.middleware, async (req, res, next) => {
+    try {
+      const patch = parse(updateSchema, req.body, "Invalid access key update");
+      checkLimit(patch.maxRequestsPerMinute);
+      const existing = await requireKey(res, req.params.keyId as string);
+      const key = await deps.registry.updateAccessKey(context(res), existing.id, patch);
+      res.setHeader("Cache-Control", "no-store");
+      res.json({ accessKey: serializeAccessKey(key), warnings: warningsFor(key) });
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  router.delete("/access-keys/:keyId", ...options.middleware, async (req, res, next) => {
+    try {
+      const key = await requireKey(res, req.params.keyId as string);
+      await deps.registry.deleteAccessKey(context(res), key.id);
+      res.status(204).send();
+    } catch (error) {
+      next(error);
+    }
+  });
+}

@@ -169,6 +169,14 @@ export function getHttpOperationTarget(req: Request): { operation: string; colle
       return { operation: "collection_create" };
     }
 
+    const accessKeyCreateMatch = /^\/v1\/admin\/collections\/([^/]+)\/access-keys$/.exec(req.path);
+    if (accessKeyCreateMatch) {
+      return {
+        collectionId: decodeURIComponent(accessKeyCreateMatch[1] ?? ""),
+        operation: "access_key_create",
+      };
+    }
+
     const jobCancelMatch = /^\/v1\/admin\/jobs\/([^/]+)\/cancel$/.exec(req.path);
     if (jobCancelMatch) {
       return {
@@ -195,6 +203,11 @@ export function getHttpOperationTarget(req: Request): { operation: string; colle
     }
   }
 
+  // The key's collection is set by the route (res.locals.collectionId), so the entry shows in its activity log.
+  if (req.method === "PATCH" && /^\/v1\/admin\/access-keys\/[^/]+$/.test(req.path)) {
+    return { operation: "access_key_update" };
+  }
+
   if (req.method === "PATCH" && /^\/v1\/admin\/embedding-services\/[^/]+$/.test(req.path)) {
     return { operation: "embedding_service_update" };
   }
@@ -218,6 +231,10 @@ export function getHttpOperationTarget(req: Request): { operation: string; colle
 
     if (/^\/v1\/admin\/chat-settings$/.test(req.path)) {
       return { operation: "chat_settings_reset" };
+    }
+
+    if (/^\/v1\/admin\/access-keys\/[^/]+$/.test(req.path)) {
+      return { operation: "access_key_delete" };
     }
 
     const documentMatch = /^\/v1\/admin\/collections\/([^/]+)\/files\/([^/]+)$/.exec(req.path);

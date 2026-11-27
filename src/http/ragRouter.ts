@@ -68,8 +68,12 @@ export function createRagRouter(deps: AppDependencies, runtimeConfig: ResolvedCo
   router.get("/collections", requireRegistry, async (req, res, next) => {
     try {
       const context = res.locals.requestContext as RequestContext;
-      const collections = await deps.registry!.listVisibleCollections(context);
-      
+      const visible = await deps.registry!.listVisibleCollections(context);
+      // An access key sees only its own collection.
+      const collections = context.accessKey
+        ? visible.filter((collection) => collection.id === context.accessKey!.collectionId)
+        : visible;
+
       const mapped = collections.map(mapToPublicCollectionDTO);
 
       res.json({ collections: mapped });
@@ -102,6 +106,17 @@ export function createRagRouter(deps: AppDependencies, runtimeConfig: ResolvedCo
         deps.healthChecks,
       );
 
+      // An app with an access key gets what it needs to enable its buttons; the full report (models, service
+      // addresses in messages, blockers) is for the tenant's own tools.
+      if (context.accessKey) {
+        res.json({
+          id: readiness.id,
+          status: readiness.status,
+          activeVersion: readiness.activeVersion,
+          capabilities: readiness.capabilities,
+        });
+        return;
+      }
       res.json(readiness);
     } catch (error) {
       next(error);

@@ -7,7 +7,7 @@ import multer from "multer";
 import { z } from "zod";
 import type { AppDependencies } from "../app.js";
 import { HttpError } from "./errors.js";
-import { DISTANCE_METRICS, SERVER_WIDE_SETTINGS, config, type ResolvedConfig, type ServerWideSettingKey } from "../config.js";
+import { DISTANCE_METRICS, PUBLIC_API_SETTINGS, SERVER_WIDE_SETTINGS, config, type ResolvedConfig, type ServerWideSettingKey } from "../config.js";
 import { startReindexJob } from "../indexing/jobs.js";
 import type { RequestContext } from "./requestContext.js";
 import type {
@@ -44,6 +44,7 @@ import {
 import { resolveEmbeddingTarget, serviceConnection } from "../embeddings/services.js";
 import { registerServiceConnectionRoutes, type ServiceKind } from "./serviceRoutes.js";
 import { registerChatRoutes } from "./chatRoutes.js";
+import { registerAccessKeyRoutes } from "./accessKeyRoutes.js";
 import { assertEmbeddingAvailable } from "./modelAvailability.js";
 import { deleteSourceChunks } from "../collections/chromaCollections.js";
 import {
@@ -112,6 +113,15 @@ export function changedCollectionFields(before: RagCollection, after: RagCollect
     "distanceMetric", "chromaCollectionConfiguration", "chunkSize", "chunkOverlap", "retrievalK", "retrievalDistanceThreshold",
   ];
   return fields.filter((field) => JSON.stringify(before[field] ?? null) !== JSON.stringify(after[field] ?? null));
+}
+
+/** The public RAG API settings (read-only; .env or the config file), like the server-wide limits. */
+function publicApiSettings(runtimeConfig: ResolvedConfig) {
+  const values = { requireAccessKey: runtimeConfig.requireAccessKey, publicBaseUrl: runtimeConfig.publicBaseUrl };
+  return Object.fromEntries(PUBLIC_API_SETTINGS.map((setting) => [
+    setting.key,
+    { value: values[setting.key], source: runtimeConfig.publicApiSources[setting.key], env: setting.env },
+  ])) as { requireAccessKey: { value: boolean; source: string; env: string }; publicBaseUrl: { value: string; source: string; env: string } };
 }
 
 function serializeJob(
@@ -599,6 +609,14 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
     healthChecks: deps.healthChecks,
   }, { middleware: [requireRegistry], adminAuthEnabled });
 
+  // ---- Collection access keys (/v1/admin/collections/:id/access-keys, /v1/admin/access-keys/:keyId) ----
+
+  registerAccessKeyRoutes(router, {
+    registry: deps.registry!,
+    runtimeConfig,
+    requireVisibleCollection,
+  }, { middleware: [requireRegistry], adminAuthEnabled });
+
   /**
    * The embedding service a new openai-compatible collection gets when the request names none: "server" when
    * configured, else the tenant's only service. null when the client must choose (several services) or when
@@ -743,6 +761,7 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
         distanceMetrics: [...DISTANCE_METRICS],
         servicePresets: SERVICE_PRESETS,
         limits: serverWideLimits(runtimeConfig),
+        publicApi: publicApiSettings(runtimeConfig),
       });
     } catch (error) {
       next(error);

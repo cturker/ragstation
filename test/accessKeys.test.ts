@@ -1,0 +1,386 @@
+import assert from "node:assert/strict";
+import type { Server } from "node:http";
+import type { AddressInfo } from "node:net";
+import { afterEach, describe, it } from "node:test";
+import { hashPassword } from "../src/admin/passwordHash.js";
+import { createApp } from "../src/app.js";
+import { requireVisibleRagCollection } from "../src/collections/resolveReadableCollection.js";
+import { createSqliteCollectionRegistry } from "../src/collections/sqliteRegistry.js";
+import type { CollectionRegistry, RagCollection } from "../src/collections/types.js";
+import { config, type ResolvedConfig } from "../src/config.js";
+import { DEFAULT_BUILTIN_EMBEDDING_MODEL } from "../src/embeddings/models.js";
+import { normalizeAllowedOrigin } from "../src/http/accessKeyRoutes.js";
+import { createAdminAuthService } from "../src/http/adminAuth.js";
+import type { RequestContext } from "../src/http/requestContext.js";
+import { isOriginAllowed, isSameOrigin } from "../src/http/ragAccess.js";
+import type { IndexJobRunner } from "../src/indexing/jobRunner.js";
+import type { OperationalLogEvent } from "../src/observability/logger.js";
+
+const stubJobRunner = { start: () => {}, abort: async () => {}, drain: async () => {}, shutdown: async () => {} } as unknown as IndexJobRunner;
+const tenantA: RequestContext = { tenantId: "tenant-a", userId: "admin", requestId: "r" };
+const tenantB: RequestContext = { tenantId: "tenant-b", userId: "admin", requestId: "r" };
+const SITE = "https://shop.example.com";
+
+const authConfig = (passwordHash: string): ResolvedConfig["adminAuth"] => ({
+  enabled: true,
+  cookieName: "rag_admin_session",
+  sessionTtlMs: 60_000,
+  actionTokenTtlMs: 30_000,
+  sessionSecretEnvVar: "RAG_ADMIN_SESSION_SECRET",
+  users: [
+    { username: "viewer", passwordHash, role: "viewer", tenantId: "tenant-a" },
+    { username: "operator", passwordHash, role: "operator", tenantId: "tenant-a" },
+    { username: "admin", passwordHash, role: "admin", tenantId: "tenant-a" },
+  ],
+});
+
+const builtinCollection = (displayName: string) => ({
+  displayName,
+  embeddingProvider: "builtin" as const,
+  embeddingModel: DEFAULT_BUILTIN_EMBEDDING_MODEL,
+  distanceMetric: "l2" as const,
+  chunkSize: 500,
+  chunkOverlap: 100,
+  retrievalK: 5,
+  retrievalDistanceThreshold: 1,
+});
+
+describe("collection access keys in the registry", () => {
+  it("creates, lists, updates, finds and deletes keys per tenant; deleting the collection deletes its keys", async () => {
+    const registry = createSqliteCollectionRegistry({ dbPath: ":memory:" });
+    const collection = await registry.createCollection(tenantA, builtinCollection("Docs"));
+    const key = await registry.createAccessKey(tenantA, collection.id, { name: "Shop", allowedOrigins: [SITE], maxRequestsPerMinute: 60 });
+    assert.match(key.key, /^rsk_[A-Za-z0-9_-]{43}$/);
+    assert.match(key.id, /^ak_[0-9a-f]{16}$/);
+    assert.deepEqual(key.allowedOrigins, [SITE]);
+    assert.equal(key.lastUsedAt, null);
+
+    assert.deepEqual((await registry.listAccessKeys(tenantA, collection.id)).map((k) => k.id), [key.id]);
+    assert.deepEqual(await registry.listAccessKeys(tenantB, collection.id), [], "another tenant sees none");
+    assert.equal(await registry.getAccessKey(tenantB, key.id), null);
+    await assert.rejects(() => registry.createAccessKey(tenantB, collection.id, { name: "x", allowedOrigins: [], maxRequestsPerMinute: 1 }));
+
+    const updated = await registry.updateAccessKey(tenantA, key.id, { name: "Shop 2", allowedOrigins: [], maxRequestsPerMinute: 5 });
+    assert.equal(updated.name, "Shop 2");
+    assert.deepEqual(updated.allowedOrigins, []);
+    assert.equal(updated.key, key.key, "the secret never changes");
+
+    assert.equal((await registry.findAccessKeyBySecret(key.key))?.id, key.id);
+    assert.equal(await registry.findAccessKeyBySecret("rsk_unknown"), null);
+    await registry.touchAccessKey(key.id, "2026-11-27T10:00:00.000Z");
+    assert.equal((await registry.getAccessKey(tenantA, key.id))?.lastUsedAt, "2026-11-27T10:00:00.000Z");
+
+    const second = await registry.createAccessKey(tenantA, collection.id, { name: "App", allowedOrigins: [], maxRequestsPerMinute: 60 });
+    await registry.deleteAccessKey(tenantA, second.id);
+    await assert.rejects(() => registry.deleteAccessKey(tenantA, second.id));
+
+    await registry.deleteCollection(tenantA, collection.id);
+    assert.equal(await registry.findAccessKeyBySecret(key.key), null, "a deleted collection's keys stop working");
+    registry.close?.();
+  });
+});
+
+describe("allowed origins and same-origin checks", () => {
+  it("normalizes website origins and rejects anything else", () => {
+    assert.equal(normalizeAllowedOrigin("https://Shop.Example.com/"), "https://shop.example.com");
+    assert.equal(normalizeAllowedOrigin("http://localhost:3040"), "http://localhost:3040");
+    assert.equal(normalizeAllowedOrigin(" * "), "*");
+    for (const bad of ["shop.example.com", "https://shop.example.com/path", "ftp://x.com", "https://x.com/?a=1", "https://u@x.com", "null"]) {
+      assert.equal(normalizeAllowedOrigin(bad), null, bad);
+    }
+  });
+
+  it("matches a page's origin against the request host or the public address, and keys against their websites", () => {
+    assert.equal(isSameOrigin("http://localhost:3010", "localhost:3010", ""), true);
+    assert.equal(isSameOrigin("https://rag.example.com", "127.0.0.1:3010", "https://rag.example.com"), true);
+    assert.equal(isSameOrigin("https://evil.example.com", "localhost:3010", "https://rag.example.com"), false);
+    assert.equal(isSameOrigin("null", "localhost:3010", ""), false);
+    assert.equal(isOriginAllowed({ allowedOrigins: [SITE] }, "https://SHOP.example.com"), true);
+    assert.equal(isOriginAllowed({ allowedOrigins: [SITE] }, "https://other.example.com"), false);
+    assert.equal(isOriginAllowed({ allowedOrigins: ["*"] }, "null"), true);
+    assert.equal(isOriginAllowed({ allowedOrigins: [] }, SITE), false);
+  });
+});
+
+describe("the public RAG API with access keys", () => {
+  let server: Server | undefined;
+  let registry: CollectionRegistry | undefined;
+  let baseUrl = "";
+  let logs: OperationalLogEvent[] = [];
+
+  afterEach(async () => {
+    if (server) {
+      server.closeAllConnections?.();
+      await new Promise<void>((resolve) => server!.close(() => resolve()));
+      server = undefined;
+    }
+    registry?.close?.();
+    registry = undefined;
+    logs = [];
+  });
+
+  async function start(options: { overrides?: Partial<ResolvedConfig>; adminAuth?: boolean } = {}) {
+    registry = createSqliteCollectionRegistry({ dbPath: ":memory:" });
+    const adminAuthConfig = options.adminAuth ? authConfig(await hashPassword("secret")) : undefined;
+    const runtimeConfig: ResolvedConfig = {
+      ...config,
+      chat: { ...config.chat, enabled: false, baseUrl: "", model: "" },
+      ...(adminAuthConfig ? { adminAuth: adminAuthConfig } : {}),
+      ...(options.overrides ?? {}),
+    };
+    const adminAuth = adminAuthConfig
+      ? createAdminAuthService({ config: adminAuthConfig, env: { RAG_ADMIN_SESSION_SECRET: "session-secret" } })
+      : undefined;
+    const reg = registry;
+    const app = createApp({
+      runtimeConfig,
+      registry: reg,
+      jobRunner: stubJobRunner,
+      adminAuth,
+      logEvent: (event) => { logs.push(event); },
+      ragHandlers: {
+        resolveReadableCollection: async (req) =>
+          requireVisibleRagCollection(reg, req.res!.locals.requestContext as RequestContext, req.params.collectionId as string),
+        retrieveSources: async () => ({ distanceScoreThreshold: 1, sources: [{ content: "Answer text", sourcePath: "data/collections/x/a.md", distanceScore: 0.2 }] }),
+      },
+      healthChecks: {
+        checkChromaHealth: async () => ({ ok: true, latencyMs: 0, details: { reachable: true, collectionReadable: true } }),
+        checkEmbeddingTarget: async (_config, target) => ({
+          provider: "builtin", model: target.model, configured: true, supported: true, downloaded: true, ok: true, latencyMs: 0,
+        }),
+        checkChatProvider: async () => ({ configured: false, baseUrl: null, model: null, reachable: false, authOk: false, modelListed: "unknown", ok: false, latencyMs: 0 }),
+      },
+    });
+    await new Promise<void>((resolve) => { server = app.listen(0, () => resolve()); });
+    baseUrl = `http://127.0.0.1:${(server!.address() as AddressInfo).port}`;
+    return { registry: reg, runtimeConfig };
+  }
+
+  async function call(method: string, path: string, options: { body?: unknown; headers?: Record<string, string> } = {}) {
+    const response = await fetch(`${baseUrl}${path}`, {
+      method,
+      headers: { ...(options.body !== undefined ? { "content-type": "application/json" } : {}), ...(options.headers ?? {}) },
+      body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+    });
+    const text = await response.text();
+    let body: any = text;
+    try { body = text ? JSON.parse(text) : null; } catch { /* not JSON */ }
+    return { status: response.status, headers: response.headers, body };
+  }
+
+  async function seed(reg: CollectionRegistry, options: { allowedOrigins?: string[]; maxRequestsPerMinute?: number } = {}) {
+    const own = await reg.createCollection(tenantA, builtinCollection("Docs"));
+    await reg.updateCollection(tenantA, own.id, { status: "ready", activePhysicalCollection: "phys_own", activeVersion: "v1", activeEmbeddingProvider: "builtin", activeEmbeddingModel: DEFAULT_BUILTIN_EMBEDDING_MODEL });
+    const other = await reg.createCollection(tenantA, builtinCollection("Other"));
+    const foreign = await reg.createCollection(tenantB, builtinCollection("Foreign"));
+    const key = await reg.createAccessKey(tenantA, own.id, {
+      name: "Shop",
+      allowedOrigins: options.allowedOrigins ?? [SITE],
+      maxRequestsPerMinute: options.maxRequestsPerMinute ?? 60,
+    });
+    return { own: own as RagCollection, other, foreign, key, bearer: { authorization: `Bearer ${key.key}` } };
+  }
+
+  it("a key reads only its collection, as its tenant, whatever the headers say", async () => {
+    const { registry: reg } = await start();
+    const { own, other, foreign, bearer } = await seed(reg);
+
+    const list = await call("GET", "/v1/rag/collections", { headers: { ...bearer, "x-tenant-id": "tenant-b" } });
+    assert.equal(list.status, 200);
+    assert.deepEqual(list.body.collections.map((c: any) => c.id), [own.id]);
+
+    const retrieve = await call("POST", `/v1/rag/collections/${own.id}/retrieve`, { body: { question: "q" }, headers: bearer });
+    assert.equal(retrieve.status, 200);
+    assert.equal(retrieve.body.sources[0].content, "Answer text");
+
+    for (const id of [other.id, foreign.id, "col_missing"]) {
+      const denied = await call("POST", `/v1/rag/collections/${id}/retrieve`, { body: { question: "q" }, headers: bearer });
+      assert.equal(denied.status, 404, id);
+      assert.equal(denied.body.code, "COLLECTION_NOT_FOUND");
+    }
+
+    const ready = await call("GET", `/v1/rag/collections/${own.id}/ready`, { headers: bearer });
+    assert.equal(ready.status, 200);
+    assert.deepEqual(Object.keys(ready.body).sort(), ["activeVersion", "capabilities", "id", "status"], "a key gets the short readiness");
+    assert.equal(ready.body.capabilities.retrieve, true);
+
+    const wrong = await call("GET", "/v1/rag/collections", { headers: { authorization: "Bearer rsk_not-a-key" } });
+    assert.equal(wrong.status, 401);
+    assert.equal(wrong.body.code, "ACCESS_KEY_INVALID");
+    const malformed = await call("GET", "/v1/rag/collections", { headers: { authorization: "Basic abc" } });
+    assert.equal(malformed.status, 401);
+    assert.equal(malformed.body.code, "ACCESS_KEY_INVALID");
+  });
+
+  it("a deleted key stops working at once and lastUsedAt records use", async () => {
+    const { registry: reg } = await start();
+    const { own, key, bearer } = await seed(reg);
+    assert.equal((await call("GET", `/v1/rag/collections/${own.id}`, { headers: bearer })).status, 200);
+    assert.ok((await reg.getAccessKey(tenantA, key.id))?.lastUsedAt);
+    await reg.deleteAccessKey(tenantA, key.id);
+    const after = await call("GET", `/v1/rag/collections/${own.id}`, { headers: bearer });
+    assert.equal(after.status, 401);
+  });
+
+  it("CORS: preflights for keys, the key's websites only, and no keyless requests from other websites", async () => {
+    const { registry: reg } = await start();
+    const { own, bearer } = await seed(reg);
+    const url = `/v1/rag/collections/${own.id}/retrieve`;
+
+    const preflight = await call("OPTIONS", url, { headers: { origin: SITE, "access-control-request-method": "POST", "access-control-request-headers": "authorization,content-type" } });
+    assert.equal(preflight.status, 204);
+    assert.equal(preflight.headers.get("access-control-allow-origin"), SITE);
+    assert.match(preflight.headers.get("access-control-allow-headers") ?? "", /Authorization/);
+    assert.equal(preflight.headers.get("access-control-allow-credentials"), null);
+
+    const keylessPreflight = await call("OPTIONS", url, { headers: { origin: SITE, "access-control-request-method": "POST", "access-control-request-headers": "content-type" } });
+    assert.equal(keylessPreflight.status, 204);
+    assert.equal(keylessPreflight.headers.get("access-control-allow-origin"), null, "no key, no CORS");
+
+    const allowed = await call("POST", url, { body: { question: "q" }, headers: { ...bearer, origin: SITE } });
+    assert.equal(allowed.status, 200);
+    assert.equal(allowed.headers.get("access-control-allow-origin"), SITE);
+    assert.match(allowed.headers.get("access-control-expose-headers") ?? "", /X-Request-Id/);
+    assert.equal(allowed.headers.get("access-control-allow-credentials"), null);
+
+    const badBody = await call("POST", url, { body: { question: "q", k: 99 }, headers: { ...bearer, origin: SITE } });
+    assert.equal(badBody.status, 400);
+    assert.equal(badBody.headers.get("access-control-allow-origin"), SITE, "errors after the key check are readable too");
+
+    const otherSite = await call("POST", url, { body: { question: "q" }, headers: { ...bearer, origin: "https://evil.example.com" } });
+    assert.equal(otherSite.status, 403);
+    assert.equal(otherSite.body.code, "ACCESS_KEY_ORIGIN_NOT_ALLOWED");
+    assert.equal(otherSite.headers.get("access-control-allow-origin"), "https://evil.example.com", "the reason is readable");
+
+    const keyless = await call("POST", url, { body: { question: "q" }, headers: { origin: SITE } });
+    assert.equal(keyless.status, 403);
+    assert.equal(keyless.body.code, "ACCESS_KEY_REQUIRED");
+
+    const ownPage = await call("POST", url, { body: { question: "q" }, headers: { origin: baseUrl, "x-tenant-id": "tenant-a" } });
+    assert.equal(ownPage.status, 200, "the server's own pages work without a key");
+    assert.equal(ownPage.headers.get("access-control-allow-origin"), null);
+
+    const noOrigin = await call("POST", url, { body: { question: "q" }, headers: bearer });
+    assert.equal(noOrigin.status, 200, "apps without an Origin need only the key");
+  });
+
+  it("a key's requests share its own limit (reads included) that headers cannot reach", async () => {
+    const { registry: reg } = await start();
+    const { own, key, bearer } = await seed(reg, { maxRequestsPerMinute: 2 });
+
+    assert.equal((await call("GET", `/v1/rag/collections/${own.id}/ready`, { headers: bearer })).status, 200);
+    // Another user with the key's tenant and a look-alike user id uses its own bucket.
+    assert.equal((await call("POST", `/v1/rag/collections/${own.id}/retrieve`, { body: { question: "q" }, headers: { "x-tenant-id": "tenant-a", "x-user-id": `access-key:${key.id}` } })).status, 200);
+    assert.equal((await call("POST", `/v1/rag/collections/${own.id}/retrieve`, { body: { question: "q" }, headers: { ...bearer, "x-user-id": "someone-else" } })).status, 200);
+    const limited = await call("GET", "/v1/rag/collections", { headers: bearer });
+    assert.equal(limited.status, 429);
+    assert.equal(limited.headers.get("x-ratelimit-limit"), "2");
+    assert.ok(limited.headers.get("retry-after"));
+  });
+
+  it("requireAccessKey: keyless requests need an admin session, and /ready keeps the tenant report for sessions", async () => {
+    const { registry: reg } = await start({ adminAuth: true, overrides: { requireAccessKey: true } });
+    const { own, bearer } = await seed(reg);
+
+    const keyless = await call("GET", "/v1/rag/collections", { headers: { "x-tenant-id": "tenant-a" } });
+    assert.equal(keyless.status, 401);
+    assert.equal(keyless.body.code, "ACCESS_KEY_REQUIRED");
+    assert.equal((await call("GET", "/v1/rag/collections", { headers: bearer })).status, 200);
+
+    const login = await call("POST", "/v1/admin/auth/login", { body: { username: "viewer", password: "secret" } });
+    const cookie = (login.headers.get("set-cookie") ?? "").split(";")[0]!;
+    const withSession = await call("GET", "/v1/rag/collections", { headers: { cookie, "x-tenant-id": "tenant-b" } });
+    assert.equal(withSession.status, 200);
+    assert.deepEqual(withSession.body.collections.map((c: any) => c.id).sort(), [own.id, (await reg.listVisibleCollections(tenantA)).find((c) => c.id !== own.id)!.id].sort(), "the session's tenant, not the header's");
+
+    const anonymousReady = await call("GET", "/ready?details=true");
+    assert.deepEqual(Object.keys(anonymousReady.body).sort(), ["message", "ready", "status"]);
+    const sessionReady = await call("GET", "/ready", { headers: { cookie } });
+    assert.ok(sessionReady.body.config, "an admin session gets the full summary");
+  });
+
+  it("refuses to start with requireAccessKey while admin auth is off", () => {
+    assert.throws(
+      () => createApp({ runtimeConfig: { ...config, requireAccessKey: true, adminAuth: { ...config.adminAuth, enabled: false } } }),
+      /requireAccessKey.*adminAuth/,
+    );
+  });
+
+  it("admin API: only admins manage keys, with action tokens, validation, no-store and activity log entries", async () => {
+    await start({ adminAuth: true });
+    const login = async (username: string) => {
+      const response = await call("POST", "/v1/admin/auth/login", { body: { username, password: "secret" } });
+      return (response.headers.get("set-cookie") ?? "").split(";")[0]!;
+    };
+    const token = async (cookie: string, method: string, path: string) =>
+      (await call("POST", "/v1/admin/auth/action-token", { body: { method, path }, headers: { cookie } })).body.actionToken as string;
+    const collection = await registry!.createCollection(tenantA, builtinCollection("Docs"));
+    const listPath = `/v1/admin/collections/${collection.id}/access-keys`;
+
+    for (const role of ["viewer", "operator"]) {
+      const cookie = await login(role);
+      assert.equal((await call("GET", listPath, { headers: { cookie } })).status, 403, role);
+    }
+
+    const admin = await login("admin");
+    const noToken = await call("POST", listPath, { body: { name: "Shop" }, headers: { cookie: admin } });
+    assert.equal(noToken.status, 403);
+
+    const invalid = await call("POST", listPath, {
+      body: { name: "Shop", allowedOrigins: ["shop.example.com"] },
+      headers: { cookie: admin, "x-admin-action-token": await token(admin, "POST", listPath) },
+    });
+    assert.equal(invalid.status, 400);
+    assert.equal(invalid.body.code, "INVALID_REQUEST_BODY");
+
+    const unlimited = await call("POST", listPath, {
+      body: { name: "Shop", maxRequestsPerMinute: 0 },
+      headers: { cookie: admin, "x-admin-action-token": await token(admin, "POST", listPath) },
+    });
+    assert.equal(unlimited.status, 400, "no unlimited key while the server limits requests");
+
+    const created = await call("POST", listPath, {
+      body: { name: "Shop", allowedOrigins: ["https://Shop.example.com/", SITE] },
+      headers: { cookie: admin, "x-admin-action-token": await token(admin, "POST", listPath) },
+    });
+    assert.equal(created.status, 201);
+    assert.equal(created.headers.get("cache-control"), "no-store");
+    assert.deepEqual(created.body.accessKey.allowedOrigins, [SITE], "normalized and de-duplicated");
+    assert.equal(created.body.accessKey.maxRequestsPerMinute, config.rateLimitMaxRequestsPerWindow);
+    assert.match(created.body.accessKey.key, /^rsk_/);
+    const keyId = created.body.accessKey.id as string;
+
+    const listed = await call("GET", listPath, { headers: { cookie: admin } });
+    assert.equal(listed.headers.get("cache-control"), "no-store");
+    assert.equal(listed.body.accessKeys[0].key, created.body.accessKey.key);
+
+    const keyPath = `/v1/admin/access-keys/${keyId}`;
+    const patched = await call("PATCH", keyPath, {
+      body: { allowedOrigins: [] },
+      headers: { cookie: admin, "x-admin-action-token": await token(admin, "PATCH", keyPath) },
+    });
+    assert.equal(patched.status, 200);
+    assert.ok(patched.body.warnings.some((w: string) => /No website may use this key/.test(w)));
+
+    const deleted = await call("DELETE", keyPath, { headers: { cookie: admin, "x-admin-action-token": await token(admin, "DELETE", keyPath) } });
+    assert.equal(deleted.status, 204);
+    const missing = await call("DELETE", keyPath, { headers: { cookie: admin, "x-admin-action-token": await token(admin, "DELETE", keyPath) } });
+    assert.equal(missing.status, 404);
+    assert.equal(missing.body.code, "ACCESS_KEY_NOT_FOUND");
+
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const entries = logs.filter((event) => event.operation.startsWith("access_key_") && event.status === "succeeded");
+    assert.deepEqual(entries.map((event) => event.operation), ["access_key_create", "access_key_update", "access_key_delete"]);
+    assert.ok(entries.every((event) => event.collectionId === collection.id), "every entry belongs to the collection's activity log");
+    assert.equal(entries[1]!.details?.accessKeyId, keyId);
+  });
+
+  it("server-info names the public API settings and where they come from", async () => {
+    await start({ overrides: { publicBaseUrl: "https://rag.example.com", publicApiSources: { requireAccessKey: "default", publicBaseUrl: "env" } } });
+    const info = await call("GET", "/v1/admin/server-info");
+    assert.deepEqual(info.body.publicApi, {
+      requireAccessKey: { value: false, source: "default", env: "RAG_REQUIRE_ACCESS_KEY" },
+      publicBaseUrl: { value: "https://rag.example.com", source: "env", env: "RAG_PUBLIC_BASE_URL" },
+    });
+  });
+});

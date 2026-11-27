@@ -65,6 +65,10 @@ services:
       RAG_QUEUE_TIMEOUT_MS: ${RAG_QUEUE_TIMEOUT_MS:-}
       RAG_MAX_CONCURRENT_INDEX_JOBS: ${RAG_MAX_CONCURRENT_INDEX_JOBS:-}
       RAG_RATE_LIMIT_PER_MINUTE: ${RAG_RATE_LIMIT_PER_MINUTE:-}
+      # Public RAG API: the address clients use (code samples), and whether every request needs an access key
+      # (needs admin auth enabled in a mounted ./config/rag.config.yaml).
+      RAG_PUBLIC_BASE_URL: ${RAG_PUBLIC_BASE_URL:-}
+      RAG_REQUIRE_ACCESS_KEY: ${RAG_REQUIRE_ACCESS_KEY:-}
       # Only needed if you enable admin auth in config/rag.config.yaml.
       RAG_ADMIN_SESSION_SECRET: ${RAG_ADMIN_SESSION_SECRET:-}
       # Set to false to skip the sample collection on the first start.

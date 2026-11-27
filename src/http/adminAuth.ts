@@ -21,7 +21,8 @@ export type AdminCapability =
   | "bulkDeleteJobs"
   | "manageDocuments"
   | "manageEmbeddingServices"
-  | "manageChatServices";
+  | "manageChatServices"
+  | "manageAccessKeys";
 
 export type AdminSessionSummary = {
   username: string;
@@ -71,7 +72,7 @@ const OPERATOR_CAPABILITIES: AdminCapability[] = [
   "manageDocuments",
 ];
 // Embedding and chat services (and the tenant's chat choice) decide where questions and document text are
-// sent, so only admins manage them.
+// sent, and access keys open a collection to other apps and websites, so only admins manage them.
 const ADMIN_CAPABILITIES: AdminCapability[] = [
   ...OPERATOR_CAPABILITIES,
   "deleteCollection",
@@ -79,6 +80,7 @@ const ADMIN_CAPABILITIES: AdminCapability[] = [
   "bulkDeleteJobs",
   "manageEmbeddingServices",
   "manageChatServices",
+  "manageAccessKeys",
 ];
 export const defaultAdminSessionSecretFilePath = ".local/rag_admin_session.secret";
 
@@ -103,6 +105,12 @@ const ADMIN_ROUTE_PATTERNS: Array<{
   { method: "GET", pattern: /^\/v1\/admin\/collections\/[^/]+\/files\/?$/, capability: "read", actionTokenRequired: false },
   { method: "POST", pattern: /^\/v1\/admin\/collections\/[^/]+\/files\/?$/, capability: "manageDocuments", actionTokenRequired: true },
   { method: "DELETE", pattern: /^\/v1\/admin\/collections\/[^/]+\/files\/[^/]+\/?$/, capability: "manageDocuments", actionTokenRequired: true },
+  // Access keys (and code samples that show one) are admin-only; samples with a placeholder need read only.
+  { method: "GET", pattern: /^\/v1\/admin\/collections\/[^/]+\/access-keys\/?$/, capability: "manageAccessKeys", actionTokenRequired: false },
+  { method: "POST", pattern: /^\/v1\/admin\/collections\/[^/]+\/access-keys\/?$/, capability: "manageAccessKeys", actionTokenRequired: true },
+  { method: "PATCH", pattern: /^\/v1\/admin\/access-keys\/[^/]+\/?$/, capability: "manageAccessKeys", actionTokenRequired: true },
+  { method: "DELETE", pattern: /^\/v1\/admin\/access-keys\/[^/]+\/?$/, capability: "manageAccessKeys", actionTokenRequired: true },
+  { method: "GET", pattern: /^\/v1\/admin\/collections\/[^/]+\/snippets\/?$/, capability: "read", actionTokenRequired: false },
   { method: "GET", pattern: /^\/v1\/admin\/embedding-services\/?$/, capability: "read", actionTokenRequired: false },
   // A connection test only reads GET /models (like validate): no action token, but admins only.
   { method: "POST", pattern: /^\/v1\/admin\/embedding-services\/test\/?$/, capability: "manageEmbeddingServices", actionTokenRequired: false },

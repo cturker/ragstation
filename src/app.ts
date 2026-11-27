@@ -5,6 +5,7 @@ import { resolveReadableCollection } from "./collections/resolveReadableCollecti
 import { config, type ResolvedConfig } from "./config.js";
 import { errorHandler, notFoundHandler, sendErrorResponse } from "./http/errors.js";
 import { createRequestContext } from "./http/requestContext.js";
+import { createRagAccessMiddleware } from "./http/ragAccess.js";
 import { createRateLimitMiddleware, createInMemoryRequestRateLimiter, type RequestRateLimiter } from "./http/rateLimit.js";
 import { createAdminAuthService } from "./http/adminAuth.js";
 import { createAdminRouter } from "./http/adminRouter.js";
@@ -136,6 +137,12 @@ export function createApp(deps: AppDependencies = {}): Express {
     config: runtimeConfig.adminAuth,
     env: process.env,
   });
+  if (runtimeConfig.requireAccessKey && !adminAuth.isEnabled()) {
+    // With an open admin API anyone could create an access key, so requiring one would protect nothing.
+    throw new Error(
+      "ragApi.requireAccessKey (RAG_REQUIRE_ACCESS_KEY) needs adminAuth.enabled: true. Turn admin auth on, or turn requireAccessKey off.",
+    );
+  }
   app.locals.dependencies = {
     ...deps,
     runtimeConfig,
@@ -280,6 +287,8 @@ function configureApp(app: Express): void {
     res.setHeader("X-Request-Id", res.locals.requestContext.requestId);
     next();
   });
+  // Access keys and CORS of the public RAG API: before the request log, the body parser and the rate limiter.
+  app.use("/v1/rag", createRagAccessMiddleware({ registry: deps.registry, runtimeConfig, adminAuth }));
 
   app.use(createOperationalHttpLogger(logEvent));
   app.use(express.json({ limit: "1mb" }));
@@ -627,7 +636,24 @@ app.get("/ready", async (req, res) => {
   const isStrict = truthyQuery(req.query.strict);
   const wantsDetails = truthyQuery(req.query.details);
 
-  const payload = await getReadinessPayload(app.locals.dependencies?.registry, res.locals.requestContext as RequestContext);
+  let context = res.locals.requestContext as RequestContext;
+  if (runtimeConfig.requireAccessKey) {
+    // The public API is closed to anonymous callers, so is the tenant part of this report (chat model, service
+    // ids, addresses): without an admin session only the overall state is returned, for load balancers and probes.
+    const session = adminAuth?.getSessionSummaryFromRequest(req);
+    if (!session) {
+      const anonymous = await getReadinessPayload(app.locals.dependencies?.registry, { ...context, tenantId: "default" });
+      res.status(isStrict && !anonymous.ready ? 503 : 200).json({
+        status: anonymous.payload.status,
+        ready: anonymous.ready,
+        message: "Sign in to the admin panel for the full report (ragApi.requireAccessKey is on).",
+      });
+      return;
+    }
+    context = { ...context, tenantId: session.tenantId, userId: session.username };
+  }
+
+  const payload = await getReadinessPayload(app.locals.dependencies?.registry, context);
 
   res
     .status(isStrict && !payload.ready ? 503 : 200)

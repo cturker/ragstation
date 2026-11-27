@@ -8,13 +8,18 @@ import {
   type OperationalLogSink,
 } from "../observability/logger.js";
 
-export type RateLimitOperation = "query" | "retrieve" | "reindex";
+/** "read": a list, detail or ready request with an access key (only key requests limit those). */
+export type RateLimitOperation = "query" | "retrieve" | "reindex" | "read";
 
 export type RateLimitInput = {
   tenantId: string;
   userId: string;
   collectionId: string;
   operation: RateLimitOperation;
+  /** A request with a collection access key: one bucket per key, for every operation and user together. */
+  accessKeyId?: string;
+  /** The key's own limit per window (0 = none), used instead of the server's. */
+  maxRequests?: number;
   nowMs?: number;
 };
 
@@ -50,6 +55,9 @@ export function createInMemoryRequestRateLimiter(input: {
       const key = createRateLimitKey(request);
       const nowMs = request.nowMs ?? Date.now();
       const resetAtMs = nowMs + input.windowMs;
+      // An access key has its own limit, on or off whatever the server's is.
+      const limit = request.maxRequests ?? input.maxRequestsPerWindow;
+      const enabled = request.maxRequests !== undefined ? request.maxRequests > 0 : input.enabled;
 
       // Periodic pruning of expired buckets
       if (nowMs - lastPruneMs > PRUNE_INTERVAL_MS) {
@@ -61,12 +69,12 @@ export function createInMemoryRequestRateLimiter(input: {
         lastPruneMs = nowMs;
       }
 
-      if (!input.enabled) {
+      if (!enabled) {
         return {
           allowed: true,
           key,
-          limit: input.maxRequestsPerWindow,
-          remaining: input.maxRequestsPerWindow,
+          limit,
+          remaining: limit,
           resetAt: new Date(resetAtMs).toISOString(),
         };
       }
@@ -77,17 +85,17 @@ export function createInMemoryRequestRateLimiter(input: {
         return {
           allowed: true,
           key,
-          limit: input.maxRequestsPerWindow,
-          remaining: Math.max(0, input.maxRequestsPerWindow - 1),
+          limit,
+          remaining: Math.max(0, limit - 1),
           resetAt: new Date(resetAtMs).toISOString(),
         };
       }
 
-      if (bucket.count >= input.maxRequestsPerWindow) {
+      if (bucket.count >= limit) {
         return {
           allowed: false,
           key,
-          limit: input.maxRequestsPerWindow,
+          limit,
           remaining: 0,
           resetAt: new Date(bucket.resetAtMs).toISOString(),
           retryAfterMs: Math.max(0, bucket.resetAtMs - nowMs),
@@ -98,8 +106,8 @@ export function createInMemoryRequestRateLimiter(input: {
       return {
         allowed: true,
         key,
-        limit: input.maxRequestsPerWindow,
-        remaining: Math.max(0, input.maxRequestsPerWindow - bucket.count),
+        limit,
+        remaining: Math.max(0, limit - bucket.count),
         resetAt: new Date(bucket.resetAtMs).toISOString(),
       };
     },
@@ -108,6 +116,8 @@ export function createInMemoryRequestRateLimiter(input: {
 
 export function createRateLimitKey(input: RateLimitInput): string {
   // Use structured JSON to prevent collisions from separator characters like ":"
+  // An access key's bucket cannot be reached from headers: no header-built key starts with this marker.
+  if (input.accessKeyId) return JSON.stringify(["access-key", input.accessKeyId]);
   return JSON.stringify([
     input.tenantId,
     input.userId,
@@ -122,7 +132,7 @@ export function createRateLimitMiddleware(input: {
   logEvent?: OperationalLogSink;
 }): (req: Request, res: Response, next: NextFunction) => void {
   return (req, res, next) => {
-    const target = getRateLimitTarget(req);
+    const target = getRateLimitTarget(req, res);
     if (!target) {
       next();
       return;
@@ -134,6 +144,7 @@ export function createRateLimitMiddleware(input: {
       userId: context?.userId ?? "unknown",
       collectionId: target.collectionId,
       operation: target.operation,
+      ...(context?.accessKey ? { accessKeyId: context.accessKey.id, maxRequests: context.accessKey.maxRequestsPerMinute } : {}),
     });
 
     res.setHeader("X-RateLimit-Limit", String(decision.limit));
@@ -184,7 +195,16 @@ export function createRateLimitMiddleware(input: {
   };
 }
 
-function getRateLimitTarget(req: Request): { operation: RateLimitOperation; collectionId: string } | null {
+function getRateLimitTarget(req: Request, res: Response): { operation: RateLimitOperation; collectionId: string } | null {
+  // With an access key every /v1/rag request counts (lists and readiness included), against the key's limit.
+  const accessKey = (res.locals.requestContext as RequestContext | undefined)?.accessKey;
+  if (accessKey && req.path.startsWith("/v1/rag/")) {
+    const operation = getHttpOperationTarget(req)?.operation;
+    return {
+      operation: operation === "query" || operation === "retrieve" ? operation : "read",
+      collectionId: accessKey.collectionId,
+    };
+  }
   const target = getHttpOperationTarget(req);
   if (!target?.collectionId) {
     return null;

@@ -443,6 +443,31 @@ export type ChatSettings = {
   updatedAt: string;
 };
 
+/**
+ * A collection access key: lets an app read one collection through /v1/rag (list, detail, ready, retrieve, query)
+ * with `Authorization: Bearer <key>`. It is a publishable key (a web page that uses it shows it), so it is stored
+ * and shown in plain text; what protects it is its scope: one collection, read only, the websites it may be used
+ * from and its own request limit. Deleting it revokes it.
+ */
+export type AccessKey = {
+  id: string;
+  tenantId: string;
+  collectionId: string;
+  name: string;
+  key: string;
+  /** Websites (origins like https://example.com) whose pages may use the key; "*" = any. Empty = no web pages. */
+  allowedOrigins: string[];
+  /** Requests per minute with this key, for all its users together; 0 = no limit of its own. */
+  maxRequestsPerMinute: number;
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+  lastUsedAt: string | null;
+};
+
+export type CreateAccessKeyInput = { name: string; allowedOrigins: string[]; maxRequestsPerMinute: number };
+export type UpdateAccessKeyPatch = { name?: string; allowedOrigins?: string[]; maxRequestsPerMinute?: number };
+
 export interface CollectionRegistry {
   listVisibleCollections(context: RequestContext): Promise<RagCollection[]>;
   /** Every collection ever created, across tenants and including archived (deleted) ones. */
@@ -485,6 +510,18 @@ export interface CollectionRegistry {
   getChatSettings(context: RequestContext): Promise<ChatSettings | null>;
   setChatSettings(context: RequestContext, input: { serviceId: string; model: string }): Promise<ChatSettings>;
   clearChatSettings(context: RequestContext): Promise<void>;
+  /** The access keys of a collection of the tenant, oldest first. */
+  listAccessKeys(context: RequestContext, collectionId: string): Promise<AccessKey[]>;
+  /** One of the tenant's access keys, or null. */
+  getAccessKey(context: RequestContext, keyId: string): Promise<AccessKey | null>;
+  createAccessKey(context: RequestContext, collectionId: string, input: CreateAccessKeyInput): Promise<AccessKey>;
+  updateAccessKey(context: RequestContext, keyId: string, patch: UpdateAccessKeyPatch): Promise<AccessKey>;
+  /** Deletes (revokes) a key; throws when the tenant has no such key. */
+  deleteAccessKey(context: RequestContext, keyId: string): Promise<void>;
+  /** The key with this secret, of any tenant (only for authenticating /v1/rag requests), or null. */
+  findAccessKeyBySecret(secret: string): Promise<AccessKey | null>;
+  /** Records that a key was used (lastUsedAt). */
+  touchAccessKey(keyId: string, at: string): Promise<void>;
   /** Records that documents were uploaded; cleared when the next index job succeeds. */
   markDocumentsChanged(context: RequestContext, collectionId: string): Promise<void>;
   updateCollection(

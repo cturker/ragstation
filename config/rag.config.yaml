@@ -4,6 +4,9 @@
 server:
   # HTTP port of the API and the admin panel.
   port: 3010
+  # Address clients reach this server at (e.g. https://rag.example.com behind a proxy), used in the generated code
+  # samples; empty = taken from each request (RAG_PUBLIC_BASE_URL).
+  publicBaseUrl: ""
 
 registry:
   # SQLite file with collections, jobs and logs.
@@ -98,6 +101,12 @@ adminAuth:
 observability:
   # Delete operational/audit log entries older than this many days; null = keep all.
   logRetentionDays: null
+
+# Public RAG API (/v1/rag).
+ragApi:
+  # Every request needs a collection access key or an admin session (RAG_REQUIRE_ACCESS_KEY). Needs adminAuth
+  # enabled. false: requests without a key use the x-tenant-id header.
+  requireAccessKey: false
 
 sampleCollection:
   # On the very first start, create and index a "Sample documents" collection.

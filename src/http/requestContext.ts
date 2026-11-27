@@ -5,6 +5,11 @@ export type RequestContext = {
   requestId: string;
   tenantId: string;
   userId: string;
+  /**
+   * Set only by the /v1/rag access layer for a request with a valid collection access key (never from a header):
+   * the request may read only this collection, and its rate limit is the key's.
+   */
+  accessKey?: { id: string; collectionId: string; maxRequestsPerMinute: number };
 };
 
 function readHeaderValue(value: string | string[] | undefined): string | undefined {

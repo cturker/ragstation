@@ -87,6 +87,17 @@ function isEmptyOrUrl(value: string): boolean {
   return value === "" || z.string().url().safeParse(value).success;
 }
 
+/** Empty, or an http(s) URL without a query or fragment (the address clients use to reach this server). */
+function isEmptyOrHttpBaseUrl(value: string): boolean {
+  if (value === "") return true;
+  try {
+    const url = new URL(value);
+    return (url.protocol === "http:" || url.protocol === "https:") && !url.search && !url.hash && !url.username;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Embedding provider and model used as the default for NEW collections. Each collection stores its own
  * provider and model; changing this never touches existing collections.
@@ -128,6 +139,13 @@ const embeddingSchema = z.object({
 export const configSchema = z.object({
   server: z.object({
     port: z.number().int().positive().default(3010),
+    /**
+     * The address clients reach this server at (e.g. https://rag.example.com behind a proxy), used in the generated
+     * code samples and to recognise the server's own pages. Empty: taken from each request's Host header.
+     */
+    publicBaseUrl: z.string().trim().default("").refine(isEmptyOrHttpBaseUrl, {
+      message: "must be empty or an http(s) URL like https://rag.example.com (no query or fragment)",
+    }),
   }).strict().default({}),
   registry: z.object({
     path: z.string().trim().min(1).default("data/registry.sqlite"),
@@ -169,6 +187,14 @@ export const configSchema = z.object({
     /** Delete operational log entries (which also feed the audit log) older than this many days; unset = keep all. */
     logRetentionDays: z.number().int().positive().nullable().default(null),
   }).strict().optional(),
+  /** The public RAG API (/v1/rag). */
+  ragApi: z.object({
+    /**
+     * Every /v1/rag request needs a collection access key (or an admin session). Needs adminAuth.enabled: with an
+     * open admin API anyone could create a key. Off: requests without a key use the x-tenant-id header.
+     */
+    requireAccessKey: z.boolean().default(false),
+  }).strict().default({}),
   /** On the very first start (no collection ever created), create and index a sample collection. */
   sampleCollection: z.object({
     enabled: z.boolean().default(true),
@@ -378,6 +404,11 @@ export function resolveConfig(
     /** Folder that relative paths resolve against and that stored paths are made relative to. */
     projectRoot: cwd,
     port: rawConfig.server.port,
+    /** "" or the server's public address without a trailing slash. */
+    publicBaseUrl: rawConfig.server.publicBaseUrl.replace(/\/+$/, ""),
+    requireAccessKey: rawConfig.ragApi.requireAccessKey,
+    /** Where the public API settings come from (GET /v1/admin/server-info). */
+    publicApiSources: resolvePublicApiSources(options.fileConfig, options.env ?? process.env),
     registryPath: path.resolve(cwd, rawConfig.registry.path),
     chromaUrl: rawConfig.chroma.url,
     embedding: resolveEmbeddingConfig(rawConfig.embedding, cwd, options),
@@ -426,6 +457,8 @@ export const UPLOADS_DIR = "data/collections";
  */
 export const CONFIG_ENV_OVERRIDES = [
   { env: "RAG_PORT", path: ["server", "port"], type: "integer" },
+  { env: "RAG_PUBLIC_BASE_URL", path: ["server", "publicBaseUrl"], type: "string" },
+  { env: "RAG_REQUIRE_ACCESS_KEY", path: ["ragApi", "requireAccessKey"], type: "boolean" },
   { env: "RAG_REGISTRY_PATH", path: ["registry", "path"], type: "string" },
   { env: "RAG_CHROMA_URL", path: ["chroma", "url"], type: "string" },
   { env: "RAG_EMBEDDING_PROVIDER", path: ["embedding", "provider"], type: "string" },
@@ -505,13 +538,33 @@ export type ServerWideSettingKey = (typeof SERVER_WIDE_SETTINGS)[number]["key"];
 export type SettingSource = "default" | "config" | "env";
 
 /** env when the variable is set (non-empty), else config when the file has the key, else default. */
+function settingSource(fileConfig: unknown, env: NodeJS.ProcessEnv, settingPath: readonly [string, string], envName: string): SettingSource {
+  const [section, key] = settingPath;
+  const sectionValue = fileConfig && typeof fileConfig === "object" ? (fileConfig as Record<string, unknown>)[section] : undefined;
+  const inFile = Boolean(sectionValue && typeof sectionValue === "object" && key in (sectionValue as Record<string, unknown>));
+  return env[envName]?.trim() ? "env" : inFile ? "config" : "default";
+}
+
 export function resolveSettingSources(fileConfig: unknown, env: NodeJS.ProcessEnv): Record<ServerWideSettingKey, SettingSource> {
   const sources = {} as Record<ServerWideSettingKey, SettingSource>;
   for (const setting of SERVER_WIDE_SETTINGS) {
-    const [section, key] = setting.path;
-    const sectionValue = fileConfig && typeof fileConfig === "object" ? (fileConfig as Record<string, unknown>)[section] : undefined;
-    const inFile = Boolean(sectionValue && typeof sectionValue === "object" && key in (sectionValue as Record<string, unknown>));
-    sources[setting.key] = env[setting.env]?.trim() ? "env" : inFile ? "config" : "default";
+    sources[setting.key] = settingSource(fileConfig, env, setting.path, setting.env);
+  }
+  return sources;
+}
+
+/** The public RAG API settings, shown read-only in GET /v1/admin/server-info (publicApi). */
+export const PUBLIC_API_SETTINGS = [
+  { key: "requireAccessKey", path: ["ragApi", "requireAccessKey"], env: "RAG_REQUIRE_ACCESS_KEY" },
+  { key: "publicBaseUrl", path: ["server", "publicBaseUrl"], env: "RAG_PUBLIC_BASE_URL" },
+] as const;
+
+export type PublicApiSettingKey = (typeof PUBLIC_API_SETTINGS)[number]["key"];
+
+function resolvePublicApiSources(fileConfig: unknown, env: NodeJS.ProcessEnv): Record<PublicApiSettingKey, SettingSource> {
+  const sources = {} as Record<PublicApiSettingKey, SettingSource>;
+  for (const setting of PUBLIC_API_SETTINGS) {
+    sources[setting.key] = settingSource(fileConfig, env, setting.path, setting.env);
   }
   return sources;
 }

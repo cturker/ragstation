@@ -204,6 +204,13 @@ describe("indexing jobs", () => {
       getChatSettings: async () => null,
       setChatSettings: async () => { throw new Error("not used"); },
       clearChatSettings: async () => {},
+      listAccessKeys: async () => [],
+      getAccessKey: async () => null,
+      createAccessKey: async () => { throw new Error("not used"); },
+      updateAccessKey: async () => { throw new Error("not used"); },
+      deleteAccessKey: async () => {},
+      findAccessKeyBySecret: async () => null,
+      touchAccessKey: async () => {},
       getVisibleCollection: async () => ({
         id: "col-1",
         tenantId: "tenant-x",
