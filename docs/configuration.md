@@ -34,9 +34,9 @@ collectionDefaults:                 # defaults for new collections (their docume
   distanceMetric: l2                # l2 | cosine | ip
   chunkSize: 500                    # characters
   chunkOverlap: 200                 # must be smaller than chunkSize
-  retrievalK: 5
+  retrievalK: 5                     # results per search, 1-50
   retrievalDistanceThreshold: 1.2   # chunks farther than this are dropped
-  timeoutMs: 180000
+  timeoutMs: 180000                 # per step of a retrieve/query (Chroma check, embedding, search, answer)
 readiness:
   timeoutMs: 30000
   embeddingProbeText: Hello         # onboarding's test embedding

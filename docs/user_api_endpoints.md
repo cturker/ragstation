@@ -15,7 +15,7 @@ This file documents the endpoints that third-party user-facing frontends will us
 | --- | --- | --- | --- |
 | `x-tenant-id` | No | `default` | Tenant scoping |
 | `x-user-id` | No | `local-dev` | Per-user tracking and rate limiting |
-| `x-request-id` | No | Generated UUID | Traceability in logs and error responses |
+| `x-request-id` | No | Generated UUID | Traceability in logs and error responses; every response returns it in the `X-Request-Id` header |
 
 ## System Endpoints
 
@@ -54,7 +54,7 @@ Example response:
   "status": "ok",
   "alive": true,
   "version": "0.1.0",
-  "port": 3000,
+  "port": 3010,
   "uptimeSec": 123.45,
   "timestamp": "2026-06-27T20:00:00.000Z"
 }
@@ -98,7 +98,7 @@ Default summary response shape:
     "chat": { "ok": true, "configured": true }
   },
   "config": {
-    "port": 3000,
+    "port": 3010,
     "chatModel": "gemma3:4b",
     "chatServiceId": "server",
     "chatSource": "server",
@@ -154,8 +154,8 @@ Default summary response shape:
         "maxConcurrentIndexJobs": 2
       },
       "timeouts": {
-        "readinessMs": 5000,
-        "ragMs": 30000
+        "readinessMs": 30000,
+        "ragMs": 180000
       }
     }
   },
@@ -471,7 +471,7 @@ Response body:
 Notes:
 
 - `timings` says where the time went; with `Accept: text/event-stream` the request reports its stages while it runs. See [Request stages and timings](#request-stages-and-timings).
-- `k` is optional and defaults to the collection's configured `retrievalK`.
+- `k` is optional (1-50) and defaults to the collection's configured `retrievalK` (also at most 50). A larger value is `400 INVALID_REQUEST_BODY`.
 - `sourceCount` equals `sources.length`.
 - `retrieve.sources` is the threshold-filtered retrieval result set returned by the backend for evidence browsing.
 - `retrieve.embeddingProvider` / `retrieve.embeddingModel` are the effective embedding used for the retrieval request: always the pair the collection's active index was built with, never the configured default.
@@ -541,7 +541,7 @@ Every `retrieve` and `query` response has `timings` (milliseconds), so a client 
 
 The same `timings` are written to the operational log (`details.timings`).
 
-**Stage stream.** Send `Accept: text/event-stream` to follow a request while it runs. The response is then Server-Sent Events (status `200`):
+**Stage stream.** Send `Accept: text/event-stream` to follow a request while it runs. The response is then Server-Sent Events (status `200`). It is the response of a POST with a JSON body, so a browser reads it with `fetch` and the response body's reader; `EventSource` cannot be used (it only sends GET, without a body):
 
 ```text
 event: stage

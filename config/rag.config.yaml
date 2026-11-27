@@ -52,7 +52,8 @@ collectionDefaults:
   retrievalK: 5
   # Chunks farther than this distance are dropped.
   retrievalDistanceThreshold: 1.2
-  # Timeout of one retrieve/query, in ms.
+  # Timeout of each step of a retrieve/query (Chroma check, query embedding, search, answer), in ms; a request
+  # can take longer in total.
   timeoutMs: 180000
 
 # Probes behind GET /ready.

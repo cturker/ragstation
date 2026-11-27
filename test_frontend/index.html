@@ -798,21 +798,19 @@
 
           const title = document.createElement("div");
           title.className = "source-title";
-          title.textContent = source.sourcePath || `Source ${index + 1}`;
+          // sourcePath is the document's path on the server; its file name is enough to recognise it.
+          title.textContent = (source.sourcePath || "").split(/[\\/]/).pop() || `Source ${index + 1}`;
 
           const detail = document.createElement("div");
           detail.className = "source-meta";
           detail.textContent = [
             typeof source.chunkIndex === "number" ? `chunk=${source.chunkIndex}` : undefined,
             typeof source.distanceScore === "number" ? `distance=${source.distanceScore.toFixed(6)}` : undefined,
-            source.konu,
-            source.tarih,
-            source.sayi,
           ].filter(Boolean).join(" | ");
 
           const text = document.createElement("div");
           text.className = "source-text";
-          text.textContent = truncate(source.content || source.pageContent || "", 380);
+          text.textContent = truncate(source.content || "", 380);
 
           item.append(title);
           if (detail.textContent) {
@@ -1146,7 +1144,7 @@
 
           if (state.collections.length === 0) {
             collectionSelect.replaceChildren(createCollectionOption("", "No collections available"));
-            collectionStatus.textContent = "Please create a collection via CLI or Admin API first.";
+            collectionStatus.textContent = "Create a collection and upload its documents in the admin panel (/admin) or with the admin API, then index it.";
             updateQueryButtons();
             return;
           }

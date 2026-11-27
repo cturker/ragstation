@@ -124,6 +124,7 @@ type ReadyOperationsSummary = SystemOperationsAggregateSummary & {
 
 export function createApp(deps: AppDependencies = {}): Express {
   const app = express();
+  app.disable("x-powered-by");
   const runtimeConfig = deps.runtimeConfig ?? config;
   const logEvent = createPersistentOperationalLogSink(deps.logEvent ?? createConsoleLogSink(), deps.registry);
   const rateLimiter = deps.rateLimiter ?? createInMemoryRequestRateLimiter({
@@ -275,6 +276,8 @@ function configureApp(app: Express): void {
 
   app.use((req, res, next) => {
     res.locals.requestContext = createRequestContext(req);
+    // Every response names its request id (the caller's x-request-id, or a new one), errors and streams included.
+    res.setHeader("X-Request-Id", res.locals.requestContext.requestId);
     next();
   });
 

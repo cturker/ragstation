@@ -427,7 +427,7 @@ async function promptMainChoices(rawConfig: RawConfig): Promise<PromptedConfig> 
     });
     console.log("");
     const adminAuthResult = await promptAdminAuth(rl, rawConfig.adminAuth);
-    console.log("\nOther settings (port, Chroma URL, source folder, chunking, limits, rate limiting...) were kept.");
+    console.log("\nOther settings (port, Chroma URL, chunking, limits, rate limiting...) were kept.");
     console.log("Run npm run onboard -- --advanced to change them.");
 
     return {

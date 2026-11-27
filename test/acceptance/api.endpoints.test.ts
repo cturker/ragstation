@@ -486,6 +486,55 @@ describe("v1 admin and rag api endpoints", () => {
     assert.equal(body.code, "COLLECTION_FORBIDDEN");
   });
 
+  it("collection detail and ready answer 403/404 like retrieve and query, with details.collectionId", async () => {
+    for (const suffix of ["", "/ready"]) {
+      const forbidden = await request(`/v1/rag/collections/${createdCollection.id}${suffix}`, { headers: { "x-tenant-id": "other-tenant" } });
+      const forbiddenBody = await forbidden.json() as any;
+      assert.equal(forbidden.status, 403);
+      assert.equal(forbiddenBody.code, "COLLECTION_FORBIDDEN");
+      assert.equal(forbiddenBody.message, `Collection access forbidden: ${createdCollection.id}`);
+      assert.deepEqual(forbiddenBody.details, { collectionId: createdCollection.id });
+
+      const missing = await request(`/v1/rag/collections/col_missing${suffix}`);
+      const missingBody = await missing.json() as any;
+      assert.equal(missing.status, 404);
+      assert.equal(missingBody.code, "COLLECTION_NOT_FOUND");
+      assert.deepEqual(missingBody.details, { collectionId: "col_missing" });
+    }
+  });
+
+  it("every response returns its request id in X-Request-Id and none says X-Powered-By", async () => {
+    const own = await request("/v1/rag/collections", { headers: { "x-request-id": "req-echo-1" } });
+    assert.equal(own.headers.get("x-request-id"), "req-echo-1");
+    assert.equal(own.headers.get("x-powered-by"), null);
+    await own.text();
+
+    const generated = await request("/v1/rag/collections/col_missing/ready");
+    const generatedBody = await generated.json() as any;
+    assert.ok(generated.headers.get("x-request-id"));
+    assert.equal(generated.headers.get("x-request-id"), generatedBody.requestId);
+  });
+
+  it("retrieve k and a collection's retrievalK are at most 50", async () => {
+    const retrieveResponse = await request(`/v1/rag/collections/${createdCollection.id}/retrieve`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ question: "hello?", k: 51 }),
+    });
+    const retrieveBody = await retrieveResponse.json() as any;
+    assert.equal(retrieveResponse.status, 400);
+    assert.equal(retrieveBody.code, "INVALID_REQUEST_BODY");
+
+    const patchResponse = await request(`/v1/admin/collections/${createdCollection.id}`, {
+      method: "PATCH",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ retrievalK: 51 }),
+    });
+    const patchBody = await patchResponse.json() as any;
+    assert.equal(patchResponse.status, 400);
+    assert.equal(patchBody.code, "INVALID_REQUEST_BODY");
+  });
+
   it("no active version -> 404 COLLECTION_NOT_READY or 503 COLLECTION_INDEXING", async () => {
     const response = await request(`/v1/rag/collections/${createdCollection.id}/query`, {
       method: "POST",

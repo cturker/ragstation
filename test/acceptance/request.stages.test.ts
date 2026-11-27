@@ -215,6 +215,8 @@ describe("retrieve and query report their stages and timings", () => {
     const events = await readEvents(streamResponse);
     const last = events.at(-1)!;
     assert.equal(last.event, "error");
+    // A stream also names its request id in the header, the same one as in its error event.
+    assert.equal(streamResponse.headers.get("x-request-id"), last.data.requestId);
     assert.deepEqual({ ...last.data, requestId: undefined }, { ...jsonBody, requestId: undefined });
 
     const log = operationalLogs.filter((event) => event.operation === "retrieve" && event.details?.stream).at(-1);

@@ -3,9 +3,9 @@ import type { Request, Response, NextFunction } from "express";
 import { z } from "zod";
 import type { AppDependencies } from "../app.js";
 import { HttpError } from "./errors.js";
-import { config, type ResolvedConfig } from "../config.js";
+import { config, MAX_RETRIEVAL_K, type ResolvedConfig } from "../config.js";
 import type { RequestContext } from "./requestContext.js";
-import { resolveReadableCollection } from "../collections/resolveReadableCollection.js";
+import { requireVisibleRagCollection, resolveReadableCollection } from "../collections/resolveReadableCollection.js";
 import { retrieveSources, answerQuestion } from "../rag.js";
 import { activeEmbeddingTarget } from "../embeddings/index.js";
 import { resolveEmbeddingTarget } from "../embeddings/services.js";
@@ -82,14 +82,7 @@ export function createRagRouter(deps: AppDependencies, runtimeConfig: ResolvedCo
     try {
       const context = res.locals.requestContext as RequestContext;
       const collectionId = req.params.collectionId as string;
-      const collection = await deps.registry!.getVisibleCollection(context, collectionId);
-      if (!collection) {
-        const exists = await deps.registry!.collectionExists(collectionId);
-        if (exists) {
-          throw new HttpError(403, "COLLECTION_FORBIDDEN", "Collection access forbidden");
-        }
-        throw new HttpError(404, "COLLECTION_NOT_FOUND", "Collection not found");
-      }
+      const collection = await requireVisibleRagCollection(deps.registry!, context, collectionId);
       res.json({ collection: mapToPublicCollectionDTO(collection) });
     } catch (error) {
       next(error);
@@ -100,14 +93,7 @@ export function createRagRouter(deps: AppDependencies, runtimeConfig: ResolvedCo
     try {
       const context = res.locals.requestContext as RequestContext;
       const collectionId = req.params.collectionId as string;
-      const collection = await deps.registry!.getVisibleCollection(context, collectionId);
-      if (!collection) {
-        const exists = await deps.registry!.collectionExists(collectionId);
-        if (exists) {
-          throw new HttpError(403, "COLLECTION_FORBIDDEN", "Collection access forbidden");
-        }
-        throw new HttpError(404, "COLLECTION_NOT_FOUND", "Collection not found");
-      }
+      const collection = await requireVisibleRagCollection(deps.registry!, context, collectionId);
       const readiness = await buildCollectionReadinessPayload(
         deps.registry!,
         context,
@@ -124,7 +110,7 @@ export function createRagRouter(deps: AppDependencies, runtimeConfig: ResolvedCo
 
   const retrieveSchema = z.object({
     question: z.string().trim().min(1),
-    k: z.number().int().positive().optional(),
+    k: z.number().int().positive().max(MAX_RETRIEVAL_K).optional(),
   }).strict();
 
   // With `Accept: text/event-stream` the work is streamed: stage events, then one result or error event.

@@ -23,6 +23,11 @@ describe("config defaults (the config file is optional)", () => {
     assert.equal(resolved.sampleCollectionEnabled, true);
   });
 
+  it("keeps collectionDefaults.retrievalK at most 50, like a request's k", () => {
+    assert.equal(parseConfig({ collectionDefaults: { retrievalK: 50 } }).collectionDefaults.retrievalK, 50);
+    assert.throws(() => parseConfig({ collectionDefaults: { retrievalK: 51 } }));
+  });
+
   it("turns the sample collection off with sampleCollection.enabled or RAG_SAMPLE_COLLECTION", () => {
     assert.equal(parseConfig({ sampleCollection: { enabled: false } }).sampleCollection.enabled, false);
 

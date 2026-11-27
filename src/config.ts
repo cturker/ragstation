@@ -31,6 +31,8 @@ export const defaultConfigPath = path.resolve(process.cwd(), process.env.RAG_CON
 
 /** Smallest cleanup.retentionMs: a retired index outlives the searches that resolved it before a swap. */
 export const MIN_CLEANUP_RETENTION_MS = 5 * 60 * 1000;
+/** Most results one search returns (a retrieve request's k, a collection's retrievalK and its default). */
+export const MAX_RETRIEVAL_K = 50;
 
 export const DISTANCE_METRICS = ["l2", "cosine", "ip"] as const;
 const distanceMetricSchema = z.enum(DISTANCE_METRICS);
@@ -139,7 +141,7 @@ export const configSchema = z.object({
     distanceMetric: distanceMetricSchema.default("l2"),
     chunkSize: z.number().int().positive().default(500),
     chunkOverlap: z.number().int().nonnegative().default(200),
-    retrievalK: z.number().int().positive().default(5),
+    retrievalK: z.number().int().positive().max(MAX_RETRIEVAL_K).default(5),
     retrievalDistanceThreshold: z.number().nonnegative().default(1.2),
     timeoutMs: z.number().int().positive().default(180000),
   }).strict().default({}),

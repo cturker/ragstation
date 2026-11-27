@@ -150,8 +150,9 @@ paths:
         (RequestStageEvent) while the request runs, then exactly one `result` event (the same body as the JSON
         response) or one `error` event (the same ApiErrorResponse, whose `status` is the HTTP status the JSON
         mode would have used). Errors found before the work starts (invalid body, unknown or forbidden
-        collection, collection not ready, no chat LLM) are normal HTTP errors in both modes. A comment line
-        (`: keep-alive`) is sent every 15 s while the request waits.
+        collection, collection not ready) are normal HTTP errors in both modes. A comment line
+        (`: keep-alive`) is sent every 15 s while the request waits. The stream is a POST response, so a
+        browser reads it with `fetch` (EventSource only sends GET).
       parameters:
         - $ref: "#/components/parameters/XTenantId"
         - $ref: "#/components/parameters/XUserId"
@@ -257,7 +258,8 @@ paths:
         response) or one `error` event (the same ApiErrorResponse, whose `status` is the HTTP status the JSON
         mode would have used). Errors found before the work starts (invalid body, unknown or forbidden
         collection, collection not ready, no chat LLM) are normal HTTP errors in both modes. A comment line
-        (`: keep-alive`) is sent every 15 s while the request waits.
+        (`: keep-alive`) is sent every 15 s while the request waits. The stream is a POST response, so a
+        browser reads it with `fetch` (EventSource only sends GET).
       parameters:
         - $ref: "#/components/parameters/XTenantId"
         - $ref: "#/components/parameters/XUserId"
@@ -1738,7 +1740,9 @@ components:
       name: x-request-id
       in: header
       required: false
-      description: Optional request correlation ID. Generated automatically when omitted.
+      description: >-
+        Optional request correlation ID. Generated automatically when omitted. Every response returns it in the
+        `X-Request-Id` header (and errors also in `requestId`).
       schema:
         type: string
     XAdminActionToken:
@@ -2895,6 +2899,7 @@ components:
         k:
           type: integer
           minimum: 1
+          maximum: 50
     RetrieveResponse:
       type: object
       required:
@@ -3137,6 +3142,7 @@ components:
         - embeddingProvider
         - embeddingModel
         - chatModel
+        - chatServiceId
         - distanceScoreThreshold
         - sources
         - collectionId
@@ -3200,6 +3206,7 @@ components:
         retrievalK:
           type: integer
           minimum: 1
+          maximum: 50
         retrievalDistanceThreshold:
           type: number
           minimum: 0
@@ -3245,6 +3252,7 @@ components:
         retrievalK:
           type: integer
           minimum: 1
+          maximum: 50
         retrievalDistanceThreshold:
           type: number
           minimum: 0
