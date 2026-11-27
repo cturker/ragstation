@@ -149,7 +149,9 @@ export function syncModelDiscoveryPanel() {
 const REINDEX_FIELDS = ["chunkSize", "chunkOverlap", "distanceMetric", "embeddingProvider", "embeddingServiceId", "embeddingModel"];
 
 /** Editing an existing collection: once a setting that applies at the next re-index changes, say which. */
+/** After any change of a field: the re-index note for settings that apply at the next re-index, and "Unsaved changes". */
 export function syncEmbeddingReindexNote() {
+    syncUnsavedNote();
     const note = elements.embeddingReindexNote;
     if (!note) return;
     const saved = state.editorInitialSnapshot;
@@ -456,11 +458,17 @@ export function clearEditorForm() {
 
     syncModelDiscoveryPanel();
     syncConfigDefaultsPanel();
+    syncUnsavedNote();
 }
 
 export function fieldValueFromCollection(collection, field) {
     if (!Object.prototype.hasOwnProperty.call(collection, field)) return "";
     return collection[field] ?? "";
+}
+
+/** "Unsaved changes" next to Save, while an existing collection's settings differ from the saved ones. */
+export function syncUnsavedNote() {
+    elements.editUnsavedNote?.classList.toggle("hidden", !(state.editorInitialSnapshot && hasUnsavedCollectionChanges()));
 }
 
 export function hasUnsavedCollectionChanges() {
@@ -488,6 +496,7 @@ export function setupEditorTab(collection) {
     syncEmbeddingServiceField(collection.embeddingProvider === "openai-compatible" ? collection.embeddingServiceId || "server" : "");
     elements.editEmbeddingModel.value = fieldValueFromCollection(collection, "embeddingModel");
     state.editorInitialSnapshot = readEditorValues();
+    syncUnsavedNote();
     syncModelDiscoveryPanel();
     syncConfigDefaultsPanel();
     syncSaveButtonAccess();

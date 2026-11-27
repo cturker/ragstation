@@ -678,7 +678,9 @@
 
                     <p id="embeddingReindexNote" class="hidden rounded-lg border border-amber-200 bg-amber-50 p-2 text-xs text-amber-800"></p>
                     <p id="editReadonlyNote" class="hidden text-xs text-slate-500">Your role can view these settings but not change them.</p>
-                    <div class="flex justify-end gap-3">
+                    <!-- Stays at the bottom of the scrolling panel, so Save and Cancel are in reach anywhere in a long form. -->
+                    <div id="editActions" class="sticky -bottom-6 z-10 -mx-6 -mb-6 flex items-center justify-end gap-3 border-t border-slate-200 bg-white px-6 py-3">
+                        <span id="editUnsavedNote" role="status" class="hidden mr-auto inline-flex items-center gap-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-sm font-bold text-amber-800"><span class="h-2 w-2 rounded-full bg-amber-500" aria-hidden="true"></span>Unsaved changes</span>
                         <button type="button" id="btnCancelEdit" class="px-4 py-2 text-slate-500 hover:text-slate-700 text-sm font-medium transition-colors">Cancel</button>
                         <button type="submit" id="btnSave" class="bg-indigo-600 hover:bg-indigo-700 text-white px-6 py-2 rounded-lg text-sm font-bold transition-all shadow-sm">Save changes</button>
                     </div>

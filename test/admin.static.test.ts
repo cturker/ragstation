@@ -570,4 +570,15 @@ describe("admin panel static contract", () => {
     const setup = js.slice(js.indexOf("export function setupEditorTab("), js.indexOf("export function setupEditorTab(") + 2500);
     assert.ok(!setup.includes("reconcileEmbeddingModelField"));
   });
+
+  it("keeps Save and Cancel of the settings form in reach and says when there are unsaved changes", async () => {
+    const [html, js] = await Promise.all([readAdminFile("index.html"), readAdminScripts()]);
+    const actions = html.match(/<div id="editActions" class="([^"]+)">([\s\S]*?)<\/div>/);
+    assert.ok(actions, "the settings form has its action row");
+    assert.ok(actions[1].split(" ").includes("sticky") && actions[1].split(" ").includes("-bottom-6"), "the action row sticks to the bottom of the panel");
+    for (const id of ["editUnsavedNote", "btnCancelEdit", "btnSave"]) assert.ok(actions[2].includes(`id="${id}"`), id);
+    // Shown from the same unsaved-changes check the close dialog uses, on every field change and form reset.
+    assert.ok(js.includes("export function syncUnsavedNote()") && js.includes("hasUnsavedCollectionChanges()"));
+    assert.ok(/export function syncEmbeddingReindexNote\(\) \{\s*syncUnsavedNote\(\);/.test(js));
+  });
 });

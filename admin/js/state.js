@@ -278,6 +278,7 @@ export const elements = {
     modelDiscoveryStatus: document.getElementById("modelDiscoveryStatus"),
     btnCancelEdit: document.getElementById("btnCancelEdit"),
     btnSave: document.getElementById("btnSave"),
+    editUnsavedNote: document.getElementById("editUnsavedNote"),
 
     btnReindex: document.getElementById("btnReindex"),
     btnDeleteCol: document.getElementById("btnDeleteCol"),
