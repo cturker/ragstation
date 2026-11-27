@@ -46,6 +46,11 @@ export function registerSnippetRoutes(
       const collection = await deps.requireVisibleCollection(context, req.params.collectionId as string);
       res.setHeader("Cache-Control", "no-store");
 
+      const requestedMode = req.query.mode;
+      if (requestedMode !== undefined && requestedMode !== "query" && requestedMode !== "retrieve") {
+        throw new HttpError(400, "INVALID_REQUEST_BODY", "mode must be query or retrieve.", { mode: requestedMode });
+      }
+
       const accessKeyId = typeof req.query.accessKeyId === "string" && req.query.accessKeyId.trim()
         ? req.query.accessKeyId.trim()
         : null;
@@ -60,17 +65,22 @@ export function registerSnippetRoutes(
         }
       }
 
-      // The same test /query uses, so a generated chatbot never calls /query when it would answer 503.
+      // Whether /query would answer now: the same test /query uses. It decides the default, the caller may choose.
       const chatTarget = await resolveChatTarget({ registry: deps.registry, runtimeConfig: deps.runtimeConfig, context });
-      const mode: SnippetMode = isChatTargetReady(chatTarget) ? "query" : "retrieve";
+      const queryAvailable = isChatTargetReady(chatTarget);
+      const defaultMode: SnippetMode = queryAvailable ? "query" : "retrieve";
+      const mode: SnippetMode = requestedMode ?? defaultMode;
       const { baseUrl, source } = clientBaseUrl(req, deps.runtimeConfig);
 
       const warnings: SnippetWarning[] = [];
       if (!collection.activePhysicalCollection) {
         warnings.push({ code: "COLLECTION_NOT_INDEXED", message: "The collection has no index yet: upload documents and re-index it before the code can find anything." });
       }
-      if (mode === "retrieve") {
+      if (!queryAvailable && mode === "retrieve") {
         warnings.push({ code: "CHAT_NOT_CONFIGURED", message: "No chat LLM is chosen, so the code returns the matching passages (retrieve) instead of a written answer. Choose one in Chat services to get answers (query)." });
+      }
+      if (!queryAvailable && mode === "query") {
+        warnings.push({ code: "CHAT_NOT_CONFIGURED", message: "No chat LLM is chosen: /query answers 503 CHAT_NOT_CONFIGURED until one is. The HTML chatbot and the JavaScript then show the matching passages instead; curl and Python say how to use /retrieve." });
       }
       if (!accessKey) {
         warnings.push({ code: "ACCESS_KEY_NOT_SELECTED", message: "No access key is filled in: replace YOUR_ACCESS_KEY, or choose a key." });
@@ -89,6 +99,8 @@ export function registerSnippetRoutes(
         baseUrlSource: source,
         collection: { id: collection.id, displayName: collection.displayName },
         mode,
+        defaultMode,
+        queryAvailable,
         accessKey: accessKey ? { id: accessKey.id, name: accessKey.name, allowedOrigins: accessKey.allowedOrigins } : null,
         requireAccessKey: deps.runtimeConfig.requireAccessKey,
         warnings,

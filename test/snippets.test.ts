@@ -63,7 +63,10 @@ describe("generated code samples", () => {
 
       const javascript = snippet(snippets, "javascript");
       assert.doesNotThrow(() => new Function(javascript));
-      assert.ok(javascript.includes(`/${mode}\``));
+      assert.ok(javascript.includes(`await post("${mode}", question)`));
+      // A written-answer app falls back to the passages when the server has no chat LLM (now or later).
+      assert.equal(javascript.includes('body.code === "CHAT_NOT_CONFIGURED"'), mode === "query");
+      assert.equal(html.includes('result.body.code === "CHAT_NOT_CONFIGURED"'), true);
       assert.ok(!javascript.split("\n")[0]!.includes("\n# next"), "the name cannot end the comment line");
 
       const curl = snippet(snippets, "curl");
@@ -74,6 +77,8 @@ describe("generated code samples", () => {
       const python = snippet(snippets, "python");
       assert.equal(python.split('"""').length, 5, "two docstrings, none broken by the name");
       assert.ok(python.includes(`+ "/${mode}"`));
+      assert.equal(python.includes('change "/query" to'), mode === "query");
+      assert.equal(curl.includes("this answers 503 CHAT_NOT_CONFIGURED: use /retrieve"), mode === "query");
     }
   });
 
@@ -185,6 +190,33 @@ describe("GET /v1/admin/collections/:id/snippets", () => {
     assert.equal(answer.sources[0].content, "Passage");
   });
 
+  it("lets the caller choose query or retrieve; a query app without a chat LLM falls back to the passages", async () => {
+    const reg = await start();
+    const collection = await reg.createCollection(tenantA, builtinCollection("Docs"));
+    await reg.updateCollection(tenantA, collection.id, { status: "ready", activePhysicalCollection: "p", activeVersion: "v1", activeEmbeddingProvider: "builtin", activeEmbeddingModel: DEFAULT_BUILTIN_EMBEDDING_MODEL });
+    const key = await reg.createAccessKey(tenantA, collection.id, { name: "App", allowedOrigins: [], maxRequestsPerMinute: 60 });
+    const headers = { "x-tenant-id": "tenant-a" };
+
+    const invalid = await get(`/v1/admin/collections/${collection.id}/snippets?mode=answer`, headers);
+    assert.equal(invalid.status, 400);
+
+    const byDefault = await get(`/v1/admin/collections/${collection.id}/snippets`, headers);
+    assert.deepEqual([byDefault.body.mode, byDefault.body.defaultMode, byDefault.body.queryAvailable], ["retrieve", "retrieve", false]);
+
+    const query = await get(`/v1/admin/collections/${collection.id}/snippets?mode=query&accessKeyId=${key.id}`, headers);
+    assert.equal(query.status, 200);
+    assert.equal(query.body.mode, "query");
+    const chatWarning = query.body.warnings.find((w: any) => w.code === "CHAT_NOT_CONFIGURED");
+    assert.match(chatWarning.message, /503 CHAT_NOT_CONFIGURED/);
+
+    // The generated JavaScript asks /query, gets 503 CHAT_NOT_CONFIGURED and returns the passages instead.
+    const javascript = (query.body.snippets as CollectionSnippet[]).find((s) => s.id === "javascript")!.code;
+    const run = new AsyncFunction("console", `${javascript}\nreturn askCollection("What is in it?");`);
+    const result = await run({ log: () => {}, error: () => {} }) as any;
+    assert.equal(result.answer, undefined);
+    assert.equal(result.sources[0].content, "Passage");
+  });
+
   it("uses the public address and query when the tenant's chat LLM is ready, retrieve when its service is gone", async () => {
     const reg = await start({ overrides: { publicBaseUrl: "https://rag.example.com" } });
     const collection = await reg.createCollection(tenantA, builtinCollection("Docs"));
@@ -194,6 +226,10 @@ describe("GET /v1/admin/collections/:id/snippets", () => {
 
     const withChat = await get(`/v1/admin/collections/${collection.id}/snippets`, headers);
     assert.equal(withChat.body.mode, "query");
+    assert.equal(withChat.body.queryAvailable, true);
+    const passagesOnly = await get(`/v1/admin/collections/${collection.id}/snippets?mode=retrieve`, headers);
+    assert.equal(passagesOnly.body.mode, "retrieve", "passages only, even with a chat LLM");
+    assert.equal(passagesOnly.body.warnings.some((w: any) => w.code === "CHAT_NOT_CONFIGURED"), false);
     assert.equal(withChat.body.baseUrl, "https://rag.example.com");
     assert.equal(withChat.body.baseUrlSource, "setting");
     assert.deepEqual(withChat.body.warnings.map((w: any) => w.code), ["COLLECTION_NOT_INDEXED", "ACCESS_KEY_NOT_SELECTED", "ACCESS_KEY_NOT_REQUIRED"]);

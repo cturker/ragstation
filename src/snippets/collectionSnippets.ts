@@ -162,13 +162,25 @@ function addSources(message, sources) {
   message.appendChild(list);
 }
 
-async function ask(question) {
-  var response = await fetch(RAGSTATION_URL + "/v1/rag/collections/" + encodeURIComponent(COLLECTION_ID) + "/" + MODE, {
+async function post(mode, question) {
+  var response = await fetch(RAGSTATION_URL + "/v1/rag/collections/" + encodeURIComponent(COLLECTION_ID) + "/" + mode, {
     method: "POST",
     headers: { "Content-Type": "application/json", "Authorization": "Bearer " + ACCESS_KEY },
     body: JSON.stringify({ question: question })
   });
   var body = await response.json().catch(function () { return null; });
+  return { response: response, body: body };
+}
+
+async function ask(question) {
+  var result = await post(MODE, question);
+  // Without a chat LLM (none chosen yet, or it was removed) /query answers 503 CHAT_NOT_CONFIGURED: the page then
+  // shows the matching passages (retrieve) instead, so it keeps working.
+  if (MODE === "query" && result.response.status === 503 && result.body && result.body.code === "CHAT_NOT_CONFIGURED") {
+    result = await post("retrieve", question);
+  }
+  var response = result.response;
+  var body = result.body;
   if (!response.ok) {
     // Errors are { code, message, status }; 429 and 503 also say when to try again.
     var retryAfter = response.headers.get("Retry-After");
@@ -189,7 +201,7 @@ form.addEventListener("submit", async function (event) {
   try {
     var result = await ask(question);
     reply.className = "message bot";
-    if (MODE === "query") {
+    if (typeof result.answer === "string") {
       reply.firstChild.textContent = result.answer;
     } else {
       reply.firstChild.textContent = result.sources.length > 0
@@ -215,23 +227,38 @@ form.addEventListener("submit", async function (event) {
 
 function javascriptFunction(input: CollectionSnippetInput, key: string): string {
   const result = input.mode === "query"
-    ? `  // result.answer: the written answer; result.sources: [{ content, sourcePath, distanceScore }]
-  .then((result) => console.log(result.answer, result.sources))`
+    ? `  // result.answer: the written answer (missing when the server had no chat LLM and sent the passages instead);
+  // result.sources: [{ content, sourcePath, distanceScore }]
+  .then((result) => console.log(result.answer ?? "(no written answer)", result.sources))`
     : `  // result.sources: [{ content, sourcePath, distanceScore }], closest first
   .then((result) => console.log(result.sources))`;
+  const fallback = input.mode === "query"
+    ? `
+  // Without a chat LLM (none chosen yet, or it was removed) /query answers 503 CHAT_NOT_CONFIGURED: ask for the
+  // matching passages (retrieve) instead, so the app keeps working.
+  if (!response.ok && body.code === "CHAT_NOT_CONFIGURED") return post("retrieve", question).then(check);`
+    : "";
   return `// Ask the ${commentText(JSON.stringify(input.displayName))} collection of RAGStation.
 // Works in browsers (on a website allowed for the key) and in Node.js 18+.
 const RAGSTATION_URL = ${jsString(input.baseUrl)};
 const COLLECTION_ID = ${jsString(input.collectionId)};
 const ACCESS_KEY = ${jsString(key)};
 
-async function askCollection(question) {
-  const response = await fetch(\`\${RAGSTATION_URL}/v1/rag/collections/\${encodeURIComponent(COLLECTION_ID)}/${input.mode}\`, {
+async function post(mode, question) {
+  const response = await fetch(\`\${RAGSTATION_URL}/v1/rag/collections/\${encodeURIComponent(COLLECTION_ID)}/\${mode}\`, {
     method: "POST",
     headers: { "Content-Type": "application/json", Authorization: \`Bearer \${ACCESS_KEY}\` },
     body: JSON.stringify({ question }),
   });
-  const body = await response.json();
+  return { response, body: await response.json() };
+}
+
+async function askCollection(question) {
+  const { response, body } = await post(${jsString(input.mode)}, question);${fallback}
+  return check({ response, body });
+}
+
+function check({ response, body }) {
   if (!response.ok) {
     // body: { code, message, status }; 429 and 503 also send Retry-After (seconds).
     const error = new Error(body.message);
@@ -254,8 +281,11 @@ function curlCommand(input: CollectionSnippetInput, key: string): string {
   const otherNote = other === "retrieve"
     ? "# Only the matching passages, without a written answer:"
     : "# A written answer (needs a chat LLM, chosen in the admin panel's Chat services):";
+  const queryNote = input.mode === "query"
+    ? "# Without a chat LLM (none chosen, or it was removed) this answers 503 CHAT_NOT_CONFIGURED: use /retrieve, below.\n"
+    : "";
   return `# Ask the ${commentText(JSON.stringify(input.displayName))} collection (bash, zsh; on Windows use Git Bash or WSL).
-curl -sS -X POST ${shellQuote(endpoint(input))} \\
+${queryNote}curl -sS -X POST ${shellQuote(endpoint(input))} \\
   -H ${shellQuote(`Authorization: Bearer ${key}`)} \\
   -H 'Content-Type: application/json' \\
   -d ${shellQuote(JSON.stringify({ question: EXAMPLE_QUESTION }))}
@@ -287,7 +317,9 @@ ACCESS_KEY = os.environ.get("RAGSTATION_ACCESS_KEY", ${pyString(key)})
 
 
 def ask_collection(question):
-    """Returns the response body; raises RuntimeError with the API's error code and message."""
+    """Returns the response body; raises RuntimeError with the API's error code and message."""${input.mode === "query" ? `
+    # Without a chat LLM (none chosen, or it was removed) /query raises CHAT_NOT_CONFIGURED: change "/query" to
+    # "/retrieve" below to get the matching passages instead of a written answer.` : ""}
     url = RAGSTATION_URL + "/v1/rag/collections/" + urllib.parse.quote(COLLECTION_ID, safe="") + "/${input.mode}"
     request = urllib.request.Request(
         url,
@@ -320,7 +352,9 @@ function pyDocText(value: string): string {
 
 export function buildCollectionSnippets(input: CollectionSnippetInput): CollectionSnippet[] {
   const key = input.accessKey ?? ACCESS_KEY_PLACEHOLDER;
-  const what = input.mode === "query" ? "answers questions with the collection's chat LLM" : "finds the passages that match a question";
+  const what = input.mode === "query"
+    ? "answers questions with the chat LLM (and shows the matching passages when there is none)"
+    : "finds the passages that match a question";
   return [
     {
       id: "html-chatbot",

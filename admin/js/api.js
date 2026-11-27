@@ -36,9 +36,13 @@ export function adminAccessKeyUrl(keyId) {
     return `${API.admin}/access-keys/${encodeURIComponent(keyId)}`;
 }
 
-export function adminCollectionSnippetsUrl(id, accessKeyId) {
+export function adminCollectionSnippetsUrl(id, accessKeyId, mode) {
     const base = `${API.admin}/collections/${encodeURIComponent(id)}/snippets`;
-    return accessKeyId ? `${base}?accessKeyId=${encodeURIComponent(accessKeyId)}` : base;
+    const params = new URLSearchParams();
+    if (accessKeyId) params.set("accessKeyId", accessKeyId);
+    if (mode) params.set("mode", mode);
+    const query = params.toString();
+    return query ? `${base}?${query}` : base;
 }
 
 export function adminCollectionPhysicalCollectionsUrl(id) {

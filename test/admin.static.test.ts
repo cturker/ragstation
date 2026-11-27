@@ -85,6 +85,10 @@ describe("admin panel static contract", () => {
     assert.ok(!html.includes("<iframe"));
     assert.ok(!view.includes("srcdoc"));
     assert.ok(js.includes("navigator.clipboard.writeText(text)"));
+    // The answer type is chosen in the panel and sent to the server, which writes the code.
+    assert.ok(html.includes('id="useCodeMode"'));
+    assert.ok(view.includes("adminCollectionSnippetsUrl(collectionId, keyId || undefined, mode || undefined)"));
+    assert.ok(view.includes("query.disabled = !data?.queryAvailable;"));
   });
 
   it("manages embedding services through the embedding services API in their own view", async () => {

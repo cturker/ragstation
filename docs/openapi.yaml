@@ -945,6 +945,13 @@ paths:
       parameters:
         - $ref: "#/components/parameters/XRequestId"
         - $ref: "#/components/parameters/CollectionId"
+        - name: mode
+          in: query
+          required: false
+          description: query (written answers) or retrieve (passages only); default defaultMode.
+          schema:
+            type: string
+            enum: [query, retrieve]
         - name: accessKeyId
           in: query
           required: false
@@ -4000,7 +4007,7 @@ components:
             type: string
     CollectionSnippetsResponse:
       type: object
-      required: [baseUrl, baseUrlSource, collection, mode, accessKey, requireAccessKey, warnings, snippets]
+      required: [baseUrl, baseUrlSource, collection, mode, defaultMode, queryAvailable, accessKey, requireAccessKey, warnings, snippets]
       properties:
         baseUrl:
           type: string
@@ -4018,6 +4025,16 @@ components:
         mode:
           type: string
           enum: [query, retrieve]
+          description: >-
+            What the code asks for. With query, the HTML chatbot and the JavaScript fall back to retrieve when
+            /query answers 503 CHAT_NOT_CONFIGURED.
+        defaultMode:
+          type: string
+          enum: [query, retrieve]
+          description: The mode without the mode parameter (query when queryAvailable).
+        queryAvailable:
+          type: boolean
+          description: The tenant's chat LLM is ready, so /query answers now.
         accessKey:
           type: object
           nullable: true

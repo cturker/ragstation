@@ -13,7 +13,8 @@ function canManageKeys() {
 }
 
 function emptyUseInAppState(collectionId = null) {
-    return { collectionId, keys: [], keysWarnings: [], snippets: null, keyId: "", kind: state.useInApp?.kind || "html-chatbot" };
+    // mode "": the server's default (a written answer when a chat LLM is ready, else the passages).
+    return { collectionId, keys: [], keysWarnings: [], snippets: null, keyId: "", kind: state.useInApp?.kind || "html-chatbot", mode: "" };
 }
 
 /** The key with its middle hidden, so a screen share does not show it whole. */
@@ -181,14 +182,15 @@ function renderKeyChoice() {
 }
 
 async function loadSnippets() {
-    const { collectionId, keyId } = state.useInApp;
+    const { collectionId, keyId, mode } = state.useInApp;
     if (!collectionId) return;
+    const current = () => state.useInApp.collectionId === collectionId && state.useInApp.keyId === keyId && state.useInApp.mode === mode;
     try {
-        const data = await apiRequest(adminCollectionSnippetsUrl(collectionId, keyId || undefined));
-        if (state.useInApp.collectionId !== collectionId || state.useInApp.keyId !== keyId) return;
+        const data = await apiRequest(adminCollectionSnippetsUrl(collectionId, keyId || undefined, mode || undefined));
+        if (!current()) return;
         state.useInApp.snippets = data;
     } catch (error) {
-        if (state.useInApp.collectionId !== collectionId || state.useInApp.keyId !== keyId) return;
+        if (!current()) return;
         state.useInApp.snippets = null;
         showErrorToast(error, "Could not load the code");
     }
@@ -211,6 +213,7 @@ function renderSnippets() {
     });
     const snippet = selectedSnippet();
     if (snippet) kindSelect.value = snippet.id;
+    renderModeChoice(data);
 
     const mode = data?.mode === "query" ? "It asks for a written answer (query)." : "It returns the matching passages (retrieve).";
     elements.useCodeDescription.textContent = snippet ? `${snippet.description} ${mode}` : "";
@@ -219,6 +222,21 @@ function renderSnippets() {
     elements.btnUseCodeCopy.disabled = !snippet;
     elements.btnUseCodeDownload.classList.toggle("hidden", !snippet?.fileName);
     if (snippet?.fileName) elements.btnUseCodeDownload.textContent = `Download ${snippet.fileName}`;
+}
+
+/** Written answer (query) or passages only (retrieve); a written answer needs the tenant's chat LLM. */
+function renderModeChoice(data) {
+    const select = elements.useCodeMode;
+    if (!select) return;
+    clearNode(select);
+    const query = createEl("option", "", data?.queryAvailable ? "Written answers" : "Written answers (needs a chat LLM)");
+    query.value = "query";
+    query.disabled = !data?.queryAvailable;
+    const retrieve = createEl("option", "", "Passages only");
+    retrieve.value = "retrieve";
+    select.append(query, retrieve);
+    select.value = data?.mode || "retrieve";
+    select.disabled = !data;
 }
 
 async function copyText(text, message) {
@@ -245,6 +263,10 @@ export function setupUseInAppTab() {
     elements.useKeyForm?.addEventListener("submit", saveAccessKey);
     elements.useCodeKey?.addEventListener("change", () => {
         state.useInApp.keyId = elements.useCodeKey.value;
+        loadSnippets();
+    });
+    elements.useCodeMode?.addEventListener("change", () => {
+        state.useInApp.mode = elements.useCodeMode.value;
         loadSnippets();
     });
     elements.useCodeKind?.addEventListener("change", () => {
