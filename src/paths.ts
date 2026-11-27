@@ -3,7 +3,7 @@ import path from "node:path";
 /**
  * Turns a path into the form we persist (config files, registry rows).
  *
- * Paths inside `projectRoot` become relative with forward slashes (e.g. `data/dataset1`),
+ * Paths inside `projectRoot` become relative with forward slashes (e.g. `data/registry.sqlite`),
  * so the repo keeps working after it is moved, cloned elsewhere, or run in a container.
  * Paths outside the project are returned unchanged, because there is no portable form for them.
  *

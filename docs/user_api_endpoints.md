@@ -452,7 +452,7 @@ Response body:
   "sources": [
     {
       "documentId": "doc-17",
-      "sourcePath": "data/dataset1/Canakkale.txt",
+      "sourcePath": "data/collections/history-1a2b3c4d5e/Canakkale.txt",
       "sourceType": "text",
       "chunkIndex": 0,
       "distanceScore": 0.18,
@@ -499,7 +499,7 @@ Response body:
   "sources": [
     {
       "documentId": "doc-17",
-      "sourcePath": "data/dataset1/Canakkale.txt",
+      "sourcePath": "data/collections/history-1a2b3c4d5e/Canakkale.txt",
       "sourceType": "text",
       "chunkIndex": 0,
       "distanceScore": 0.18,
