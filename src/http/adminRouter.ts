@@ -105,6 +105,15 @@ function serverWideLimits(runtimeConfig: ResolvedConfig) {
   return { ...settings, generation: { note: LLM_CONCURRENCY_NOTE } };
 }
 
+/** Names of the collection fields an update changed, for the audit log (values are not logged). */
+export function changedCollectionFields(before: RagCollection, after: RagCollection): string[] {
+  const fields: Array<keyof RagCollection> = [
+    "displayName", "description", "status", "embeddingProvider", "embeddingModel", "embeddingServiceId",
+    "distanceMetric", "chromaCollectionConfiguration", "chunkSize", "chunkOverlap", "retrievalK", "retrievalDistanceThreshold",
+  ];
+  return fields.filter((field) => JSON.stringify(before[field] ?? null) !== JSON.stringify(after[field] ?? null));
+}
+
 function serializeJob(
   { lockToken, ...job }: IndexJob,
   jobContext: IndexJobContext,
@@ -705,6 +714,7 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
       });
 
       const collection = await deps.registry!.createCollection(context, input);
+      res.locals.collectionId = collection.id;
       res.status(201).json({
         collection: {
           id: collection.id,
@@ -976,6 +986,8 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
       const existing = await requireVisibleCollection(context, collectionId);
       const patch = await withUpdateEmbeddingService(context, existing, parsed.data);
       const collection = await deps.registry!.updateCollection(context, collectionId, patch);
+      // The audit log names the settings that changed (not their values).
+      res.locals.auditDetails = { changedFields: changedCollectionFields(existing, collection) };
       res.json({ collection });
     } catch (error) {
       next(error);
@@ -1380,6 +1392,10 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
       if (job.status !== "queued" && job.status !== "running") {
         throw new HttpError(400, "INVALID_JOB_STATUS", "Only queued or running jobs can be cancelled.");
       }
+
+      res.locals.collectionId = job.collectionId;
+      res.locals.jobId = job.id;
+      res.locals.physicalCollection = job.targetPhysicalCollection;
 
       await deps.jobRunner!.abort(jobId);
       res.status(204).send();

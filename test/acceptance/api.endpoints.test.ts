@@ -971,7 +971,46 @@ describe("v1 admin and rag api endpoints", () => {
         });
         assert.equal(bulkDeleteResponse.status, 204);
 
-        const auditResponse = await fetch(`${auditApp.baseUrl}/v1/admin/audit-log?collectionId=${encodeURIComponent(auditCollection.id)}&limit=2`);
+        // A collection's own history: creation, settings changes and job cancels are recorded; reading a job is not.
+        const jsonHeaders = { "content-type": "application/json" };
+        const createResponse = await fetch(`${auditApp.baseUrl}/v1/admin/collections`, {
+          method: "POST",
+          headers: jsonHeaders,
+          body: JSON.stringify({ displayName: "Audit Created" }),
+        });
+        assert.equal(createResponse.status, 201);
+        const createdId = ((await createResponse.json()) as any).collection.id;
+        const patchResponse = await fetch(`${auditApp.baseUrl}/v1/admin/collections/${auditCollection.id}`, {
+          method: "PATCH",
+          headers: jsonHeaders,
+          body: JSON.stringify({ retrievalK: 6, displayName: "Audit Collection" }),
+        });
+        assert.equal(patchResponse.status, 200);
+        await patchResponse.text();
+        const jobReadResponse = await fetch(`${auditApp.baseUrl}/v1/admin/jobs/${reindexBody.job.id}`);
+        assert.equal(jobReadResponse.status, 200);
+        await jobReadResponse.text();
+        const jobEventsResponse = await fetch(`${auditApp.baseUrl}/v1/admin/jobs/${reindexBody.job.id}/events`);
+        assert.equal(jobEventsResponse.status, 200);
+        await jobEventsResponse.text();
+        const cancelJob = await auditRegistry.beginIndexJob(auditContext, auditCollection.id);
+        const cancelResponse = await fetch(`${auditApp.baseUrl}/v1/admin/jobs/${cancelJob.id}/cancel`, { method: "POST" });
+        assert.equal(cancelResponse.status, 204);
+        await new Promise((resolve) => setTimeout(resolve, 50));
+
+        const createdHistory = await fetch(`${auditApp.baseUrl}/v1/admin/audit-log?collectionId=${encodeURIComponent(createdId)}&limit=10`);
+        const createdHistoryBody = await createdHistory.json() as any;
+        assert.deepEqual(createdHistoryBody.auditLog.map((entry: any) => entry.operation), ["collection_create"]);
+        const changeHistory = await fetch(
+          `${auditApp.baseUrl}/v1/admin/audit-log?collectionId=${encodeURIComponent(auditCollection.id)}&operation=collection_update&operation=job_cancel&operation=job&operation=job_events&limit=10`,
+        );
+        const changeHistoryBody = await changeHistory.json() as any;
+        assert.deepEqual(changeHistoryBody.auditLog.map((entry: any) => entry.operation), ["job_cancel", "collection_update"]);
+        assert.equal(changeHistoryBody.auditLog[0].jobId, cancelJob.id);
+        // Only the settings that changed are named (displayName was sent unchanged), never their values.
+        assert.deepEqual(changeHistoryBody.auditLog[1].details.changedFields, ["retrievalK"]);
+
+        const auditResponse =await fetch(`${auditApp.baseUrl}/v1/admin/audit-log?collectionId=${encodeURIComponent(auditCollection.id)}&limit=2`);
         const auditBody = await auditResponse.json() as any;
         assert.equal(auditResponse.status, 200);
         assert.equal(auditResponse.headers.get("cache-control"), "no-store");
@@ -2024,7 +2063,7 @@ describe("v1 admin and rag api endpoints", () => {
     assert.equal(body.code, "ROUTE_NOT_FOUND");
   });
 
-  it("admin job lookup returns the target physical collection and emits it in structured logs", async () => {
+  it("admin job lookup returns the target physical collection and is not recorded in the audit log", async () => {
     operationalLogs.length = 0;
     const response = await request(`/v1/admin/jobs/${activeJobId}`);
     const body = await response.json() as any;
@@ -2033,10 +2072,8 @@ describe("v1 admin and rag api endpoints", () => {
     assert.equal(body.job.id, activeJobId);
     assert.equal(typeof body.job.targetPhysicalCollection, "string");
 
-    const jobLog = operationalLogs.find((event) => event.operation === "job" && event.jobId === activeJobId);
-    assert.ok(jobLog);
-    assert.equal(jobLog.collectionId, createdCollection.id);
-    assert.equal(jobLog.physicalCollection, body.job.targetPhysicalCollection);
+    // Reading a job (the panel polls it while a job runs) changes nothing, so it does not fill the audit log.
+    assert.equal(operationalLogs.some((event) => event.jobId === activeJobId), false);
   });
 
   it("GET /v1/admin/jobs lists tenant jobs with filters and cursor pagination", async () => {

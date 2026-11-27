@@ -154,4 +154,18 @@ describe("document management model", () => {
     const ready = await validateReindex();
     assert.deepEqual(ready.blockers, []);
   });
+
+  it("lets index settings be saved before documents are uploaded, with a warning", async () => {
+    const collection = await createCollection();
+    const result = await validateCollectionDraft(
+      buildUpdateValidationDraft(collection, { chunkSize: 800 }),
+      runtimeConfig,
+      registry,
+      context,
+      healthChecks,
+    );
+    assert.deepEqual(result.blockers, []);
+    assert.deepEqual(result.warnings.map((issue) => issue.code), ["NO_INDEXABLE_DOCUMENTS"]);
+    assert.equal(result.impact.reindexRequired, true);
+  });
 });

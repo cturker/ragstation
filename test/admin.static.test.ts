@@ -344,7 +344,9 @@ describe("admin panel static contract", () => {
     assert.ok(html.includes('id="auditPageInfo"'));
     assert.ok(html.includes('id="auditLogTableBody"'));
     assert.ok(html.includes('id="btnViewHistory"'));
-    assert.ok(html.includes("View history"));
+    assert.ok(html.includes("Activity log"));
+    assert.ok(!html.includes("View history"), "The button opens the collection's audit log; it is named Activity log");
+    assert.match(html, /<button id="btnDeleteCol"[\s\S]*?Delete collection\s*<\/button>/);
     assert.ok(html.includes("Audit log"));
     assert.ok(js.includes("function adminAuditLogUrl(options = {})"));
     assert.ok(js.includes("data?.auditLog"), "Audit log history should read the data.auditLog wrapper");

@@ -275,12 +275,19 @@ export function buildUpdateValidationDraft(
 const UPLOAD_DOCUMENTS_ACTION =
   "Upload documents to this collection (the Documents tab in the admin panel, or POST /v1/admin/collections/<id>/files), then re-index.";
 
+/**
+ * Whether the collection has documents to index. Before a re-index (no changes) a missing document blocks; when
+ * settings are saved it is only a warning, because settings may be set before documents are uploaded.
+ */
 async function analyzeSourcePath(
   draft: CollectionValidationDraft,
   runtimeConfig: ResolvedConfig,
+  settingsChange: boolean,
 ): Promise<{ blockers: CollectionValidationIssue[]; warnings: CollectionValidationIssue[] }> {
   // A new collection has no documents yet; they are uploaded after it is created.
   if (draft.mode === "create" || !draft.id) return { blockers: [], warnings: [] };
+  const issues = (issue: CollectionValidationIssue) =>
+    settingsChange ? { blockers: [], warnings: [issue] } : { blockers: [issue], warnings: [] };
 
   const noDocuments = (): CollectionValidationIssue =>
     makeIssue("NO_INDEXABLE_DOCUMENTS", "This collection has no documents.", runtimeConfig, UPLOAD_DOCUMENTS_ACTION);
@@ -289,15 +296,12 @@ async function analyzeSourcePath(
     // Only whether a supported file is there: reading (and parsing) them is the index job's work, in the parsing
     // worker. A missing folder (nothing uploaded yet) lists no files. A file without text still fails the job.
     const files = await listCollectionFiles(collectionFolder(runtimeConfig, draft.id));
-    return { blockers: files.some((file) => file.supported) ? [] : [noDocuments()], warnings: [] };
+    return files.some((file) => file.supported) ? { blockers: [], warnings: [] } : issues(noDocuments());
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    return {
-      blockers: [
-        makeIssue("INDEXING_SOURCE_UNREADABLE", `The documents of this collection cannot be read. ${message}`.trim(), runtimeConfig),
-      ],
-      warnings: [],
-    };
+    return issues(
+      makeIssue("INDEXING_SOURCE_UNREADABLE", `The documents of this collection cannot be read. ${message}`.trim(), runtimeConfig),
+    );
   }
 }
 
@@ -325,7 +329,7 @@ export async function validateCollectionDraft(
 
   const [sourceResult, embeddingResult, chromaResult, activePhysicalResult, activeJob] = await Promise.all([
     requiresReindexChecks
-      ? analyzeSourcePath(draft, runtimeConfig)
+      ? analyzeSourcePath(draft, runtimeConfig, hasAnyChanges)
       : Promise.resolve({ blockers: [], warnings: [] }),
     requiresEmbeddingChecks && draft.embeddingModel
       ? resolveEmbeddingTarget({

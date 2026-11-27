@@ -477,11 +477,16 @@ export function setInspectorActionsEnabled(enabled, reason = "") {
     }
     actionStates.forEach(([button, isEnabled, fallbackReason]) => {
         if (!button) return;
+        // The button's own tooltip (from the HTML) comes back when it is enabled again.
+        if (button.dataset.defaultTitle === undefined) button.dataset.defaultTitle = button.getAttribute("title") ?? "";
         button.disabled = !isEnabled;
         button.classList.toggle("opacity-50", !isEnabled);
         button.classList.toggle("cursor-not-allowed", !isEnabled);
         if (!isEnabled && (fallbackReason || reason)) button.title = fallbackReason || reason;
-        if (isEnabled) button.removeAttribute("title");
+        if (isEnabled) {
+            if (button.dataset.defaultTitle) button.title = button.dataset.defaultTitle;
+            else button.removeAttribute("title");
+        }
     });
 }
 

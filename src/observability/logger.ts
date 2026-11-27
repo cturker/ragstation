@@ -122,6 +122,7 @@ export function createOperationalHttpLogger(logEvent: OperationalLogSink): (req:
           path: req.path,
           statusCode,
           ...(res.locals.stageStream ? { stream: true } : {}),
+          ...(res.locals.auditDetails ?? {}),
         },
       });
     });
@@ -164,6 +165,18 @@ export function getHttpOperationTarget(req: Request): { operation: string; colle
       };
     }
 
+    if (/^\/v1\/admin\/collections$/.test(req.path)) {
+      return { operation: "collection_create" };
+    }
+
+    const jobCancelMatch = /^\/v1\/admin\/jobs\/([^/]+)\/cancel$/.exec(req.path);
+    if (jobCancelMatch) {
+      return {
+        jobId: decodeURIComponent(jobCancelMatch[1] ?? ""),
+        operation: "job_cancel",
+      };
+    }
+
     const jobDeleteMatch = /^\/v1\/admin\/jobs\/bulk-delete$/.exec(req.path);
     if (jobDeleteMatch) {
       return {
@@ -172,20 +185,12 @@ export function getHttpOperationTarget(req: Request): { operation: string; colle
     }
   }
 
-  if (req.method === "GET") {
-    const jobEventsMatch = /^\/v1\/admin\/jobs\/([^/]+)\/events$/.exec(req.path);
-    if (jobEventsMatch) {
+  if (req.method === "PATCH") {
+    const collectionMatch = /^\/v1\/admin\/collections\/([^/]+)$/.exec(req.path);
+    if (collectionMatch) {
       return {
-        jobId: decodeURIComponent(jobEventsMatch[1] ?? ""),
-        operation: "job_events",
-      };
-    }
-
-    const jobMatch = /^\/v1\/admin\/jobs\/([^/]+)$/.exec(req.path);
-    if (jobMatch) {
-      return {
-        jobId: decodeURIComponent(jobMatch[1] ?? ""),
-        operation: "job",
+        collectionId: decodeURIComponent(collectionMatch[1] ?? ""),
+        operation: "collection_update",
       };
     }
   }

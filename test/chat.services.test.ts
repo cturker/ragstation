@@ -256,6 +256,16 @@ describe("chat services: errors and audit", () => {
     assert.equal(op("PUT", "/v1/admin/chat-settings"), "chat_settings_update");
     assert.equal(op("DELETE", "/v1/admin/chat-settings"), "chat_settings_reset");
   });
+
+  it("records collection changes and job cancels in the audit log, but not job reads", () => {
+    const op = (method: string, path: string) => getHttpOperationTarget({ method, path } as Request)?.operation;
+    assert.equal(op("POST", "/v1/admin/collections"), "collection_create");
+    assert.equal(op("PATCH", "/v1/admin/collections/col_1"), "collection_update");
+    assert.equal(op("POST", "/v1/admin/jobs/job_1/cancel"), "job_cancel");
+    assert.equal(op("POST", "/v1/admin/collections/validate"), undefined);
+    assert.equal(op("GET", "/v1/admin/jobs/job_1"), undefined);
+    assert.equal(op("GET", "/v1/admin/jobs/job_1/events"), undefined);
+  });
 });
 
 describe("chat services API", () => {
