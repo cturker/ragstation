@@ -67,7 +67,7 @@ describe("generated code samples", () => {
       assert.ok(!javascript.split("\n")[0]!.includes("\n# next"), "the name cannot end the comment line");
 
       const curl = snippet(snippets, "curl");
-      assert.ok(curl.includes(`curl -X POST 'https://rag.example.com/v1/rag/collections/docs-1a2b3c4d5e/${mode}'`));
+      assert.ok(curl.includes(`curl -sS -X POST 'https://rag.example.com/v1/rag/collections/docs-1a2b3c4d5e/${mode}'`));
       assert.ok(curl.includes(`-H 'Authorization: Bearer rsk_abc'\\''"</script>'`), "the key is one shell word");
       assert.ok(!curl.includes("\n# next"), "the name stays on its comment line");
 

@@ -255,7 +255,7 @@ function curlCommand(input: CollectionSnippetInput, key: string): string {
     ? "# Only the matching passages, without a written answer:"
     : "# A written answer (needs a chat LLM, chosen in the admin panel's Chat services):";
   return `# Ask the ${commentText(JSON.stringify(input.displayName))} collection (bash, zsh; on Windows use Git Bash or WSL).
-curl -X POST ${shellQuote(endpoint(input))} \\
+curl -sS -X POST ${shellQuote(endpoint(input))} \\
   -H ${shellQuote(`Authorization: Bearer ${key}`)} \\
   -H 'Content-Type: application/json' \\
   -d ${shellQuote(JSON.stringify({ question: EXAMPLE_QUESTION }))}

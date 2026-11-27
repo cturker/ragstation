@@ -1181,7 +1181,10 @@
           updateQueryButtons();
         } finally {
           collectionSelect.disabled = false;
-          updateCollectionStatus();
+          // Keep the error or "no collections" message: the status line only describes a selected collection.
+          if (state.collections.length > 0) {
+            updateCollectionStatus();
+          }
         }
       }
 
