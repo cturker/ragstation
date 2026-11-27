@@ -107,7 +107,6 @@ export function resetDashboardState() {
     state.collectionError = null;
     state.healthStatus = null;
     state.readiness = null;
-    state.readinessDetails = null;
     state.healthLastUpdatedAt = null;
     state.isLoading = {
         collections: false,
@@ -122,7 +121,6 @@ export function resetDashboardState() {
     clearNode(elements.jobsTableBody);
     clearNode(elements.auditLogTableBody);
     clearNode(elements.healthGrid);
-    clearNode(elements.readinessDetail);
     clearNode(elements.readinessStatusGrid);
     clearNode(elements.blockerList);
     clearNode(elements.warningList);

@@ -112,7 +112,6 @@ export let state = {
     collectionsLoadedAt: null,
     healthStatus: null,
     readiness: null,
-    readinessDetails: null,
     /** GET /v1/admin/runtime: what the server is busy with right now (queues, jobs, limits). */
     runtime: null,
     healthLastUpdatedAt: null,
@@ -200,7 +199,6 @@ export const elements = {
     auditNextPage: document.getElementById("auditNextPage"),
     auditPageInfo: document.getElementById("auditPageInfo"),
     healthGrid: document.getElementById("healthGrid"),
-    readinessDetail: document.getElementById("readinessDetail"),
     readinessWarnings: document.getElementById("readinessWarnings"),
     warningList: document.getElementById("warningList"),
     collectionIndexState: document.getElementById("collectionIndexState"),

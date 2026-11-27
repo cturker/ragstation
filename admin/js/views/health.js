@@ -1,329 +1,279 @@
 import { apiRequest, normalizeError } from "../api.js";
-import { appendJsonDetails, appendText, clearNode, createBadge, createEl, createMetaItem, formatBoolean, formatCount, formatDateTime, formatDurationSeconds, getStatusColor, isRecord, showErrorToast, stringifyForDisplay } from "../dom.js";
+import { appendJsonDetails, appendText, clearNode, createBadge, createEl, formatCount, formatDateTime, formatDurationSeconds, getStatusColor, isRecord, showErrorToast, stringifyForDisplay } from "../dom.js";
 import { loadHints, NO_LOAD_HINTS } from "../loadHints.js";
 import { API, elements, state } from "../state.js";
 import { chatServiceName } from "./chatSettings.js";
 import { renderCollections } from "./collections.js";
 import { embeddingServiceName } from "./editor.js";
 
-/** `quiet` (background refresh): no "refreshing" banners and no toasts. */
+/**
+ * System health, top to bottom: status (what works), what needs attention, the server's checks and configuration,
+ * the load right now, then collections and the server-wide settings. Each fact is shown once.
+ */
+
+const CARD = "rounded-lg border border-slate-200 bg-white p-6 shadow-sm";
+const CARD_TITLE = "text-sm font-bold uppercase text-slate-500";
+
+/** Fields that change on every call without meaning anything changed; a background refresh ignores them. */
+const VOLATILE_KEYS = new Set(["uptimeSec", "timestamp", "process", "observedAt", "latencyMs", "chromaLatencyMs"]);
+const comparable = (value) => JSON.stringify(value, (key, item) => (VOLATILE_KEYS.has(key) ? undefined : item));
+
+/** `quiet` (background refresh): no "refreshing" notice, no toasts, and no redraw when nothing changed. */
 export async function loadHealth({ quiet = false } = {}) {
     if (state.isLoading.health) return;
-    const hasSnapshot = Boolean(state.healthStatus || state.readiness || state.readinessDetails);
-    const before = JSON.stringify([state.healthStatus, state.readiness, state.readinessDetails, state.runtime]);
+    const hasSnapshot = Boolean(state.healthStatus || state.readiness);
+    const before = comparable([state.healthStatus, state.readiness, state.runtime]);
     state.isLoading.health = true;
 
-    if (hasSnapshot) {
-        if (quiet) {
-            // Keep the current view; it is redrawn when the results arrive.
-        } else {
-        renderHealthSummary(state.healthStatus, state.readiness, state.readinessDetails, { refreshing: true });
-        renderReadinessDetail(state.readiness, state.readinessDetails, null, { refreshing: true });
-        }
-    } else {
-        renderHealthLoadingState();
-        renderReadinessLoadingState();
-    }
+    if (!hasSnapshot) renderHealthLoadingState();
+    else if (!quiet) renderHealth({ refreshing: true });
 
     try {
-        const [healthResult, readyResult, detailsResult, runtimeResult] = await Promise.allSettled([
+        // GET /ready?details=true is the whole readiness; the short GET /ready is a part of it.
+        const [healthResult, readyResult, runtimeResult] = await Promise.allSettled([
             apiRequest(API.health),
-            apiRequest(API.ready),
             apiRequest(`${API.ready}?details=true`),
             apiRequest(`${API.admin}/runtime`),
         ]);
-        // An older server without /runtime simply shows no load card.
         state.runtime = runtimeResult.status === "fulfilled" ? runtimeResult.value : null;
-
         state.healthStatus = healthResult.status === "fulfilled" ? healthResult.value : state.healthStatus;
         state.readiness = readyResult.status === "fulfilled" ? readyResult.value : state.readiness;
-        state.readinessDetails = detailsResult.status === "fulfilled" ? detailsResult.value : state.readinessDetails;
         // The getting-started card on an empty collections view reads this readiness.
         if (state.collections.length === 0 && !state.isLoading.collections) renderCollections();
-        if (
-            healthResult.status === "fulfilled"
-            || readyResult.status === "fulfilled"
-            || detailsResult.status === "fulfilled"
-        ) {
+        if (healthResult.status === "fulfilled" || readyResult.status === "fulfilled") {
             state.healthLastUpdatedAt = new Date().toISOString();
         }
 
-        const failure = [healthResult, readyResult, detailsResult].find((result) => result.status === "rejected");
-        // uptimeSec, timestamp and the process numbers change on every call; compare without them.
-        const comparable = (health) => (health ? { ...health, uptimeSec: undefined, timestamp: undefined, process: undefined } : health);
-        const unchanged = JSON.stringify([comparable(state.healthStatus), state.readiness, state.readinessDetails, comparable(state.runtime)])
-            === JSON.stringify((() => { const [h, r, d, rt] = JSON.parse(before); return [comparable(h), r, d, comparable(rt)]; })());
+        const failure = [healthResult, readyResult].find((result) => result.status === "rejected");
+        const unchanged = comparable([state.healthStatus, state.readiness, state.runtime]) === before;
         if (quiet && !failure && unchanged) return;
-        renderHealthSummary(state.healthStatus, state.readiness, state.readinessDetails, {
-            lastUpdatedAt: state.healthLastUpdatedAt,
-            failed: failure ? normalizeError(failure.reason).message : null,
-        });
-        renderReadinessDetail(state.readiness, state.readinessDetails, detailsResult.status === "rejected" ? detailsResult.reason : null, {
-            lastUpdatedAt: state.healthLastUpdatedAt,
-        });
+        renderHealth({ failed: failure ? normalizeError(failure.reason).message : null });
 
         if (!quiet) {
-            [healthResult, readyResult].forEach((result) => {
-                if (result.status === "rejected") showErrorToast(result.reason, "Health summary failed");
-            });
-            if (detailsResult.status === "rejected") showErrorToast(detailsResult.reason, "Health details failed");
+            if (healthResult.status === "rejected") showErrorToast(healthResult.reason, "Health check failed");
+            if (readyResult.status === "rejected") showErrorToast(readyResult.reason, "Readiness failed");
         }
     } finally {
         state.isLoading.health = false;
     }
 }
 
-export function dependencyStatus(dependency) {
-    if (!dependency) return "unknown";
-    if (dependency.ok === true) return "ok";
-    if (dependency.ok === false) return "fail";
-    return dependency.status || "unknown";
-}
-
-export function createInlineLoadingBar() {
-    const track = createEl("div", "mt-3 h-2 overflow-hidden rounded-full bg-slate-200");
-    const fill = createEl("div", "h-full w-2/3 rounded-full bg-sky-500/80 animate-pulse");
-    track.appendChild(fill);
-    return track;
-}
-
-export function createHealthStatusBanner(message, options = {}) {
-    const tone = options.tone || "info";
-    const toneClasses = tone === "warning"
-        ? "border-amber-200 bg-amber-50 text-amber-800"
-        : "border-sky-200 bg-sky-50 text-sky-800";
-    const banner = createEl("div", `col-span-full rounded-lg border p-4 text-sm ${toneClasses}`);
-    banner.appendChild(createEl("div", "font-semibold", message));
-    if (options.detail) {
-        banner.appendChild(createEl("div", "mt-1 text-xs opacity-90", options.detail));
-    }
-    if (options.showBar) {
-        banner.appendChild(createInlineLoadingBar());
-    }
-    return banner;
-}
-
-export function createLoadingSkeletonCard(title) {
-    const card = createEl("div", "rounded-lg border border-slate-200 bg-white p-6 shadow-sm");
-    card.appendChild(createEl("h3", "mb-3 text-sm font-bold uppercase text-slate-500", title));
-    const stack = createEl("div", "space-y-3");
-    for (let index = 0; index < 4; index += 1) {
-        const line = createEl("div", "animate-pulse rounded-md bg-slate-100");
-        line.style.height = index === 0 ? "2.75rem" : "2.25rem";
-        stack.appendChild(line);
-    }
-    card.appendChild(stack);
-    return card;
-}
-
 export function renderHealthLoadingState() {
     const grid = elements.healthGrid;
     clearNode(grid);
-    grid.appendChild(createHealthStatusBanner("Loading system health...", {
-        detail: "Fetching liveness, readiness summary, and diagnostics.",
-        showBar: true,
-    }));
-    grid.appendChild(createLoadingSkeletonCard("Process"));
-    grid.appendChild(createLoadingSkeletonCard("Readiness"));
-    grid.appendChild(createLoadingSkeletonCard("Dependencies"));
-}
-
-export function renderReadinessLoadingState() {
-    const container = elements.readinessDetail;
-    clearNode(container);
     const notice = createEl("div", "rounded-lg border border-sky-200 bg-sky-50 p-4 text-sm text-sky-800");
-    notice.appendChild(createEl("div", "font-semibold", "Loading system health details..."));
-    notice.appendChild(createEl("div", "mt-1 text-xs text-sky-700", "Detailed checks and operational diagnostics will appear here shortly."));
-    notice.appendChild(createInlineLoadingBar());
-    container.appendChild(notice);
+    notice.appendChild(createEl("div", "font-semibold", "Loading system health..."));
+    const track = createEl("div", "mt-3 h-2 overflow-hidden rounded-full bg-slate-200");
+    track.appendChild(createEl("div", "h-full w-2/3 rounded-full bg-sky-500/80 animate-pulse"));
+    notice.appendChild(track);
+    grid.appendChild(notice);
 }
 
-export function getOperationsSnapshot(ready, details) {
-    return details?.operations || ready?.operations || null;
+export function renderHealth(options = {}) {
+    const grid = elements.healthGrid;
+    clearNode(grid);
+    const health = state.healthStatus;
+    const ready = state.readiness;
+    if (!health && !ready) {
+        grid.appendChild(createEl("div", "py-8 text-center text-slate-500 italic", "Health data unavailable."));
+        return;
+    }
+
+    grid.appendChild(renderStatusCard(health, ready, options));
+    const issues = renderIssuesCard(ready);
+    if (issues) grid.appendChild(issues);
+
+    const checksRow = createEl("div", "grid grid-cols-1 gap-6 lg:grid-cols-2");
+    checksRow.appendChild(renderChecksCard(ready));
+    checksRow.appendChild(renderConfigurationCard(ready));
+    grid.appendChild(checksRow);
+
+    renderRuntimeCard(grid, state.runtime);
+
+    const bottomRow = createEl("div", "grid grid-cols-1 gap-6 lg:grid-cols-2");
+    renderCollectionsCard(bottomRow, ready?.operations);
+    renderSettingsCard(bottomRow, state.serverInfo?.limits);
+    if (bottomRow.childElementCount > 0) grid.appendChild(bottomRow);
 }
 
-export function createSummaryListCard(title, entries) {
-    const card = createEl("div", "rounded-lg border border-slate-200 bg-white p-6 shadow-sm");
-    card.appendChild(createEl("h3", "mb-3 text-sm font-bold uppercase text-slate-500", title));
+/** One row of a card: a label on the left, its value on the right. */
+function keyValueRow(label, value) {
+    const row = createEl("div", "flex items-start justify-between gap-4 rounded border border-slate-100 bg-slate-50 px-3 py-2 text-sm");
+    row.appendChild(createEl("span", "min-w-0 flex-1 text-slate-600", label));
+    row.appendChild(createEl("span", "min-w-0 max-w-[65%] text-right font-medium text-slate-800 break-words", stringifyForDisplay(value)));
+    return row;
+}
+
+function cardWithTitle(id, title, subtitle) {
+    const card = createEl("section", CARD);
+    card.id = id;
+    card.appendChild(createEl("h3", subtitle ? `mb-1 ${CARD_TITLE}` : `mb-3 ${CARD_TITLE}`, title));
+    if (subtitle) card.appendChild(createEl("p", "mb-3 text-xs text-slate-500", subtitle));
+    return card;
+}
+
+// --- Status ----------------------------------------------------------------------------------
+
+/** The three things the server does, with the server's own sentence for each. */
+const CAPABILITIES = [
+    { flag: "retrieveReady", summary: "retrieveSummary", label: "Search (retrieve)" },
+    { flag: "queryReady", summary: "querySummary", label: "Answers (query)" },
+    { flag: "indexReady", summary: "indexSummary", label: "Indexing" },
+];
+
+function renderStatusCard(health, ready, options) {
+    const card = createEl("section", CARD);
+    card.id = "healthStatus";
+    const head = createEl("div", "flex flex-wrap items-center gap-3");
+    if (ready) head.appendChild(createBadge(ready.ready ? "Ready" : "Not fully ready", getStatusColor(ready.ready ? "ok" : "degraded")));
+    head.appendChild(createEl("p", "text-base font-medium text-slate-800", ready?.overallSummary ?? "Readiness could not be loaded."));
+    card.appendChild(head);
+
+    if (ready) {
+        const tiles = createEl("div", "mt-4 grid grid-cols-1 gap-3 md:grid-cols-3");
+        CAPABILITIES.forEach(({ flag, summary, label }) => {
+            const off = flag === "queryReady" && ready.queryEnabled === false;
+            const ok = ready[flag] === true;
+            const tone = off ? "border-slate-200 bg-slate-50" : ok ? "border-emerald-200 bg-emerald-50" : "border-amber-200 bg-amber-50";
+            const tile = createEl("div", `rounded-lg border p-3 ${tone}`);
+            const top = createEl("div", "flex items-center justify-between gap-2");
+            top.appendChild(createEl("span", "text-sm font-semibold text-slate-800", label));
+            top.appendChild(createBadge(off ? "Off" : ok ? "Ready" : "Not ready", getStatusColor(off ? "muted" : ok ? "ok" : "degraded")));
+            tile.appendChild(top);
+            if (ready[summary]) tile.appendChild(createEl("p", "mt-1 text-xs text-slate-600", ready[summary]));
+            tiles.appendChild(tile);
+        });
+        card.appendChild(tiles);
+    }
+
+    const facts = [];
+    if (health?.version) facts.push(`Version ${health.version}`);
+    if (typeof health?.uptimeSec === "number") facts.push(`running for ${formatDurationSeconds(health.uptimeSec)}`);
+    if (state.healthLastUpdatedAt) facts.push(`updated ${formatDateTime(state.healthLastUpdatedAt)}`);
+    if (facts.length > 0) card.appendChild(createEl("p", "mt-4 text-xs text-slate-500", facts.join(" · ")));
+    if (options.refreshing) card.appendChild(createEl("p", "mt-1 text-xs font-semibold text-amber-700", "Refreshing system health..."));
+    if (options.failed) card.appendChild(createEl("p", "mt-1 text-xs font-semibold text-amber-700", `Could not refresh: ${options.failed} Showing the last loaded data.`));
+    return card;
+}
+
+// --- Needs attention -------------------------------------------------------------------------
+
+const ISSUE_TONES = {
+    blocker: "border-rose-200 bg-rose-50 text-rose-800",
+    warn: "border-amber-200 bg-amber-50 text-amber-800",
+    info: "border-sky-200 bg-sky-50 text-sky-800",
+};
+
+/** Blockers, warnings and operational alerts in one list, each with what to do; nothing when there is none. */
+function renderIssuesCard(ready) {
+    if (!ready) return null;
+    const issues = [
+        ...(Array.isArray(ready.blockers) ? ready.blockers.map((issue) => ({ ...issue, tone: "blocker" })) : []),
+        ...(Array.isArray(ready.warnings) ? ready.warnings.map((issue) => ({ ...issue, tone: "warn" })) : []),
+        ...(Array.isArray(ready.operationalAlerts) ? ready.operationalAlerts.map((alert) => ({ ...alert, tone: alert.severity === "info" ? "info" : "warn" })) : []),
+    ];
+    if (issues.length === 0) return null;
+    const card = cardWithTitle("healthIssues", "Needs attention");
     const list = createEl("div", "space-y-2");
-    entries.forEach(([label, value]) => {
-        const row = createEl("div", "flex items-center justify-between gap-3 rounded border border-slate-100 bg-slate-50 px-3 py-2 text-xs");
-        row.appendChild(createEl("span", "font-semibold text-slate-600", label));
-        row.appendChild(createEl("span", "text-right font-semibold text-slate-700", stringifyForDisplay(value)));
+    issues.forEach((issue) => {
+        const row = createEl("div", `rounded-lg border px-3 py-2 text-sm ${ISSUE_TONES[issue.tone]}`);
+        if (issue.code) row.title = issue.code;
+        const top = createEl("div", "flex flex-wrap items-start justify-between gap-2");
+        top.appendChild(createEl("span", "font-semibold break-words", issue.message));
+        if (issue.tone === "blocker" && Array.isArray(issue.capabilities) && issue.capabilities.length > 0) {
+            top.appendChild(createEl("span", "shrink-0 text-xs font-semibold uppercase", `Blocks ${issue.capabilities.join(", ")}`));
+        }
+        row.appendChild(top);
+        if (issue.recommendedAction) row.appendChild(createEl("div", "mt-1 text-xs break-words", `What to do: ${issue.recommendedAction}`));
         list.appendChild(row);
     });
     card.appendChild(list);
     return card;
 }
 
-export function createSummaryListCardWithId(id, title, entries) {
-    const card = createSummaryListCard(title, entries);
-    card.id = id;
-    card.classList.add("health-cleanup-summary");
+// --- Checks and configuration ----------------------------------------------------------------
+
+/** A check's status in words, and its badge colour. */
+const CHECK_STATUS = {
+    pass: ["OK", "ok"],
+    warn: ["Warning", "warn"],
+    fail: ["Failed", "fail"],
+    skip: ["Off", "muted"],
+};
+
+function renderChecksCard(ready) {
+    const card = cardWithTitle("healthChecks", "Checks", "What the server tested just now.");
+    const checks = Array.isArray(ready?.checks) ? ready.checks : [];
+    if (checks.length === 0) {
+        card.appendChild(createEl("p", "text-sm italic text-slate-500", "No checks available."));
+        return card;
+    }
+    const list = createEl("div", "space-y-2");
+    checks.forEach((check) => {
+        const [word, color] = CHECK_STATUS[check.status] ?? [check.status || "unknown", check.status];
+        const row = createEl("div", "rounded border border-slate-100 bg-slate-50 px-3 py-2 text-sm");
+        if (check.code) row.title = check.code;
+        const top = createEl("div", "flex items-center justify-between gap-2");
+        top.appendChild(createEl("span", "font-medium text-slate-800", check.name || check.code || "Check"));
+        top.appendChild(createBadge(word, getStatusColor(color)));
+        row.appendChild(top);
+        if (check.message) row.appendChild(createEl("div", "mt-1 text-xs text-slate-600 break-words", check.message));
+        // Details only where something is wrong; a passing check needs no more than its sentence.
+        if (check.details && check.status !== "pass" && check.status !== "skip") appendJsonDetails(row, "Technical details", check.details);
+        list.appendChild(row);
+    });
+    card.appendChild(list);
     return card;
 }
 
-export function renderOperationsSummaryCards(grid, operations) {
+function renderConfigurationCard(ready) {
+    const card = cardWithTitle("healthConfiguration", "Configuration");
+    const list = createEl("div", "space-y-2");
+    list.appendChild(keyValueRow("Chat LLM", ready?.chatModel ?? "not configured (search only)"));
+    const embedding = ready?.embeddingProvider ? `${ready.embeddingProvider} / ${ready.embeddingModel ?? "-"}` : "-";
+    list.appendChild(keyValueRow("Embedding for new collections", embedding));
+    list.appendChild(keyValueRow("Vector store", ready?.chromaUrl ?? "-"));
+    list.appendChild(keyValueRow("Port", ready?.port ?? "-"));
+    card.appendChild(list);
+    return card;
+}
+
+// --- Collections and index versions ----------------------------------------------------------
+
+/** "3 ready, 1 failed": the non-zero counts in words, or `none`. */
+function countsInWords(pairs, none = "none") {
+    const parts = pairs.filter(([, count]) => Number(count) > 0).map(([label, count]) => `${formatCount(count)} ${label}`);
+    return parts.length > 0 ? parts.join(", ") : none;
+}
+
+/** GET /ready?details=true -> operations: collections, the job history and index versions, once. */
+function renderCollectionsCard(grid, operations) {
     if (!operations) return;
-
-    grid.appendChild(createSummaryListCard("Collections", [
-        ["Total", formatCount(operations.collections?.total)],
-        ["Creating", formatCount(operations.collections?.creating)],
-        ["Indexing", formatCount(operations.collections?.indexing)],
-        ["Ready", formatCount(operations.collections?.ready)],
-        ["Failed", formatCount(operations.collections?.failed)],
-        ["Archived", formatCount(operations.collections?.archived)],
-    ]));
-
-    grid.appendChild(createSummaryListCard("Jobs", [
-        ["Total", formatCount(operations.jobs?.total)],
-        ["Active", formatCount(operations.jobs?.active)],
-        ["Queued", formatCount(operations.jobs?.queued)],
-        ["Running", formatCount(operations.jobs?.running)],
-        ["Failed", formatCount(operations.jobs?.failed)],
-        ["Cancelled", formatCount(operations.jobs?.cancelled)],
-    ]));
-
-    grid.appendChild(createSummaryListCardWithId("healthCleanupSummary", "Cleanup", [
-        ["Backlog", formatCount(operations.physicalCollections?.cleanupBacklog)],
-        ["Delete pending", formatCount(operations.physicalCollections?.deletePending)],
-        ["Cleanup failed", formatCount(operations.physicalCollections?.cleanupFailed)],
-        ["Failed build", formatCount(operations.physicalCollections?.failedBuild)],
-        ["Active index versions", formatCount(operations.physicalCollections?.active)],
-        ["Oldest due", formatDateTime(operations.physicalCollections?.oldestDueDeleteAt)],
-    ]));
+    const card = cardWithTitle("healthCollections", "Collections and index versions");
+    const list = createEl("div", "space-y-2");
+    const collections = operations.collections ?? {};
+    list.appendChild(keyValueRow("Collections", `${formatCount(collections.total)} in total${Number(collections.total) > 0 ? `: ${countsInWords([
+        ["ready", collections.ready], ["creating", collections.creating], ["indexing", collections.indexing],
+        ["failed", collections.failed], ["archived", collections.archived],
+    ])}` : ""}`));
+    const jobs = operations.jobs ?? {};
+    const lastFailure = jobs.newestFailureAt ? `; last failure ${formatDateTime(jobs.newestFailureAt)}` : "";
+    list.appendChild(keyValueRow("Finished index jobs", `${countsInWords([
+        ["succeeded", jobs.succeeded], ["failed", jobs.failed], ["cancelled", jobs.cancelled],
+    ])}${lastFailure}`));
+    const versions = operations.physicalCollections ?? {};
+    list.appendChild(keyValueRow("Index versions", countsInWords([
+        ["in use", versions.active], ["being built", versions.building], ["waiting to be deleted", versions.deletePending],
+        ["cleanup failed", versions.cleanupFailed], ["failed builds", versions.failedBuild],
+    ])));
+    list.appendChild(keyValueRow("Due for cleanup now", Number(versions.cleanupBacklog) > 0
+        ? `${formatCount(versions.cleanupBacklog)} (oldest due ${formatDateTime(versions.oldestDueDeleteAt)})`
+        : "none"));
+    card.appendChild(list);
+    grid.appendChild(card);
 }
 
-export function appendMetricSection(container, title, entries) {
-    const section = createEl("section", "mb-6");
-    section.appendChild(createEl("h4", "mb-3 text-sm font-bold uppercase text-slate-500", title));
-    const grid = createEl("div", "grid grid-cols-1 gap-3 sm:grid-cols-2");
-    entries.forEach(([label, value]) => {
-        grid.appendChild(createMetaItem(label, value));
-    });
-    section.appendChild(grid);
-    container.appendChild(section);
-}
-
-export function renderOperationsDetail(container, operations) {
-    if (!operations) return;
-
-    appendMetricSection(container, "Collection Operations", [
-        ["Observed at", formatDateTime(operations.observedAt)],
-        ["Total collections", formatCount(operations.collections?.total)],
-        ["Creating", formatCount(operations.collections?.creating)],
-        ["Indexing", formatCount(operations.collections?.indexing)],
-        ["Ready", formatCount(operations.collections?.ready)],
-        ["Failed", formatCount(operations.collections?.failed)],
-        ["Archived", formatCount(operations.collections?.archived)],
-    ]);
-
-    appendMetricSection(container, "Job Operations", [
-        ["Total jobs", formatCount(operations.jobs?.total)],
-        ["Active jobs", formatCount(operations.jobs?.active)],
-        ["Queued", formatCount(operations.jobs?.queued)],
-        ["Running", formatCount(operations.jobs?.running)],
-        ["Terminal", formatCount(operations.jobs?.terminal)],
-        ["Succeeded", formatCount(operations.jobs?.succeeded)],
-        ["Failed", formatCount(operations.jobs?.failed)],
-        ["Cancelled", formatCount(operations.jobs?.cancelled)],
-        ["Oldest active update", formatDateTime(operations.jobs?.oldestActiveUpdatedAt)],
-        ["Oldest active age", formatDurationSeconds(operations.jobs?.oldestActiveAgeSec)],
-        ["Latest failure", formatDateTime(operations.jobs?.newestFailureAt)],
-    ]);
-
-    appendMetricSection(container, "Index versions", [
-        ["Total", formatCount(operations.physicalCollections?.total)],
-        ["Building", formatCount(operations.physicalCollections?.building)],
-        ["Active", formatCount(operations.physicalCollections?.active)],
-        ["Failed build", formatCount(operations.physicalCollections?.failedBuild)],
-        ["Delete pending", formatCount(operations.physicalCollections?.deletePending)],
-        ["Cleanup failed", formatCount(operations.physicalCollections?.cleanupFailed)],
-        ["Deleted", formatCount(operations.physicalCollections?.deleted)],
-        ["Cleanup backlog", formatCount(operations.physicalCollections?.cleanupBacklog)],
-        ["Oldest due delete", formatDateTime(operations.physicalCollections?.oldestDueDeleteAt)],
-    ]);
-
-    appendMetricSection(container, "Runtime Limits", [
-        ["Requests per minute", operations.runtime?.rateLimit?.maxRequestsPerMinute === 0 ? "off" : formatCount(operations.runtime?.rateLimit?.maxRequestsPerMinute)],
-        ["Queue timeout", operations.runtime?.concurrency?.queueTimeoutMs !== undefined ? `${operations.runtime.concurrency.queueTimeoutMs} ms` : "-"],
-        ["Index jobs at once", formatCount(operations.runtime?.concurrency?.maxConcurrentIndexJobs)],
-        ["Readiness timeout", operations.runtime?.timeouts?.readinessMs !== undefined ? `${operations.runtime.timeouts.readinessMs} ms` : "-"],
-        ["Query timeout", operations.runtime?.timeouts?.ragMs !== undefined ? `${operations.runtime.timeouts.ragMs} ms` : "-"],
-    ]);
-}
-
-export function renderHealthSummary(health, ready, details, options = {}) {
-    const grid = elements.healthGrid;
-    clearNode(grid);
-
-    if (!health && !ready && !details) {
-        grid.appendChild(createEl("div", "col-span-full py-8 text-center text-slate-500 italic", "Health data unavailable."));
-        return;
-    }
-
-    if (options.refreshing) {
-        grid.appendChild(createHealthStatusBanner("Refreshing system health...", {
-            detail: state.healthLastUpdatedAt ? `Showing the data loaded at ${formatDateTime(state.healthLastUpdatedAt)}.` : "Showing the last loaded data while it refreshes.",
-            tone: "warning",
-            showBar: true,
-        }));
-    } else if (options.failed) {
-        grid.appendChild(createHealthStatusBanner("Could not refresh system health.", {
-            detail: `${options.failed}${state.healthLastUpdatedAt ? ` Showing the data loaded at ${formatDateTime(state.healthLastUpdatedAt)}.` : ""}`,
-            tone: "warning",
-        }));
-    } else if (options.lastUpdatedAt) {
-        grid.appendChild(createHealthStatusBanner("System health loaded.", {
-            detail: `Last updated ${formatDateTime(options.lastUpdatedAt)}.`,
-        }));
-    }
-
-    const processCard = createEl("div", "rounded-lg border border-slate-200 bg-white p-6 shadow-sm");
-    processCard.appendChild(createEl("h3", "mb-3 text-sm font-bold uppercase text-slate-500", "Process"));
-    const processGrid = createEl("div", "grid grid-cols-1 gap-2 text-xs");
-    processGrid.appendChild(createMetaItem("Status", health?.status || "-"));
-    processGrid.appendChild(createMetaItem("Alive", formatBoolean(health?.alive)));
-    processGrid.appendChild(createMetaItem("Uptime (seconds)", health?.uptimeSec ? Math.round(health.uptimeSec) : "-"));
-    processGrid.appendChild(createMetaItem("Timestamp", formatDateTime(health?.timestamp)));
-    processGrid.appendChild(createMetaItem("Port", health?.port ?? ready?.config?.port ?? details?.port ?? "-"));
-    processCard.appendChild(processGrid);
-    grid.appendChild(processCard);
-
-    const readinessCard = createEl("div", "rounded-lg border border-slate-200 bg-white p-6 shadow-sm");
-    readinessCard.appendChild(createEl("h3", "mb-3 text-sm font-bold uppercase text-slate-500", "Readiness"));
-    const readinessGrid = createEl("div", "grid grid-cols-1 gap-2 text-xs");
-    readinessGrid.appendChild(createMetaItem("Status", ready?.status || details?.status || "-"));
-    readinessGrid.appendChild(createMetaItem("Ready", formatBoolean(ready?.ready ?? details?.ready)));
-    readinessGrid.appendChild(createMetaItem("Ready for", ready?.systemReadyFor ?? details?.systemReadyFor ?? "-"));
-    readinessGrid.appendChild(createMetaItem("Retrieve ready", formatBoolean(ready?.retrieveReady ?? details?.retrieveReady)));
-    readinessGrid.appendChild(createMetaItem("Query enabled", formatBoolean(ready?.queryEnabled ?? details?.queryEnabled)));
-    readinessGrid.appendChild(createMetaItem("Query ready", formatBoolean(ready?.queryReady ?? details?.queryReady)));
-    readinessGrid.appendChild(createMetaItem("Index ready", formatBoolean(ready?.indexReady ?? details?.indexReady)));
-    readinessGrid.appendChild(createMetaItem("Summary", ready?.overallSummary ?? details?.overallSummary ?? "-", "sm:col-span-1"));
-    readinessCard.appendChild(readinessGrid);
-    grid.appendChild(readinessCard);
-
-    const depsCard = createEl("div", "rounded-lg border border-slate-200 bg-white p-6 shadow-sm");
-    depsCard.appendChild(createEl("h3", "mb-3 text-sm font-bold uppercase text-slate-500", "Dependencies"));
-    const deps = details?.dependencies || ready?.dependencies || {};
-    const depList = createEl("div", "space-y-2");
-    // Whatever dependencies the server reports, in its order.
-    Object.keys(deps).forEach((key) => {
-        const row = createEl("div", "flex items-center justify-between gap-3 rounded border border-slate-100 bg-slate-50 p-2 text-xs");
-        row.appendChild(createEl("span", "font-semibold text-slate-600", DEPENDENCY_LABELS[key] ?? key));
-        // An unconfigured chat LLM is a valid retrieve-only setup, not a failure.
-        const status = key === "chat" && deps.chat && deps.chat.configured === false ? "disabled" : dependencyStatus(deps[key]);
-        row.appendChild(createBadge(status, getStatusColor(status)));
-        depList.appendChild(row);
-    });
-    depsCard.appendChild(depList);
-    grid.appendChild(depsCard);
-
-    renderOperationsSummaryCards(grid, getOperationsSnapshot(ready, details));
-    renderRuntimeCard(grid, state.runtime);
-    renderSettingsCard(grid, state.serverInfo?.limits);
-}
+// --- Server-wide settings --------------------------------------------------------------------
 
 /** Readable names of the server-wide settings in GET /v1/admin/server-info -> limits. */
 const SETTING_LABELS = {
@@ -342,38 +292,47 @@ const SOURCE_LABELS = { default: "default", config: "config file", env: ".env" }
  */
 export function renderSettingsCard(grid, limits) {
     if (!limits) return;
-    const card = createEl("div", "rounded-lg border border-slate-200 bg-white p-6 shadow-sm md:col-span-3");
-    card.id = "healthSettings";
-    card.appendChild(createEl("h3", "mb-1 text-sm font-bold uppercase text-slate-500", "Settings"));
-    card.appendChild(createEl("p", "mb-3 text-xs text-slate-500", "Server-wide: they apply to every tenant. Change them in .env (the variable shown) and restart the server."));
+    const card = cardWithTitle("healthSettings", "Settings", "Server-wide: they apply to every tenant. Change them in .env (the variable shown) and restart the server.");
     const list = createEl("div", "space-y-2");
     Object.entries(SETTING_LABELS).forEach(([key, [label, format]]) => {
         const setting = limits[key];
         if (!setting) return;
-        const row = createEl("div", "flex items-center justify-between gap-3 rounded border border-slate-100 bg-slate-50 px-3 py-2 text-xs");
-        row.appendChild(createEl("span", "font-semibold text-slate-600 break-all-words", label));
-        row.appendChild(createEl("span", "text-right text-slate-700", `${format(setting.value)} · ${SOURCE_LABELS[setting.source] ?? setting.source} · ${setting.env}`));
+        const row = keyValueRow(label, format(setting.value));
+        row.lastChild.appendChild(createEl("span", "block whitespace-nowrap text-xs font-normal text-slate-500", `${SOURCE_LABELS[setting.source] ?? setting.source} · ${setting.env}`));
         list.appendChild(row);
     });
     card.appendChild(list);
     grid.appendChild(card);
 }
 
+// --- Load right now --------------------------------------------------------------------------
+
 /** Readable names for what an embedding queue is doing; an unknown value is shown as it is. */
 const BUSY_LABELS = { query: "a search", document: "indexing" };
 
-/** GET /v1/admin/runtime as the server reports it: embedding queues, index jobs and generation per chat service. */
+const plural = (count, one, many) => `${formatCount(count)} ${Number(count) === 1 ? one : many}`;
+
+/** "3 searches waiting · 8 index batches waiting (from 2 jobs)", or "nothing waiting". */
+function waitingInWords(queue) {
+    const parts = [];
+    if (Number(queue.queued?.query) > 0) parts.push(`${plural(queue.queued.query, "search", "searches")} waiting`);
+    if (Number(queue.queued?.document) > 0) {
+        const jobs = queue.waitingJobs ? ` (from ${plural(queue.waitingJobs, "job", "jobs")})` : "";
+        parts.push(`${plural(queue.queued.document, "index batch", "index batches")} waiting${jobs}`);
+    }
+    return parts.length > 0 ? parts.join(" · ") : "nothing waiting";
+}
+
+/** GET /v1/admin/runtime as the server reports it, in groups: embedding, indexing, answers, the server process. */
 export function renderRuntimeCard(grid, runtime) {
     if (!runtime) return;
-    const card = createEl("div", "rounded-lg border border-slate-200 bg-white p-6 shadow-sm md:col-span-3");
-    card.id = "healthRuntime";
-    card.appendChild(createEl("h3", "mb-3 text-sm font-bold uppercase text-slate-500", "Load right now"));
+    const card = cardWithTitle("healthRuntime", "Load right now");
 
     // What the numbers below mean right now, and who can change the setting behind each bottleneck.
     const hints = loadHints(runtime, state.serverInfo?.limits, { embedding: embeddingServiceName, chat: chatServiceName });
     const hintBox = createEl("div", hints.length > 0
-        ? "mb-3 rounded border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800"
-        : "mb-3 rounded border border-slate-100 bg-slate-50 px-3 py-2 text-xs text-slate-600");
+        ? "mb-4 rounded border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-800"
+        : "mb-4 rounded border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm text-emerald-800");
     hintBox.id = "healthLoadHints";
     hintBox.appendChild(createEl("div", "mb-1 font-semibold", "What this means"));
     if (hints.length > 0) {
@@ -385,57 +344,62 @@ export function renderRuntimeCard(grid, runtime) {
     }
     card.appendChild(hintBox);
 
-    const list = createEl("div", "space-y-2");
-    const addRow = (label, value) => {
-        const row = createEl("div", "flex items-center justify-between gap-3 rounded border border-slate-100 bg-slate-50 px-3 py-2 text-xs");
-        row.appendChild(createEl("span", "font-semibold text-slate-600 break-all-words", label));
-        row.appendChild(createEl("span", "text-right font-semibold text-slate-700", value));
-        list.appendChild(row);
+    const group = (title) => {
+        const section = createEl("div", "mb-4 last:mb-0");
+        section.appendChild(createEl("h4", "mb-2 text-xs font-bold uppercase tracking-wider text-slate-400", title));
+        const list = createEl("div", "space-y-2");
+        section.appendChild(list);
+        card.appendChild(section);
+        return list;
     };
 
+    const embedding = group("Embedding");
     const queues = Array.isArray(runtime.embeddingQueues) ? runtime.embeddingQueues : [];
-    if (queues.length === 0) {
-        addRow("Built-in embedding models", "none started yet");
-    }
+    if (queues.length === 0) embedding.appendChild(keyValueRow("Built-in models", "none started yet"));
     queues.forEach((queue) => {
-        const busy = queue.busyWith ? `busy with ${BUSY_LABELS[queue.busyWith] ?? queue.busyWith}` : "idle";
-        const waiting = `${formatCount(queue.queued?.query)} searches and ${formatCount(queue.queued?.document)} indexing batches waiting`;
-        const service = queue.target?.serviceId ? ` (${embeddingServiceName(queue.target.serviceId)})` : "";
-        const jobs = queue.waitingJobs ? `, from ${formatCount(queue.waitingJobs)} index job${queue.waitingJobs === 1 ? "" : "s"}` : "";
-        const threads = queue.threads ? `, ${formatCount(queue.threads)} CPU threads` : "";
-        // External services: index calls in flight of the service's maxParallelRequests (the search call goes beside).
-        const parallel = queue.maxParallelRequests
-            ? `, ${formatCount(queue.inFlight?.document)} of ${formatCount(queue.maxParallelRequests)} index calls in flight`
-            : "";
-        addRow(`Embedding ${queue.target?.model ?? "-"}${service}`, `${queue.state}${threads}${parallel}, ${busy}; ${waiting}${jobs}`);
+        const model = queue.target?.model ?? "-";
+        const label = queue.target?.serviceId ? `${embeddingServiceName(queue.target.serviceId)} · ${model}` : `Built-in · ${model}`;
+        const parts = [];
+        if (queue.state && queue.state !== "ready") parts.push(queue.state);
+        // External services: index calls in use of the service's maxParallelRequests (the search call goes beside).
+        if (queue.maxParallelRequests) parts.push(`${formatCount(queue.inFlight?.document)} of ${formatCount(queue.maxParallelRequests)} index calls in use`);
+        else parts.push(queue.busyWith ? `busy with ${BUSY_LABELS[queue.busyWith] ?? queue.busyWith}` : "idle");
+        parts.push(waitingInWords(queue));
+        if (queue.threads) parts.push(`${formatCount(queue.threads)} CPU threads`);
+        embedding.appendChild(keyValueRow(label, parts.join(" · ")));
     });
 
     const jobs = runtime.indexJobs;
     if (jobs) {
-        const limit = jobs.maxConcurrent === null || jobs.maxConcurrent === undefined ? "no limit" : `limit ${jobs.maxConcurrent}`;
-        addRow("Index jobs", `${formatCount(jobs.running)} running, ${formatCount(jobs.queued)} waiting (${limit})`);
+        const limit = jobs.maxConcurrent === null || jobs.maxConcurrent === undefined ? "no limit" : `at most ${formatCount(jobs.maxConcurrent)} at once`;
+        group("Indexing").appendChild(keyValueRow("Index jobs", `${formatCount(jobs.running)} running · ${formatCount(jobs.queued)} waiting · ${limit}`));
     }
 
     const generation = Array.isArray(runtime.generation) ? runtime.generation : [];
-    generation.forEach((entry) => {
-        addRow(
-            `Answer generation, chat service ${entry.target?.serviceId ? chatServiceName(entry.target.serviceId) : "-"}`,
-            `${formatCount(entry.inFlight)} of ${formatCount(entry.maxParallelRequests)} at once, ${formatCount(entry.waiting)} waiting`,
-        );
-    });
+    if (generation.length > 0) {
+        const answers = group("Answers");
+        generation.forEach((entry) => {
+            const name = entry.target?.serviceId ? chatServiceName(entry.target.serviceId) : "-";
+            answers.appendChild(keyValueRow(name, `${formatCount(entry.inFlight)} of ${formatCount(entry.maxParallelRequests)} answering · ${formatCount(entry.waiting)} waiting`));
+        });
+    }
 
     const proc = runtime.process;
     if (proc) {
         const lag = proc.eventLoopLagMs ?? {};
-        addRow("Server process", `CPU ${proc.cpuPercent}% of one core (${formatCount(proc.cores)} cores), memory ${proc.rssMb} MB, event loop lag p99 ${lag.p99} ms, max ${lag.max} ms`);
+        group("Server process").appendChild(keyValueRow(
+            `${formatCount(proc.cores)} CPU cores`,
+            `CPU ${proc.cpuPercent}% of one core · memory ${proc.rssMb} MB · event loop lag ${lag.p99} ms (p99), ${lag.max} ms (max)`,
+        ));
     }
 
-    card.appendChild(list);
     // The LLM runs outside RAGStation: the server's own statement of that limit (server-info limits.generation.note).
     const note = state.serverInfo?.limits?.generation?.note;
-    if (note) card.appendChild(createEl("p", "mt-3 text-xs text-slate-500", note));
+    if (note) card.appendChild(createEl("p", "mt-4 text-xs text-slate-500", note));
     grid.appendChild(card);
 }
+
+// --- Shared with the collection inspector ----------------------------------------------------
 
 export function appendIssueSection(container, title, items, emptyText, colorClass) {
     const section = createEl("section", "mb-6");
@@ -465,109 +429,3 @@ export function appendIssueSection(container, title, items, emptyText, colorClas
     section.appendChild(list);
     container.appendChild(section);
 }
-
-export function renderChecks(container, checks) {
-    const section = createEl("section", "mb-6");
-    section.appendChild(createEl("h4", "mb-3 text-sm font-bold uppercase text-slate-500", "Checks"));
-    if (!Array.isArray(checks) || checks.length === 0) {
-        section.appendChild(createEl("p", "text-xs italic text-slate-500", "No checks available."));
-        container.appendChild(section);
-        return;
-    }
-    const list = createEl("div", "space-y-2");
-    checks.forEach((check) => {
-        const row = createEl("div", "rounded-lg border border-slate-100 bg-slate-50 p-3 text-xs");
-        const top = createEl("div", "flex flex-wrap items-center justify-between gap-2");
-        if (check.code) row.title = check.code;
-        top.appendChild(createEl("span", "font-semibold text-slate-700", check.name || check.message || "Check"));
-        top.appendChild(createBadge(check.status || "unknown", getStatusColor(check.status)));
-        row.appendChild(top);
-        if (check.name && check.message) row.appendChild(createEl("div", "mt-1 break-all-words text-slate-700", check.message));
-        if (Array.isArray(check.capabilities)) {
-            row.appendChild(createEl("div", "mt-1 text-slate-500", `Capabilities: ${check.capabilities.join(", ")}`));
-        }
-        if (check.details) appendJsonDetails(row, "Technical details", check.details);
-        list.appendChild(row);
-    });
-    section.appendChild(list);
-    container.appendChild(section);
-}
-
-export function renderReadinessDetail(ready, details, detailsError, options = {}) {
-    const container = elements.readinessDetail;
-    clearNode(container);
-    const operations = getOperationsSnapshot(ready, details);
-
-    if (options.refreshing) {
-        const refreshNotice = createEl("div", "mb-6 rounded-lg border border-amber-200 bg-amber-50 p-4 text-sm text-amber-800");
-        refreshNotice.appendChild(createEl("div", "font-semibold", "Refreshing health diagnostics..."));
-        refreshNotice.appendChild(createEl("div", "mt-1 text-xs text-amber-700", state.healthLastUpdatedAt ? `Showing the data loaded at ${formatDateTime(state.healthLastUpdatedAt)}.` : "Current diagnostics stay visible until the refresh completes."));
-        refreshNotice.appendChild(createInlineLoadingBar());
-        container.appendChild(refreshNotice);
-    } else if (options.lastUpdatedAt) {
-        const snapshotNotice = createEl("div", "mb-6 rounded-lg border border-slate-200 bg-slate-50 p-4 text-sm text-slate-700");
-        snapshotNotice.appendChild(createEl("div", "font-semibold", "Diagnostics"));
-        snapshotNotice.appendChild(createEl("div", "mt-1 text-xs text-slate-500", `Last updated ${formatDateTime(options.lastUpdatedAt)}.`));
-        container.appendChild(snapshotNotice);
-    }
-
-    if (detailsError) {
-        const warning = createEl("div", "mb-6 rounded-lg border border-amber-200 bg-amber-50 p-4 text-sm text-amber-800");
-        warning.appendChild(createEl("div", "font-bold", "Detailed readiness failed"));
-        warning.appendChild(createEl("div", "mt-1 break-all-words", normalizeError(detailsError).message));
-        container.appendChild(warning);
-    }
-
-    if (!ready && !details) {
-        container.appendChild(createEl("p", "text-sm text-slate-500 italic", "No readiness details available."));
-        return;
-    }
-
-    appendIssueSection(container, "Recommended Actions", details?.recommendedActions ?? ready?.recommendedActions, "No recommended actions.", "text-slate-500");
-    appendIssueSection(container, "Blockers", details?.blockers ?? ready?.blockers, "No blockers.", "text-rose-600");
-    appendIssueSection(container, "Warnings", details?.warnings ?? ready?.warnings, "No warnings.", "text-amber-600");
-    appendIssueSection(container, "Operational Alerts", details?.operationalAlerts ?? ready?.operationalAlerts, "No operational alerts.", "text-sky-600");
-    renderChecks(container, details?.checks);
-
-    const config = createEl("section", "mb-6");
-    config.appendChild(createEl("h4", "mb-3 text-sm font-bold uppercase text-slate-500", "Configuration"));
-    const configGrid = createEl("div", "grid grid-cols-1 gap-3 sm:grid-cols-2");
-    configGrid.appendChild(createMetaItem("Chat LLM", details?.chatModel ?? ready?.config?.chatModel ?? "not configured (retrieve-only)"));
-    configGrid.appendChild(createMetaItem(
-        "Embedding (new collections)",
-        `${details?.embeddingProvider ?? ready?.config?.embeddingProvider ?? "-"} / ${details?.embeddingModel ?? ready?.config?.embeddingModel ?? "-"}`,
-    ));
-    configGrid.appendChild(createMetaItem("Vector store URL", details?.chromaUrl ?? ready?.config?.chromaUrl ?? "-"));
-    configGrid.appendChild(createMetaItem("Port", details?.port ?? ready?.config?.port ?? "-"));
-    config.appendChild(configGrid);
-    container.appendChild(config);
-
-    const dataSource = details?.dataSource;
-    const dataSourceSection = createEl("section", "mb-6");
-    dataSourceSection.appendChild(createEl("h4", "mb-3 text-sm font-bold uppercase text-slate-500", "Data Source"));
-    if (dataSource) {
-        const grid = createEl("div", "grid grid-cols-1 gap-3 sm:grid-cols-2");
-        grid.appendChild(createMetaItem("Path", dataSource.path));
-        grid.appendChild(createMetaItem("OK", formatBoolean(dataSource.ok)));
-        grid.appendChild(createMetaItem("Error", dataSource.error || "-"));
-        grid.appendChild(createMetaItem("Latency", dataSource.latencyMs !== undefined ? `${dataSource.latencyMs} ms` : "-"));
-        dataSourceSection.appendChild(grid);
-        appendJsonDetails(dataSourceSection, "Technical details", dataSource.details);
-    } else {
-        dataSourceSection.appendChild(createEl("p", "text-xs italic text-slate-500", "No data source details available."));
-    }
-    container.appendChild(dataSourceSection);
-
-    renderOperationsDetail(container, operations);
-
-    const deps = details?.dependencies;
-    if (deps) appendJsonDetails(container, "Technical details (JSON)", deps);
-}
-
-/** Names for the dependencies the server usually reports; any other is shown by its key. */
-export const DEPENDENCY_LABELS = {
-    registry: "Collection registry",
-    chroma: "Vector store",
-    embedding: "Embedding",
-    chat: "Chat LLM",
-};

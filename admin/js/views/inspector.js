@@ -1078,7 +1078,7 @@ export async function deleteCollection() {
 export function findReadinessIssue(code) {
     const lists = [
         state.selectedReadiness?.warnings, state.selectedReadiness?.blockers,
-        state.readinessDetails?.warnings, state.readiness?.warnings,
+        state.readiness?.warnings,
     ];
     for (const list of lists) {
         const issue = Array.isArray(list) ? list.find((item) => item?.code === code) : null;

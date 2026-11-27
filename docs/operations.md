@@ -8,6 +8,7 @@ Running the backend day to day: health checks, limits, logs, index lifecycle and
 - `GET /ready`: system readiness. Always `200`; read `ready`, `retrieveReady`, `queryReady`, `indexReady` and `systemReadyFor` in the body. `?strict=true` returns `503` when the system is not ready; `?details=true` adds every check with blockers, warnings and recommended actions.
 - `GET /v1/rag/collections/:collectionId/ready`: whether one collection can serve retrieval and answers right now. Use it as the gate before enabling search in a UI.
 - The checks are cheap: they never run an embedding or a generation. The built-in model is checked against its catalog and download cache; external services with a free, cached `GET /models`.
+- The admin panel's **System health** view reads `GET /health`, `GET /ready?details=true` and `GET /v1/admin/runtime`, and shows each fact once, top to bottom: the status (search, answers and indexing, each with the server's sentence), **Needs attention** (blockers, warnings and operational alerts with what to do; only when there is one), the checks and the configuration, the load right now, then collections and index versions next to the server-wide settings. It refreshes every 30 seconds while open.
 
 ## Limits
 

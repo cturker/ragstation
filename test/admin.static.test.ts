@@ -294,7 +294,6 @@ describe("admin panel static contract", () => {
     assert.ok(js.includes("cleanupBacklog"), "Health dashboard should surface cleanup backlog metrics");
     assert.ok(js.includes("Loading system health..."), "Health dashboard should show an initial loading state");
     assert.ok(js.includes("Refreshing system health..."), "Health dashboard should keep the last snapshot visible during refresh");
-    assert.ok(js.includes("Loading system health details..."), "Health detail panel should show loading feedback");
     assert.ok(js.includes("const hasSnapshot = Boolean(state.selectedReadiness);"), "Readiness refresh should preserve the last known snapshot during refresh");
     assert.ok(js.includes("if (!quiet) setReadinessRefreshNotice(\"Refreshing readiness...\""), "A refresh the user asked for shows a non-blocking notice; background refreshes show none");
     assert.ok(js.includes("if (!quiet || JSON.stringify(readinessResult.value) !== previousReadiness) renderReadinessData"), "Background refreshes redraw readiness only when it changed");
@@ -305,7 +304,9 @@ describe("admin panel static contract", () => {
     assert.ok(html.includes('id="physicalCollectionsSummary"'));
     assert.ok(html.includes('id="physicalCollectionsActions"'));
     assert.ok(html.includes('id="physicalCollectionsList"'));
-    assert.ok(js.includes("healthCleanupSummary"));
+    assert.ok(js.includes("healthCollections"));
+    // One readiness request: GET /ready?details=true holds the whole of the short GET /ready.
+    assert.ok(!js.includes("apiRequest(API.ready)"), "The health view should not fetch the short readiness next to the detailed one");
     assert.ok(js.includes("function adminCollectionPhysicalCollectionsUrl(id)"));
     assert.ok(js.includes("data?.physicalCollections"), "Physical collection lifecycle should read the data.physicalCollections wrapper");
     assert.ok(js.includes("Could not load the index versions"));
