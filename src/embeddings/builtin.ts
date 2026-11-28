@@ -46,7 +46,7 @@ export type QueryEmbeddingHooks = {
   onStart?: () => void;
   /** The caller gave up: the query leaves the queue and is never embedded. */
   signal?: AbortSignal;
-  /** Wait budget in the model's queue (limits.queueTimeoutMs); see QueryRequestOptions.queueTimeout. */
+  /** Wait budget in the model's queue (queueTimeoutMs (Settings > Load)); see QueryRequestOptions.queueTimeout. */
   queueTimeout?: { startedAt: number; timeoutMs: number };
 };
 

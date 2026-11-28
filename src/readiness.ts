@@ -15,7 +15,7 @@ export type ReadinessIssue = {
 export function recommendedActionFor(code: string, runtimeConfig: ResolvedConfig): string | undefined {
   switch (code) {
     case "CHROMA_UNREACHABLE":
-      return "Start Chroma and verify config/rag.config.yaml chroma.url is correct.";
+      return "Start Chroma and check its address (RAG_CHROMA_URL in .env; with Docker it is http://chroma:8000).";
     case "COLLECTION_MISSING":
     case "COLLECTION_EMPTY":
       return "Run npm run index to create or populate the Chroma collection before sending RAG queries.";

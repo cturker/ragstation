@@ -8,13 +8,14 @@
 #   docker compose up -d          # everything
 #   docker compose up -d chroma   # only Chroma, for running the backend with `npm run dev`
 #
-# Open http://localhost:3010/admin. On the first start a "Sample documents" collection is created and
-# indexed. Create your own collections there and upload documents in their Documents tab (or with
-# POST /v1/admin/collections/<id>/files); they are stored in ./data/collections.
-# Optional config file: ./config/rag.config.yaml (every setting has a default; after editing it, run
-# `docker compose restart backend`).
-# Settings go in a .env file next to this file (.env.example in the repository lists them):
-#   BACKEND_HOST_PORT / CHROMA_HOST_PORT   host ports (default 3010 / 8000)
+# First start: `docker compose logs backend` shows a setup code. Open http://localhost:3010/admin and create the
+# first admin with it. A "Sample documents" collection is created and indexed on the first start. Create your own
+# collections there and upload documents in their Documents tab; they are stored in ./data/collections.
+#
+# Two places for settings:
+#   - .env next to this file (.env.example lists them): only the machine, e.g. BACKEND_HOST_PORT / CHROMA_HOST_PORT
+#     (default 3010 / 8000). After a change run `docker compose up -d` again.
+#   - the admin panel (Settings, Users, Embedding services, Chat services): everything else, applied at once.
 #
 # Embedding and chat services (Ollama, OpenAI, ...) are added in the admin panel (Embedding services, Chat services),
 # without editing this file or restarting. New collections use the built-in model unless they name a service.
@@ -39,13 +40,6 @@ services:
       RAG_CHROMA_URL: http://chroma:8000
       # CPU threads of the built-in embedding model (empty or 0 = automatic).
       RAG_EMBEDDING_BUILTIN_THREADS: ${RAG_EMBEDDING_BUILTIN_THREADS:-}
-      # Server-wide limits (every tenant): queue wait before 503 (ms), index jobs at once, requests per minute (0 = off).
-      RAG_QUEUE_TIMEOUT_MS: ${RAG_QUEUE_TIMEOUT_MS:-}
-      RAG_MAX_CONCURRENT_INDEX_JOBS: ${RAG_MAX_CONCURRENT_INDEX_JOBS:-}
-      RAG_RATE_LIMIT_PER_MINUTE: ${RAG_RATE_LIMIT_PER_MINUTE:-}
-      # Public RAG API: the address clients use (code samples), and whether every request needs an access key.
-      RAG_PUBLIC_BASE_URL: ${RAG_PUBLIC_BASE_URL:-}
-      RAG_REQUIRE_ACCESS_KEY: ${RAG_REQUIRE_ACCESS_KEY:-}
       # Set to false to skip the sample collection on the first start.
       RAG_SAMPLE_COLLECTION: ${RAG_SAMPLE_COLLECTION:-}
     volumes:
@@ -53,10 +47,6 @@ services:
       - ./data:/app/data
       # Built-in embedding models, downloaded once on the first indexing and kept across restarts.
       - ./models:/app/models
-      # Optional config (config/rag.config.yaml); an empty or missing folder means the defaults.
-      # chroma.url is always overridden above. Inside the container localhost is the container itself:
-      # use host.docker.internal.
-      - ./config:/app/config:ro
     extra_hosts:
       - "host.docker.internal:host-gateway"
     depends_on:

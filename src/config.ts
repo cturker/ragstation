@@ -1,17 +1,17 @@
 import os from "node:os";
 import path from "node:path";
 import { existsSync, readFileSync } from "node:fs";
-import { writeFile } from "node:fs/promises";
-import { parse, stringify } from "yaml";
 import { z } from "zod";
-import {
-  BUILTIN_EMBEDDING_MODELS,
-  DEFAULT_BUILTIN_EMBEDDING_MODEL,
-  EMBEDDING_PROVIDERS,
-  detectAvailableCpus,
-  resolveBuiltinThreads,
-  type EmbeddingProvider,
-} from "./embeddings/models.js";
+import { detectAvailableCpus, resolveBuiltinThreads } from "./embeddings/models.js";
+
+/**
+ * Where settings live (one organisation per server):
+ * - .env (or the process environment): the machine, set once at install, read at start (a change needs a restart):
+ *   MACHINE_ENV below. Docker passes them from the .env next to docker-compose.yml; `npm run dev/start/index` read
+ *   the .env in the working folder.
+ * - the admin panel (Settings, stored in the registry, applied at once): everything else, see src/settings.ts.
+ * Embedding and chat services, users and access keys are managed in the admin panel too.
+ */
 
 function readFileOrNull(filePath: string): string | null {
   try {
@@ -26,422 +26,189 @@ function availableCpus(): number {
   return detectAvailableCpus(os.availableParallelism(), readFileOrNull);
 }
 
-export const defaultConfigPath = path.resolve(process.cwd(), process.env.RAG_CONFIG_PATH?.trim() || "config/rag.config.yaml");
-
-/** Smallest cleanup.retentionMs: a retired index outlives the searches that resolved it before a swap. */
+/** Smallest retention of a retired index: it outlives the searches that resolved it before a swap. */
 export const MIN_CLEANUP_RETENTION_MS = 5 * 60 * 1000;
 /** Most results one search returns (a retrieve request's k, a collection's retrievalK and its default). */
 export const MAX_RETRIEVAL_K = 50;
 
 export const DISTANCE_METRICS = ["l2", "cosine", "ip"] as const;
-const distanceMetricSchema = z.enum(DISTANCE_METRICS);
-/**
- * Model parameters of answer generation (/query). They are only sent when set; otherwise the provider's defaults
- * apply. The chat LLM itself is a chat service chosen in the admin panel.
- */
-const chatSchema = z.object({
-  temperature: z.number().min(0).max(2).optional(),
-  maxTokens: z.number().int().positive().optional(),
-  maxContextTokens: z.number().int().positive().optional(),
-}).strict();
+export type DistanceMetric = (typeof DISTANCE_METRICS)[number];
 
-function isEmptyOrUrl(value: string): boolean {
-  return value === "" || z.string().url().safeParse(value).success;
+/** Root folder for uploaded documents, relative to the project root (inside the Docker data mount). */
+export const UPLOADS_DIR = "data/collections";
+
+/** How long readiness checks (GET /models of a service, Chroma) may take. */
+const READY_TIMEOUT_MS = 30_000;
+
+/** The machine settings: the only ones in .env. Empty values count as unset. */
+export const MACHINE_ENV = {
+  port: "RAG_PORT",
+  registryPath: "RAG_REGISTRY_PATH",
+  chromaUrl: "RAG_CHROMA_URL",
+  embeddingCacheDir: "RAG_EMBEDDING_CACHE_DIR",
+  builtinThreads: "RAG_EMBEDDING_BUILTIN_THREADS",
+  sampleCollection: "RAG_SAMPLE_COLLECTION",
+} as const;
+
+function envValue(env: NodeJS.ProcessEnv, name: string): string | undefined {
+  const value = env[name]?.trim();
+  return value ? value : undefined;
 }
 
-/** Empty, or an http(s) URL without a query or fragment (the address clients use to reach this server). */
-function isEmptyOrHttpBaseUrl(value: string): boolean {
-  if (value === "") return true;
-  try {
-    const url = new URL(value);
-    return (url.protocol === "http:" || url.protocol === "https:") && !url.search && !url.hash && !url.username;
-  } catch {
-    return false;
-  }
+function envInteger(env: NodeJS.ProcessEnv, name: string, fallback: number, check: (value: number) => boolean, rule: string): number {
+  const raw = envValue(env, name);
+  if (raw === undefined) return fallback;
+  const value = Number(raw);
+  if (!Number.isInteger(value) || !check(value)) throw new Error(`Invalid ${name}: expected ${rule}, got "${raw}".`);
+  return value;
 }
 
-/**
- * The built-in embedding model's machine settings. A new collection uses the built-in model unless it names an
- * embedding service (added in the admin panel); every collection stores its own provider and model.
- */
-const embeddingSchema = z.object({
-  cacheDir: z.string().trim().min(1).default("models"),
-  /** onnxruntime threads of the built-in model; 0 = automatic (half of the available CPUs, container CPU limit included, 1 to 8). */
-  builtinThreads: z.number().int().min(0).max(256).default(0),
-}).strict();
-
-/**
- * Every setting has a default, so the config file is optional: a missing file (for example the prebuilt
- * Docker image without a mounted config) runs with these values. The shipped YAML repeats them.
- */
-export const configSchema = z.object({
-  server: z.object({
-    port: z.number().int().positive().default(3010),
-    /**
-     * The address clients reach this server at (e.g. https://rag.example.com behind a proxy), used in the generated
-     * code samples and to recognise the server's own pages. Empty: taken from each request's Host header.
-     */
-    publicBaseUrl: z.string().trim().default("").refine(isEmptyOrHttpBaseUrl, {
-      message: "must be empty or an http(s) URL like https://rag.example.com (no query or fragment)",
-    }),
-  }).strict().default({}),
-  registry: z.object({
-    path: z.string().trim().min(1).default("data/registry.sqlite"),
-  }).strict().default({}),
-  chroma: z.object({
-    url: z.string().url().default("http://localhost:8000"),
-  }).strict().default({}),
-  embedding: embeddingSchema.default({}),
-  chat: chatSchema.optional(),
-  collectionDefaults: z.object({
-    distanceMetric: distanceMetricSchema.default("l2"),
-    chunkSize: z.number().int().positive().default(500),
-    chunkOverlap: z.number().int().nonnegative().default(200),
-    retrievalK: z.number().int().positive().max(MAX_RETRIEVAL_K).default(5),
-    retrievalDistanceThreshold: z.number().nonnegative().default(1.2),
-    timeoutMs: z.number().int().positive().default(180000),
-  }).strict().default({}),
-  readiness: z.object({
-    timeoutMs: z.number().int().positive().default(30000),
-    embeddingProbeText: z.string().trim().min(1).default("Hello"),
-    chatProbeText: z.string().trim().min(1).default("Reply with one short sentence."),
-  }).strict().default({}),
-  cleanup: z.object({
-    // At least 5 minutes: a search that resolved the old index (before a swap) must finish before it is deleted.
-    retentionMs: z.number().int().min(MIN_CLEANUP_RETENTION_MS).default(3600000),
-  }).strict().optional(),
-  limits: z.object({
-    /** How long a request may wait in a queue (embedding model or chat service) before 503 MODEL_BACKPRESSURE. */
-    queueTimeoutMs: z.number().int().positive().default(30000),
-    /** Index jobs that run at once; more wait in a queue (queued, with a queuePosition). */
-    maxConcurrentIndexJobs: z.number().int().positive().default(2),
-  }).strict().optional(),
-  rateLimit: z.object({
-    /** Requests per minute per tenant, user, collection and operation (query, retrieve, reindex); 0 turns it off. */
-    maxRequestsPerMinute: z.number().int().nonnegative().default(60),
-  }).strict().optional(),
-  observability: z.object({
-    /** Delete operational log entries (which also feed the audit log) older than this many days; unset = keep all. */
-    logRetentionDays: z.number().int().positive().nullable().default(null),
-  }).strict().optional(),
-  /** The public RAG API (/v1/rag). */
-  ragApi: z.object({
-    /**
-     * Every /v1/rag request needs a collection access key (or an admin session). Off: requests without a key use
-     * the x-tenant-id header.
-     */
-    requireAccessKey: z.boolean().default(false),
-  }).strict().default({}),
-  /** On the very first start (no collection ever created), create and index a sample collection. */
-  sampleCollection: z.object({
-    enabled: z.boolean().default(true),
-  }).strict().default({}),
-  /** Documents uploaded through the files API (stored in data/collections/<collection id>). */
-  uploads: z.object({
-    maxFileSizeMb: z.number().positive().max(1024).default(50),
-  }).strict().default({}),
-}).strict().superRefine((value, ctx) => {
-  if (value.collectionDefaults.chunkOverlap >= value.collectionDefaults.chunkSize) {
-    ctx.addIssue({
-      code: z.ZodIssueCode.custom,
-      path: ["collectionDefaults", "chunkOverlap"],
-      message: "chunkOverlap must be smaller than chunkSize",
-    });
-  }
-});
-
-export type RawConfig = z.infer<typeof configSchema>;
-export type DistanceMetric = z.infer<typeof distanceMetricSchema>;
-
-/** Reads the YAML config. A missing file means "use the defaults" ({}); other read errors still throw. */
-export function readConfigFile(configPath = defaultConfigPath): unknown {
-  if (!existsSync(configPath)) return {};
-  try {
-    return parse(readFileSync(configPath, "utf8"));
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    throw new Error(`Failed to read config file at ${configPath}: ${message}`);
-  }
+function envBoolean(env: NodeJS.ProcessEnv, name: string, fallback: boolean): boolean {
+  const raw = envValue(env, name)?.toLowerCase();
+  if (raw === undefined) return fallback;
+  if (raw !== "true" && raw !== "false") throw new Error(`Invalid ${name}: expected true or false, got "${raw}".`);
+  return raw === "true";
 }
 
 /**
- * Settings removed in this version, with what replaces them. A config file that still has one fails with one message
- * that names them all (instead of zod's bare "Unrecognized key"); they are not translated.
+ * The settings changed in the admin panel (Settings), with their defaults. src/settings.ts validates and applies
+ * them; until a value is saved, the default holds.
  */
-const REMOVED_CONFIG_KEYS: ReadonlyArray<{ path: [string, string]; replacement: string }> = [
-  { path: ["limits", "maxConcurrentEmbeddings"], replacement: "nothing: searches are queued and merged per embedding model; bound the wait with limits.queueTimeoutMs" },
-  { path: ["limits", "maxConcurrentGenerations"], replacement: "the chat service's maxParallelRequests (admin panel: Chat services)" },
-  { path: ["limits", "maxConcurrentDocumentBatches"], replacement: "the embedding service's maxParallelRequests (admin panel: Embedding services)" },
-  { path: ["rateLimit", "enabled"], replacement: "rateLimit.maxRequestsPerMinute (0 = off)" },
-  { path: ["rateLimit", "windowMs"], replacement: "rateLimit.maxRequestsPerMinute (the window is always one minute)" },
-  { path: ["rateLimit", "maxRequestsPerWindow"], replacement: "rateLimit.maxRequestsPerMinute" },
-  { path: ["observability", "includeDebugTimings"], replacement: "nothing: every retrieve and query response has timings" },
-  { path: ["collectionDefaults", "ozelgeDataPath"], replacement: "nothing (removed)" },
-  { path: ["collectionDefaults", "indexSampleSize"], replacement: "nothing (removed)" },
-  { path: ["collectionDefaults", "sourcePath"], replacement: "nothing: every collection's documents are uploaded (data/collections/<collection id>)" },
-  { path: ["embedding", "provider"], replacement: "nothing: a new collection uses the built-in model unless it names an embedding service (admin panel: Embedding services)" },
-  { path: ["embedding", "model"], replacement: "nothing: a new collection uses the built-in model unless it names an embedding service (admin panel: Embedding services)" },
-  { path: ["embedding", "baseUrl"], replacement: "an embedding service added in the admin panel (Embedding services)" },
-  { path: ["embedding", "maxParallelRequests"], replacement: "the embedding service's maxParallelRequests (admin panel: Embedding services)" },
-  { path: ["adminAuth", "enabled"], replacement: "nothing: admin sign-in is always on; the first admin is created on the setup page (the code is in the server's log)" },
-  { path: ["adminAuth", "users"], replacement: "users managed in the admin panel (Users)" },
-  { path: ["adminAuth", "cookieName"], replacement: "nothing (fixed: rag_admin_session)" },
-  { path: ["adminAuth", "sessionTtlMs"], replacement: "nothing (fixed: 8 hours)" },
-  { path: ["adminAuth", "actionTokenTtlMs"], replacement: "nothing (fixed: 5 minutes)" },
-  { path: ["adminAuth", "sessionSecretEnvVar"], replacement: "nothing: the session secret is made at every start" },
-  { path: ["chat", "baseUrl"], replacement: "a chat service added in the admin panel (Chat services)" },
-  { path: ["chat", "model"], replacement: "the model chosen with the chat service in the admin panel (Chat services)" },
-  { path: ["chat", "maxParallelRequests"], replacement: "the chat service's maxParallelRequests (admin panel: Chat services)" },
-];
+export const SETTING_DEFAULTS = {
+  publicBaseUrl: "",
+  requireAccessKey: true,
+  queueTimeoutMs: 30_000,
+  maxConcurrentIndexJobs: 2,
+  rateLimitPerMinute: 60,
+  stepTimeoutMs: 180_000,
+  maxUploadFileSizeMb: 50,
+  chunkSize: 500,
+  chunkOverlap: 200,
+  retrievalK: 5,
+  retrievalDistanceThreshold: 1.2,
+  distanceMetric: "l2" as DistanceMetric,
+  temperature: null as number | null,
+  maxTokens: null as number | null,
+  maxContextTokens: null as number | null,
+  retiredIndexRetentionMinutes: 60,
+  logRetentionDays: null as number | null,
+};
 
-function removedConfigKeysIn(rawConfig: unknown): string[] {
-  if (!rawConfig || typeof rawConfig !== "object") return [];
-  const found: string[] = [];
-  for (const { path: [section, key], replacement } of REMOVED_CONFIG_KEYS) {
-    const sectionValue = (rawConfig as Record<string, unknown>)[section];
-    if (sectionValue && typeof sectionValue === "object" && Object.hasOwn(sectionValue, key)) {
-      found.push(`- ${section}.${key}: removed; use ${replacement}`);
-    }
+export type SettingValues = typeof SETTING_DEFAULTS;
+
+/** The machine settings from the environment, and every panel setting at its default. */
+export function loadConfig(env: NodeJS.ProcessEnv = process.env, cwd = process.cwd()) {
+  const chromaUrl = envValue(env, MACHINE_ENV.chromaUrl) ?? "http://localhost:8000";
+  if (!z.string().url().safeParse(chromaUrl).success) {
+    throw new Error(`Invalid ${MACHINE_ENV.chromaUrl}: expected a URL such as http://localhost:8000, got "${chromaUrl}".`);
   }
-  return found;
-}
-
-export function parseConfig(rawConfig: unknown, configPath = defaultConfigPath): RawConfig {
-  const removed = removedConfigKeysIn(rawConfig);
-  if (removed.length > 0) {
-    throw new Error(
-      `Invalid config file at ${configPath}: it has settings that this version removed:\n${removed.join("\n")}\n`
-      + "Delete them (see docs/README.md, \"Changed in this version\").",
-    );
-  }
-  const parsedConfig = configSchema.safeParse(rawConfig);
-
-  if (!parsedConfig.success) {
-    throw new Error(
-      `Invalid config file at ${configPath}:\n${parsedConfig.error.issues
-        .map((issue) => `- ${issue.path.join(".") || "root"}: ${issue.message}`)
-        .join("\n")}`,
-    );
-  }
-
-  return parsedConfig.data;
-}
-
-export type ApiKeySource = "env" | "file" | "none";
-
-export interface ResolveConfigOptions {
-  env?: NodeJS.ProcessEnv;
-  /** Where the chat API key file is; relative to cwd. */
-  chatApiKeyFilePath?: string;
-  /** Where the embedding API key file is; relative to cwd. */
-  embeddingApiKeyFilePath?: string;
-  /** The config file as read (before env overrides), to tell "config" from "default" in settingSources. */
-  fileConfig?: unknown;
-}
-
-/** Model parameters of answer generation (sent only when set). */
-function resolveChatConfig(rawChat: RawConfig["chat"]) {
-  return {
-    temperature: rawChat?.temperature,
-    maxTokens: rawChat?.maxTokens,
-    maxContextTokens: rawChat?.maxContextTokens,
-  };
-}
-
-export type ChatConfig = ReturnType<typeof resolveChatConfig>;
-
-/** Resolves the built-in embedding model's machine settings. */
-function resolveEmbeddingConfig(rawEmbedding: RawConfig["embedding"], cwd: string) {
-  return {
-    /** Where built-in models are downloaded and cached. */
-    cacheDir: path.resolve(cwd, rawEmbedding.cacheDir),
-    /** onnxruntime intra-op threads of the built-in model, resolved (embedding.builtinThreads 0 = automatic). */
-    builtinThreads: resolveBuiltinThreads(rawEmbedding.builtinThreads, availableCpus()),
-  };
-}
-
-export type EmbeddingConfig = ReturnType<typeof resolveEmbeddingConfig>;
-
-export function resolveConfig(
-  rawConfig: RawConfig,
-  configPath = defaultConfigPath,
-  cwd = process.cwd(),
-  options: ResolveConfigOptions = {},
-) {
+  const defaults = SETTING_DEFAULTS;
   const collectionDefaults = {
-    distanceMetric: rawConfig.collectionDefaults.distanceMetric,
-    chunkSize: rawConfig.collectionDefaults.chunkSize,
-    chunkOverlap: rawConfig.collectionDefaults.chunkOverlap,
-    retrievalK: rawConfig.collectionDefaults.retrievalK,
-    retrievalDistanceThreshold: rawConfig.collectionDefaults.retrievalDistanceThreshold,
-    timeoutMs: rawConfig.collectionDefaults.timeoutMs,
+    distanceMetric: defaults.distanceMetric,
+    chunkSize: defaults.chunkSize,
+    chunkOverlap: defaults.chunkOverlap,
+    retrievalK: defaults.retrievalK,
+    retrievalDistanceThreshold: defaults.retrievalDistanceThreshold,
+    timeoutMs: defaults.stepTimeoutMs,
   };
 
   return {
-    configPath,
     /** Folder that relative paths resolve against and that stored paths are made relative to. */
     projectRoot: cwd,
-    port: rawConfig.server.port,
+    port: envInteger(env, MACHINE_ENV.port, 3010, (value) => value > 0 && value < 65536, "a port number"),
+    registryPath: path.resolve(cwd, envValue(env, MACHINE_ENV.registryPath) ?? "data/registry.sqlite"),
+    chromaUrl,
+    embedding: {
+      /** Where built-in models are downloaded and cached. */
+      cacheDir: path.resolve(cwd, envValue(env, MACHINE_ENV.embeddingCacheDir) ?? "models"),
+      /** onnxruntime intra-op threads of the built-in model (0 = automatic: half of the CPUs, 1 to 8). */
+      builtinThreads: resolveBuiltinThreads(
+        envInteger(env, MACHINE_ENV.builtinThreads, 0, (value) => value >= 0 && value <= 256, "a whole number from 0 (automatic) to 256"),
+        availableCpus(),
+      ),
+    },
+    sampleCollectionEnabled: envBoolean(env, MACHINE_ENV.sampleCollection, true),
+    /** Every collection's uploaded documents live in `<uploadsDir>/<collection id>`. */
+    uploadsDir: path.resolve(cwd, UPLOADS_DIR),
+    readyTimeoutMs: READY_TIMEOUT_MS,
+
+    // ---- Panel settings (src/settings.ts applies the saved values onto these fields, at start and on every save) ----
     /** "" or the server's public address without a trailing slash. */
-    publicBaseUrl: rawConfig.server.publicBaseUrl.replace(/\/+$/, ""),
-    requireAccessKey: rawConfig.ragApi.requireAccessKey,
-    /** Where the public API settings come from (GET /v1/admin/server-info). */
-    publicApiSources: resolvePublicApiSources(options.fileConfig, options.env ?? process.env),
-    registryPath: path.resolve(cwd, rawConfig.registry.path),
-    chromaUrl: rawConfig.chroma.url,
-    embedding: resolveEmbeddingConfig(rawConfig.embedding, cwd),
-    chat: resolveChatConfig(rawConfig.chat),
+    publicBaseUrl: defaults.publicBaseUrl,
+    requireAccessKey: defaults.requireAccessKey,
+    /** Model parameters of answer generation; null/undefined = the provider's default (not sent). */
+    chat: {
+      temperature: undefined as number | undefined,
+      maxTokens: undefined as number | undefined,
+      maxContextTokens: undefined as number | undefined,
+    },
     collectionDefaults,
     chunkSize: collectionDefaults.chunkSize,
     chunkOverlap: collectionDefaults.chunkOverlap,
     retrievalK: collectionDefaults.retrievalK,
     retrievalDistanceThreshold: collectionDefaults.retrievalDistanceThreshold,
     chromaDistanceMetric: collectionDefaults.distanceMetric,
-    readyTimeoutMs: rawConfig.readiness.timeoutMs,
-    readyEmbedProbeText: rawConfig.readiness.embeddingProbeText,
-    readyChatProbeText: rawConfig.readiness.chatProbeText,
+    /** How long each retrieve/query step may take. */
     ragTimeoutMs: collectionDefaults.timeoutMs,
-    cleanupRetentionMs: rawConfig.cleanup?.retentionMs ?? 3600000,
-    /**
-     * Longest wait of a retrieve/query in a queue: the embedding model's (not a first model load) or a chat service's;
-     * ragTimeoutMs bounds the work itself.
-     */
-    queueTimeoutMs: rawConfig.limits?.queueTimeoutMs ?? 30000,
-    maxConcurrentIndexJobs: rawConfig.limits?.maxConcurrentIndexJobs ?? 2,
-    /** rateLimit.maxRequestsPerMinute: 0 turns the limiter off; the window is always one minute. */
-    rateLimitEnabled: (rawConfig.rateLimit?.maxRequestsPerMinute ?? 60) > 0,
-    rateLimitWindowMs: 60000,
-    rateLimitMaxRequestsPerWindow: rawConfig.rateLimit?.maxRequestsPerMinute ?? 60,
-    /** Where each server-wide setting comes from (GET /v1/admin/server-info). */
-    settingSources: resolveSettingSources(options.fileConfig, options.env ?? process.env),
+    cleanupRetentionMs: defaults.retiredIndexRetentionMinutes * 60_000,
+    /** Longest wait of a retrieve/query in a queue (an embedding model's or a chat service's) before 503. */
+    queueTimeoutMs: defaults.queueTimeoutMs,
+    maxConcurrentIndexJobs: defaults.maxConcurrentIndexJobs,
+    /** rateLimitPerMinute: 0 turns the limiter off; the window is always one minute. */
+    rateLimitEnabled: defaults.rateLimitPerMinute > 0,
+    rateLimitWindowMs: 60_000,
+    rateLimitMaxRequestsPerWindow: defaults.rateLimitPerMinute,
     /** null: operational logs (and the audit log) are kept forever. */
-    logRetentionDays: rawConfig.observability?.logRetentionDays ?? null,
-    sampleCollectionEnabled: rawConfig.sampleCollection.enabled,
-    /** Every collection's uploaded documents live in `<uploadsDir>/<collection id>`. */
-    uploadsDir: path.resolve(cwd, UPLOADS_DIR),
-    uploadMaxFileSizeBytes: Math.round(rawConfig.uploads.maxFileSizeMb * 1024 * 1024),
+    logRetentionDays: defaults.logRetentionDays,
+    uploadMaxFileSizeBytes: defaults.maxUploadFileSizeMb * 1024 * 1024,
   };
 }
 
-export type ResolvedConfig = ReturnType<typeof resolveConfig>;
-
-/** Root folder for uploaded documents, relative to the project root (inside the Docker data mount). */
-export const UPLOADS_DIR = "data/collections";
+export type ResolvedConfig = ReturnType<typeof loadConfig>;
 
 /**
- * Environment variables that override config file values at runtime (Docker, CI, other machines).
- * They are applied only when the server/CLI loads its config, never written back by onboarding.
+ * Settings that moved out of .env and the removed config file, with where they are now. The server and the CLI stop
+ * with this list instead of silently ignoring a value someone still relies on (for example requireAccessKey).
  */
-export const CONFIG_ENV_OVERRIDES = [
-  { env: "RAG_PORT", path: ["server", "port"], type: "integer" },
-  { env: "RAG_PUBLIC_BASE_URL", path: ["server", "publicBaseUrl"], type: "string" },
-  { env: "RAG_REQUIRE_ACCESS_KEY", path: ["ragApi", "requireAccessKey"], type: "boolean" },
-  { env: "RAG_REGISTRY_PATH", path: ["registry", "path"], type: "string" },
-  { env: "RAG_CHROMA_URL", path: ["chroma", "url"], type: "string" },
-  { env: "RAG_EMBEDDING_CACHE_DIR", path: ["embedding", "cacheDir"], type: "string" },
-  { env: "RAG_EMBEDDING_BUILTIN_THREADS", path: ["embedding", "builtinThreads"], type: "integer" },
-  { env: "RAG_QUEUE_TIMEOUT_MS", path: ["limits", "queueTimeoutMs"], type: "integer" },
-  { env: "RAG_MAX_CONCURRENT_INDEX_JOBS", path: ["limits", "maxConcurrentIndexJobs"], type: "integer" },
-  { env: "RAG_RATE_LIMIT_PER_MINUTE", path: ["rateLimit", "maxRequestsPerMinute"], type: "integer" },
-  { env: "RAG_SAMPLE_COLLECTION", path: ["sampleCollection", "enabled"], type: "boolean" },
-] as const;
+const REMOVED_ENV: ReadonlyArray<{ env: string; now: string }> = [
+  { env: "RAG_CONFIG_PATH", now: "nothing: there is no config file; settings are in the admin panel (Settings)" },
+  { env: "RAG_PUBLIC_BASE_URL", now: "admin panel → Settings → Apps & websites → Public address" },
+  { env: "RAG_REQUIRE_ACCESS_KEY", now: "admin panel → Settings → Apps & websites → Public API needs an access key" },
+  { env: "RAG_QUEUE_TIMEOUT_MS", now: "admin panel → Settings → Load" },
+  { env: "RAG_MAX_CONCURRENT_INDEX_JOBS", now: "admin panel → Settings → Load" },
+  { env: "RAG_RATE_LIMIT_PER_MINUTE", now: "admin panel → Settings → Load" },
+  { env: "RAG_EMBEDDING_PROVIDER", now: "nothing: new collections use the built-in model unless they name an embedding service" },
+  { env: "RAG_EMBEDDING_MODEL", now: "nothing: new collections use the built-in model unless they name an embedding service" },
+  { env: "RAG_EMBEDDING_BASE_URL", now: "admin panel → Embedding services" },
+  { env: "RAG_EMBEDDING_API_KEY", now: "admin panel → Embedding services" },
+  { env: "RAG_EMBEDDING_MAX_PARALLEL_REQUESTS", now: "admin panel → Embedding services (each service's limit)" },
+  { env: "RAG_CHAT_BASE_URL", now: "admin panel → Chat services" },
+  { env: "RAG_CHAT_MODEL", now: "admin panel → Chat services (choose a service and a model)" },
+  { env: "RAG_CHAT_API_KEY", now: "admin panel → Chat services" },
+  { env: "RAG_CHAT_MAX_PARALLEL_REQUESTS", now: "admin panel → Chat services (each service's limit)" },
+  { env: "RAG_ADMIN_SESSION_SECRET", now: "nothing: the session secret is made at every start" },
+];
 
-export function applyConfigEnvOverrides(rawConfig: unknown, env: NodeJS.ProcessEnv = process.env): unknown {
-  if (!rawConfig || typeof rawConfig !== "object" || Array.isArray(rawConfig)) return rawConfig;
-  const result = structuredClone(rawConfig) as Record<string, unknown>;
-
-  for (const override of CONFIG_ENV_OVERRIDES) {
-    const rawValue = env[override.env]?.trim();
-    if (!rawValue) continue;
-
-    let value: unknown = rawValue;
-    if (override.type === "integer") {
-      value = Number(rawValue);
-      if (!Number.isInteger(value)) {
-        throw new Error(`Invalid ${override.env}: expected an integer, got "${rawValue}".`);
-      }
-    } else if (override.type === "boolean") {
-      const normalized = rawValue.toLowerCase();
-      if (normalized !== "true" && normalized !== "false") {
-        throw new Error(`Invalid ${override.env}: expected true or false, got "${rawValue}".`);
-      }
-      value = normalized === "true";
-    }
-
-    const [section, key] = override.path;
-    const current = result[section];
-    const sectionValue = current && typeof current === "object" && !Array.isArray(current)
-      ? { ...(current as Record<string, unknown>) }
-      : {};
-    sectionValue[key] = value;
-    result[section] = sectionValue;
-  }
-
-  return result;
-}
-
-export function loadConfig(configPath = defaultConfigPath, env: NodeJS.ProcessEnv = process.env): ResolvedConfig {
-  const rawConfig = readConfigFile(configPath);
-  return resolveConfig(
-    parseConfig(applyConfigEnvOverrides(rawConfig, env), configPath),
-    path.resolve(configPath),
-    process.cwd(),
-    { env, fileConfig: rawConfig },
-  );
-}
+/** The config file of earlier versions. */
+export const REMOVED_CONFIG_FILE = "config/rag.config.yaml";
 
 /**
- * Settings that shape concurrency for every tenant. They are set by whoever runs the server (.env or the config
- * file) and shown read-only in the API and the admin panel; a tenant admin cannot change them. The two
- * maxParallelRequests are those of the read-only "server" embedding and chat services.
+ * Stops the server or CLI when a removed setting is still set (an empty value counts as unset) or the old config
+ * file still exists, naming where each went. Called by main() only, so importing this module never throws for it.
  */
-export const SERVER_WIDE_SETTINGS = [
-  { key: "queueTimeoutMs", path: ["limits", "queueTimeoutMs"], env: "RAG_QUEUE_TIMEOUT_MS" },
-  { key: "maxConcurrentIndexJobs", path: ["limits", "maxConcurrentIndexJobs"], env: "RAG_MAX_CONCURRENT_INDEX_JOBS" },
-  { key: "builtinThreads", path: ["embedding", "builtinThreads"], env: "RAG_EMBEDDING_BUILTIN_THREADS" },
-  { key: "rateLimitPerMinute", path: ["rateLimit", "maxRequestsPerMinute"], env: "RAG_RATE_LIMIT_PER_MINUTE" },
-] as const;
-
-export type ServerWideSettingKey = (typeof SERVER_WIDE_SETTINGS)[number]["key"];
-export type SettingSource = "default" | "config" | "env";
-
-/** env when the variable is set (non-empty), else config when the file has the key, else default. */
-function settingSource(fileConfig: unknown, env: NodeJS.ProcessEnv, settingPath: readonly [string, string], envName: string): SettingSource {
-  const [section, key] = settingPath;
-  const sectionValue = fileConfig && typeof fileConfig === "object" ? (fileConfig as Record<string, unknown>)[section] : undefined;
-  const inFile = Boolean(sectionValue && typeof sectionValue === "object" && key in (sectionValue as Record<string, unknown>));
-  return env[envName]?.trim() ? "env" : inFile ? "config" : "default";
-}
-
-export function resolveSettingSources(fileConfig: unknown, env: NodeJS.ProcessEnv): Record<ServerWideSettingKey, SettingSource> {
-  const sources = {} as Record<ServerWideSettingKey, SettingSource>;
-  for (const setting of SERVER_WIDE_SETTINGS) {
-    sources[setting.key] = settingSource(fileConfig, env, setting.path, setting.env);
+export function assertNoRemovedSettings(env: NodeJS.ProcessEnv = process.env, cwd = process.cwd()): void {
+  const found = REMOVED_ENV.filter((entry) => envValue(env, entry.env) !== undefined)
+    .map((entry) => `- ${entry.env}: ${entry.now}`);
+  if (existsSync(path.resolve(cwd, REMOVED_CONFIG_FILE))) {
+    found.push(`- ${REMOVED_CONFIG_FILE}: settings are in the admin panel (Settings) now; set them there, then delete the file`
+      + " (with Docker: the ./config folder and its mount).");
   }
-  return sources;
-}
-
-/** The public RAG API settings, shown read-only in GET /v1/admin/server-info (publicApi). */
-export const PUBLIC_API_SETTINGS = [
-  { key: "requireAccessKey", path: ["ragApi", "requireAccessKey"], env: "RAG_REQUIRE_ACCESS_KEY" },
-  { key: "publicBaseUrl", path: ["server", "publicBaseUrl"], env: "RAG_PUBLIC_BASE_URL" },
-] as const;
-
-export type PublicApiSettingKey = (typeof PUBLIC_API_SETTINGS)[number]["key"];
-
-function resolvePublicApiSources(fileConfig: unknown, env: NodeJS.ProcessEnv): Record<PublicApiSettingKey, SettingSource> {
-  const sources = {} as Record<PublicApiSettingKey, SettingSource>;
-  for (const setting of PUBLIC_API_SETTINGS) {
-    sources[setting.key] = settingSource(fileConfig, env, setting.path, setting.env);
+  if (found.length > 0) {
+    throw new Error(
+      "These settings moved (.env keeps only the machine settings: port, Chroma address, data and model folders, "
+        + `CPU threads, the sample collection):\n${found.join("\n")}`,
+    );
   }
-  return sources;
-}
-
-export async function writeConfigFile(
-  rawConfig: RawConfig,
-  configPath = defaultConfigPath,
-): Promise<void> {
-  await writeFile(configPath, stringify(rawConfig), "utf8");
 }
 
 export const config = loadConfig();

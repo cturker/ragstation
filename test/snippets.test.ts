@@ -190,8 +190,8 @@ describe("GET /v1/admin/collections/:id/snippets", () => {
     assert.deepEqual(result.body.accessKey, { id: key.id, name: "App", allowedOrigins: [] });
     // 127.0.0.1 works only on this computer: said instead of "the address this request used".
     assert.deepEqual(result.body.warnings.map((w: any) => w.code), ["CHAT_NOT_CONFIGURED", "BASE_URL_LOCALHOST"]);
-    // It says where the public address is set (admins look for it in the panel, where it is only shown).
-    assert.match(result.body.warnings[1].message, /RAG_PUBLIC_BASE_URL in the \.env file next to docker-compose\.yml .* server\.publicBaseUrl in config\/rag\.config\.yaml and restart the server\. .* System health > Settings/);
+    // It says where the public address is set: the admin panel's Settings.
+    assert.match(result.body.warnings[1].message, /Change it in the admin panel: Settings > Apps & websites > Public address/);
     // The key allows no website: said with the browser samples only.
     assert.deepEqual((result.body.snippets as CollectionSnippet[]).map((s) => s.warnings.map((w) => w.code).join()), ["ACCESS_KEY_NO_ORIGINS", "ACCESS_KEY_NO_ORIGINS", "", ""]);
 

@@ -10,24 +10,9 @@ import {
   redactSecret,
   type ChatTarget,
 } from "../src/chat.js";
-import { config, parseConfig, resolveConfig, type ResolvedConfig } from "../src/config.js";
+import { config, type ResolvedConfig } from "../src/config.js";
 import { Semaphore } from "../src/http/semaphore.js";
 import { isTimeoutOrAbortError, OperationTimeoutError } from "../src/observability/timeout.js";
-
-const baseRawConfig = {
-  server: { port: 3010 },
-  registry: { path: "data/registry.sqlite" },
-  chroma: { url: "http://localhost:8000" },
-  collectionDefaults: {
-    distanceMetric: "l2",
-    chunkSize: 500,
-    chunkOverlap: 200,
-    retrievalK: 5,
-    retrievalDistanceThreshold: 1.2,
-    timeoutMs: 180000,
-  },
-  readiness: { timeoutMs: 30000, embeddingProbeText: "Merhaba" },
-};
 
 /** The model parameters (admin panel: Settings); the chat LLM itself is the target's chat service. */
 function chatConfig(chat: Partial<ResolvedConfig["chat"]> = {}): ResolvedConfig {
@@ -70,9 +55,7 @@ function completionFetch(captured: Captured[]): typeof fetch {
 
 describe("chat config", () => {
   it("has only the model parameters, none set by default (the provider's defaults apply)", () => {
-    const resolved = resolveConfig(parseConfig(baseRawConfig), "test.yaml", process.cwd(), { env: {} });
-    assert.deepEqual(resolved.chat, { temperature: undefined, maxTokens: undefined, maxContextTokens: undefined });
-    assert.throws(() => parseConfig({ ...baseRawConfig, chat: { apiKey: "x" } }));
+    assert.deepEqual(config.chat, { temperature: undefined, maxTokens: undefined, maxContextTokens: undefined });
   });
 });
 

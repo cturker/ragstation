@@ -73,7 +73,7 @@ export type QueryTimings = RetrievalTimings & {
 };
 
 /**
- * Retry-After (seconds) sent with 503 MODEL_BACKPRESSURE when a request waited longer than limits.queueTimeoutMs:
+ * Retry-After (seconds) sent with 503 MODEL_BACKPRESSURE when a request waited longer than queueTimeoutMs (Settings > Load):
  * a tenth of the timeout, at least 1 s and at most 10 s (the header and details.retryAfterSeconds use this one value).
  */
 export function retryAfterSeconds(queueTimeoutMs: number): number {
@@ -160,7 +160,7 @@ export class RagQueryError extends Error {
   }
 }
 
-/** 503 for a request that waited longer than limits.queueTimeoutMs for a slot; says where and how long. */
+/** 503 for a request that waited longer than queueTimeoutMs (Settings > Load) for a slot; says where and how long. */
 function queueTimeoutRagError(
   stage: "queued" | "generation_queued",
   error: QueueTimeoutError,
@@ -226,7 +226,7 @@ export type GenerationLimitTarget = { serviceId: string | null };
 /**
  * One semaphore per chat service: at most its maxParallelRequests answers are generated at once (what the LLM server
  * really handles is its operator's setting; RAGStation cannot check it). Requests beyond it wait here, visibly
- * (generation_queued, generationQueueMs) and bounded by limits.queueTimeoutMs; waiting tenants take turns. A changed
+ * (generation_queued, generationQueueMs) and bounded by queueTimeoutMs (Settings > Load); waiting tenants take turns. A changed
  * maxParallelRequests applies at once (the service routes call setGenerationLimit), without a restart.
  *
  * Query embeddings have no semaphore: the embedding scheduler queues and merges them, bounded by queueTimeoutMs.
@@ -642,7 +642,7 @@ export async function retrieveSources(
     let queryVector: number[];
     try {
       const embeddings = getEmbeddings(runtimeConfig, queryTarget);
-      // limits.queueTimeoutMs bounds the wait in the model's queue (not a first model load); ragTimeoutMs bounds
+      // queueTimeoutMs (Settings > Load) bounds the wait in the model's queue (not a first model load); ragTimeoutMs bounds
       // the embedding. The scheduler queues and merges searches; there is no other limit in front of it.
       const queueTimeout = { startedAt: Date.now(), timeoutMs: runtimeConfig.queueTimeoutMs };
       if (options.abortSignal?.aborted) throw abortError("Request aborted before the query embedding.");

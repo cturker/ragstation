@@ -623,7 +623,7 @@ app.get("/ready", async (req, res) => {
       res.status(isStrict && !anonymous.ready ? 503 : 200).json({
         status: anonymous.payload.status,
         ready: anonymous.ready,
-        message: "Sign in to the admin panel for the full report (ragApi.requireAccessKey is on).",
+        message: "Sign in to the admin panel for the full report (the public API needs an access key: Settings > Apps & websites).",
       });
       return;
     }

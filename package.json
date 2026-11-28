@@ -3,13 +3,16 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
+  "engines": {
+    "node": ">=22.9"
+  },
   "scripts": {
-    "dev": "tsx watch src/server.ts",
-    "admin:reset-password": "tsx src/admin/resetPassword.ts",
-    "index": "tsx src/index.ts",
+    "dev": "tsx watch --env-file-if-exists=.env src/server.ts",
+    "admin:reset-password": "tsx --env-file-if-exists=.env src/admin/resetPassword.ts",
+    "index": "tsx --env-file-if-exists=.env src/index.ts",
     "build": "tsc",
     "test": "node --import tsx --test test/*.test.ts test/acceptance/*.test.ts",
-    "start": "node dist/server.js",
+    "start": "node --env-file-if-exists=.env dist/server.js",
     "test:integration": "node --import tsx --test test/integration/*.test.ts",
     "typecheck": "tsc --noEmit",
     "typecheck:test": "tsc -p tsconfig.test.json --noEmit && tsc -p tsconfig.scripts.json --noEmit",
@@ -31,7 +34,6 @@
     "multer": "^2.5.0",
     "pdf-parse": "^2.4.5",
     "word-extractor": "^1.0.4",
-    "yaml": "^2.9.0",
     "zod": "^3.25.76"
   },
   "devDependencies": {

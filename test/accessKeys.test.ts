@@ -362,7 +362,8 @@ describe("the public RAG API with access keys", () => {
   });
 
   it("admin API: only admins manage keys, with action tokens, validation, no-store and activity log entries", async () => {
-    await start({ adminAuth: true });
+    // With the key requirement turned off (Settings), so the server's warning about it is covered too.
+    await start({ adminAuth: true, overrides: { requireAccessKey: false } });
     const login = async (username: string) => {
       const response = await call("POST", "/v1/admin/auth/login", { body: { username, password: TEST_PASSWORD } });
       return (response.headers.get("set-cookie") ?? "").split(";")[0]!;
@@ -386,7 +387,7 @@ describe("the public RAG API with access keys", () => {
     const empty = await call("GET", listPath, { headers: { cookie: admin } });
     assert.deepEqual(empty.body.warnings.map((w: any) => w.code), ["ACCESS_KEY_NOT_REQUIRED", "NO_ACCESS_KEYS"]);
     // It says where the setting is changed: where the server runs, not in the admin panel.
-    assert.match(empty.body.warnings[0].message, /RAG_REQUIRE_ACCESS_KEY=true in the \.env file .* ragApi\.requireAccessKey: true in config\/rag\.config\.yaml .* not in the admin panel/);
+    assert.match(empty.body.warnings[0].message, /Change it in the admin panel: Settings > Apps & websites > Public API needs an access key/);
     const noToken = await call("POST", listPath, { body: { name: "Shop" }, headers: { cookie: admin } });
     assert.equal(noToken.status, 403);
 
@@ -429,7 +430,7 @@ describe("the public RAG API with access keys", () => {
     // The key's texts are written from its new settings.
     assert.ok(patched.body.accessKey.notes.some((note: string) => /No web page may use it/.test(note)));
     assert.ok(patched.body.accessKey.notes.some((note: string) => /Apps outside a browser .* from anywhere/.test(note)));
-    assert.deepEqual(patched.body.warnings.map((w: any) => w.code), ["ACCESS_KEY_NOT_REQUIRED"], "server warnings: admin auth is on here");
+    assert.deepEqual(patched.body.warnings.map((w: any) => w.code), ["ACCESS_KEY_NOT_REQUIRED"], "server warnings: the key requirement is off here");
 
     const anyWebsite = await call("PATCH", keyPath, {
       body: { allowedOrigins: ["*"] },
@@ -451,12 +452,4 @@ describe("the public RAG API with access keys", () => {
     assert.equal(entries[1]!.details?.accessKeyId, keyId);
   });
 
-  it("server-info names the public API settings and where they come from", async () => {
-    await start({ overrides: { publicBaseUrl: "https://rag.example.com", publicApiSources: { requireAccessKey: "default", publicBaseUrl: "env" } } });
-    const info = await call("GET", "/v1/admin/server-info");
-    assert.deepEqual(info.body.publicApi, {
-      requireAccessKey: { value: false, source: "default", env: "RAG_REQUIRE_ACCESS_KEY" },
-      publicBaseUrl: { value: "https://rag.example.com", source: "env", env: "RAG_PUBLIC_BASE_URL" },
-    });
-  });
 });

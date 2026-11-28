@@ -1,5 +1,6 @@
 import { fileURLToPath } from "node:url";
-import { config, type ResolvedConfig } from "./config.js";
+import { assertNoRemovedSettings, config, type ResolvedConfig } from "./config.js";
+import { loadStoredSettings } from "./settings.js";
 import { startReindexJob, runIndexJob } from "./indexing/jobs.js";
 import type { IndexJobRequestedMode } from "./collections/types.js";
 import { createSqliteCollectionRegistry } from "./collections/sqliteRegistry.js";
@@ -41,6 +42,8 @@ export async function runIndexing(
   log(`Starting reindex job for logical collection "${collectionId}" (mode: ${mode})`);
 
   const registry = createSqliteCollectionRegistry({ dbPath: runtimeConfig.registryPath });
+  // The settings saved in the admin panel (read once: changes made while this runs are not seen).
+  await loadStoredSettings(registry, runtimeConfig, log);
   const logEvent = createPersistentOperationalLogSink(options.logEvent ?? createConsoleLogSink(), registry);
   const context = {
     tenantId: "default",
@@ -70,6 +73,7 @@ export async function runIndexing(
 }
 
 async function main(): Promise<void> {
+  assertNoRemovedSettings();
   const { collectionId, mode } = parseIndexCliArgs(process.argv.slice(2));
   await runIndexing(config, { collectionId, mode });
 }

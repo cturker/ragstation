@@ -36,7 +36,6 @@ WORKDIR /app
 COPY --from=build /app/node_modules ./node_modules
 COPY --from=build /app/dist ./dist
 COPY package.json ./
-COPY config/rag.config.yaml ./config/rag.config.yaml
 COPY admin ./admin
 COPY test_frontend ./test_frontend
 # Sample documents for the collection created on the first start. Outside data/, which is a bind mount.
@@ -44,7 +43,7 @@ COPY data/sample ./samples
 
 # data/ (your documents + the SQLite registry) and models/ (built-in embedding models, downloaded on
 # first use) are mounted at runtime; see docker-compose.yml.
-RUN mkdir -p data models .local
+RUN mkdir -p data models
 
 # NODE_ENV is intentionally not set to "production": that marks the admin session cookie as
 # Secure, which breaks admin login over plain HTTP. Set NODE_ENV=production behind HTTPS.

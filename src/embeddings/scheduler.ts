@@ -12,7 +12,7 @@
  * - A request whose caller gave up (abort signal) leaves the queue at once and is never sent. In a merged query
  *   call the others still get their vectors; the call itself is aborted only when every caller in it gave up.
  *
- * - Queue timeout: a query may carry a wait budget (limits.queueTimeoutMs); if it is still queued when the budget
+ * - Queue timeout: a query may carry a wait budget (queueTimeoutMs (Settings > Load)); if it is still queued when the budget
  *   runs out, it leaves the queue with a QueueTimeoutError.
  *
  * A call already sent cannot be taken back, so a query waits for the call that is running (one document batch on

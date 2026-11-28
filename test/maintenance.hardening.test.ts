@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { isChromaNotFoundError } from "../src/collections/chromaCollections.js";
 import { createSqliteCollectionRegistry } from "../src/collections/sqliteRegistry.js";
-import { MIN_CLEANUP_RETENTION_MS, parseConfig, resolveConfig } from "../src/config.js";
+import { config, MIN_CLEANUP_RETENTION_MS } from "../src/config.js";
+import { applySettings, effectiveSettings, validateSettingsChange } from "../src/settings.js";
 import { CLEANUP_RETRY_MAX_MS, CLEANUP_RETRY_MIN_MS, nextCleanupAttempt } from "../src/indexing/cleanup.js";
 import { createMaintenanceCycle } from "../src/server.js";
 
@@ -46,9 +47,12 @@ describe("cleanup hardening", () => {
     }
   });
 
-  it("cleanup.retentionMs below 5 minutes is rejected", () => {
-    assert.throws(() => parseConfig({ cleanup: { retentionMs: 0 } }));
-    assert.equal(resolveConfig(parseConfig({ cleanup: { retentionMs: MIN_CLEANUP_RETENTION_MS } })).cleanupRetentionMs, MIN_CLEANUP_RETENTION_MS);
+  it("keeping replaced indexes for less than 5 minutes is rejected", () => {
+    const current = effectiveSettings([]);
+    assert.throws(() => validateSettingsChange(current, { retiredIndexRetentionMinutes: 0 }), /retiredIndexRetentionMinutes/);
+    const runtimeConfig = structuredClone(config);
+    applySettings(runtimeConfig, effectiveSettings([{ key: "retiredIndexRetentionMinutes", value: MIN_CLEANUP_RETENTION_MS / 60_000, updatedAt: "", updatedBy: "" }]));
+    assert.equal(runtimeConfig.cleanupRetentionMs, MIN_CLEANUP_RETENTION_MS);
   });
 
   it("a maintenance run that is still busy makes the next tick skip instead of overlapping it", async () => {
@@ -60,7 +64,7 @@ describe("cleanup hardening", () => {
       const cycle = createMaintenanceCycle({
         registry,
         jobRunner: { resumeQueued: async () => 0 },
-        runtimeConfig: resolveConfig(parseConfig({})),
+        runtimeConfig: structuredClone(config),
         log: { log: () => {}, error: () => {} },
         cleanupRetiredPhysicalCollectionsFn: async () => {
           running += 1;
@@ -88,7 +92,7 @@ describe("cleanup hardening", () => {
       const cycle = createMaintenanceCycle({
         registry,
         jobRunner: { resumeQueued: (() => { throw new Error("sync boom"); }) as any },
-        runtimeConfig: resolveConfig(parseConfig({})),
+        runtimeConfig: structuredClone(config),
         log: { log: () => {}, error: (...args: unknown[]) => { errors.push(args); } },
         cleanupRetiredPhysicalCollectionsFn: async () => 0,
       });

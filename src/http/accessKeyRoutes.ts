@@ -111,7 +111,7 @@ export function registerAccessKeyRoutes(
   function checkLimit(maxRequestsPerMinute: number | undefined): void {
     if (maxRequestsPerMinute === 0 && serverLimit() > 0) {
       throw new HttpError(400, "INVALID_REQUEST_BODY",
-        `maxRequestsPerMinute must be at least 1 while the server limits requests (rateLimit.maxRequestsPerMinute = ${serverLimit()}).`);
+        `maxRequestsPerMinute must be at least 1 while the server limits requests (Settings > Load > Requests per minute = ${serverLimit()}).`);
     }
   }
 

@@ -29,7 +29,8 @@ describe("runtime static contract", () => {
       path.resolve(process.cwd(), "README.md"),
       path.resolve(process.cwd(), "ragstation_mimarisi.md"),
       path.resolve(process.cwd(), "test_frontend/index.html"),
-      path.resolve(process.cwd(), "config/rag.config.yaml"),
+      path.resolve(process.cwd(), "docker-compose.yml"),
+      path.resolve(process.cwd(), ".env.example"),
     ];
 
     for (const filePath of productFiles) {

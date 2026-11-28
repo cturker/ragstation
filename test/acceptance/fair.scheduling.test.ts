@@ -4,7 +4,7 @@ import type { AddressInfo } from "node:net";
 import { after, before, describe, it } from "node:test";
 import { createApp } from "../../src/app.js";
 import { openTestAdminAuth } from "../helpers/testAdminAuth.js";
-import { createSqliteCollectionRegistry } from "../../src/collections/sqliteRegistry.js";
+import { createSqliteCollectionRegistry, type SqliteRegistry } from "../../src/collections/sqliteRegistry.js";
 import type { CollectionRegistry, IndexJob } from "../../src/collections/types.js";
 import { config as loadedConfig, type ResolvedConfig } from "../../src/config.js";
 import { clearEmbeddingInstances, getEmbeddings } from "../../src/embeddings/index.js";
@@ -58,6 +58,8 @@ async function waitFor(check: () => boolean, label: string) {
 
 before(async () => {
   registry = createSqliteCollectionRegistry({ dbPath: ":memory:" });
+  // Saved as an admin would in the panel (Settings > Load), so GET /v1/admin/settings shows what the runner uses.
+  await (registry as SqliteRegistry).saveServerSettings([{ key: "maxConcurrentIndexJobs", value: 1 }], "test");
   runner = createIndexJobRunner({ registry, runtimeConfig, log: () => {}, jobDeps: { buildPhysicalCollection: build } });
   const app = createApp({ runtimeConfig, registry, jobRunner: runner, logEvent: () => {}, adminAuth: openTestAdminAuth() });
   server = await new Promise((resolve) => { const s = app.listen(0, () => resolve(s)); });
@@ -97,8 +99,10 @@ describe("index job queue through the API", () => {
     const runtime = await (await fetch(`${baseUrl}/v1/admin/runtime`)).json() as any;
     assert.deepEqual(runtime.indexJobs, { running: 1, queued: 2, maxConcurrent: 1 });
 
-    const info = await (await fetch(`${baseUrl}/v1/admin/server-info`)).json() as any;
-    assert.equal(info.limits.maxConcurrentIndexJobs.value, 1);
+    // The setting as the admin panel shows it (Settings > Load).
+    const settings = await (await fetch(`${baseUrl}/v1/admin/settings`)).json() as any;
+    const jobsAtOnce = settings.groups.flatMap((group: any) => group.settings).find((entry: any) => entry.key === "maxConcurrentIndexJobs");
+    assert.equal(jobsAtOnce.value, 1);
 
     // A search on a collection whose first index job still waits says so.
     const search = await fetch(`${baseUrl}/v1/rag/collections/${third.id}/retrieve`, {

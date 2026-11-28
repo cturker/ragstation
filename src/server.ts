@@ -1,4 +1,3 @@
-import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { createApp } from "./app.js";
 import { createAdminAuthService, NO_ADMIN_USERS } from "./http/adminAuth.js";
@@ -8,7 +7,8 @@ import { createSqliteCollectionRegistry } from "./collections/sqliteRegistry.js"
 import { createIndexJobRunner, type IndexJobRunner } from "./indexing/jobRunner.js";
 import { cleanupRetiredPhysicalCollections } from "./indexing/cleanup.js";
 import { STALE_JOB_THRESHOLD_MS } from "./indexing/jobs.js";
-import { config, type ResolvedConfig } from "./config.js";
+import { assertNoRemovedSettings, config, type ResolvedConfig } from "./config.js";
+import { loadStoredSettings } from "./settings.js";
 import { ensureSampleCollection } from "./samples/sampleCollection.js";
 import { closeBuiltinModels, defaultEmbeddingTarget } from "./embeddings/index.js";
 import { closeParsingWorker } from "./ingestion/parsingWorkerHost.js";
@@ -191,6 +191,8 @@ export async function startServer(input: {
   const runtimeConfig = input.runtimeConfig ?? config;
   const registry = input.registry ?? createSqliteCollectionRegistry({ dbPath: runtimeConfig.registryPath });
   const log = input.log ?? console;
+  // The settings saved in the admin panel, over their defaults (before anything reads them).
+  await loadStoredSettings(registry, runtimeConfig, (message) => log.log(message));
   const rawLogEvent = input.logEvent ?? createConsoleLogSink();
   const logEvent = createPersistentOperationalLogSink(rawLogEvent, registry);
   const jobRunner = input.jobRunner ?? createIndexJobRunner({
@@ -209,9 +211,7 @@ export async function startServer(input: {
       log.log(`RAGStation listening on http://localhost:${runtimeConfig.port}`);
       log.log(formatStartupLinks(runtimeConfig));
       log.log(formatChatStatus());
-      if (!existsSync(runtimeConfig.configPath)) {
-        log.log(`No config file at ${runtimeConfig.configPath}; using the defaults (and any RAG_* environment variables).`);
-      }
+      log.log("  Settings:      admin panel → Settings (only the machine settings are in .env)");
       resolve(startedServer);
     });
   });
@@ -263,6 +263,8 @@ export async function startServer(input: {
 }
 
 async function main(): Promise<void> {
+  // A setting that moved to the admin panel stops the start, instead of being ignored without a word.
+  assertNoRemovedSettings();
   const { server, jobRunner, registry, stopBackgroundChecks } = await startServer();
 
   const shutdown = async (signal: string) => {

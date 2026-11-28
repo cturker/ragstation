@@ -14,6 +14,7 @@ import {
 import { BUILTIN_EMBEDDING_SERVICE_ID } from "../embeddings/models.js";
 import type { OperationalLogEvent } from "../observability/logger.js";
 import { AdminUserError, type AdminRole, type AdminUser, type AdminUserStore } from "../admin/users.js";
+import type { ServerSettingsStore, StoredSetting } from "../settings.js";
 import type {
   AccessKey,
   AuditLogRecord,
@@ -228,8 +229,8 @@ type OperationalLogRow = {
 
 type SqliteDatabase = Database.Database;
 
-/** The SQLite registry: collections, jobs, services and the admin users. */
-export type SqliteRegistry = CollectionRegistry & AdminUserStore;
+/** The SQLite registry: collections, jobs, services, the admin users and the server settings. */
+export type SqliteRegistry = CollectionRegistry & AdminUserStore & ServerSettingsStore;
 
 export function createSqliteCollectionRegistry(options: SqliteRegistryOptions): SqliteRegistry {
   const db = openDatabase(options.dbPath);
@@ -384,6 +385,13 @@ function initializeSchema(db: SqliteDatabase): void {
       updated_at TEXT NOT NULL
     );
 
+    CREATE TABLE IF NOT EXISTS server_settings (
+      key TEXT PRIMARY KEY,
+      value TEXT NOT NULL,
+      updated_by TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
     CREATE TABLE IF NOT EXISTS admin_users (
       username TEXT PRIMARY KEY,
       password_hash TEXT NOT NULL,
@@ -496,8 +504,38 @@ function dropColumnIfExists(db: SqliteDatabase, tableName: string, columnName: s
   db.exec(`ALTER TABLE ${tableName} DROP COLUMN ${columnName}`);
 }
 
-class SqliteCollectionRegistry implements CollectionRegistry, AdminUserStore {
+class SqliteCollectionRegistry implements CollectionRegistry, AdminUserStore, ServerSettingsStore {
   constructor(private readonly db: SqliteDatabase) {}
+
+  // ---- Server settings (admin panel: Settings; see src/settings.ts). A missing row means the default. ----
+
+  async listServerSettings(): Promise<StoredSetting[]> {
+    const rows = this.db.prepare("SELECT * FROM server_settings ORDER BY key").all() as Array<{ key: string; value: string; updated_by: string; updated_at: string }>;
+    return rows.map((row) => {
+      let value: unknown = null;
+      try {
+        value = JSON.parse(row.value);
+      } catch {
+        value = row.value;
+      }
+      return { key: row.key, value, updatedAt: row.updated_at, updatedBy: row.updated_by };
+    });
+  }
+
+  async saveServerSettings(changes: Array<{ key: string; value: unknown }>, updatedBy: string): Promise<void> {
+    const now = new Date().toISOString();
+    const upsert = this.db.prepare(`
+      INSERT INTO server_settings (key, value, updated_by, updated_at) VALUES (@key, @value, @updatedBy, @now)
+      ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_by = excluded.updated_by, updated_at = excluded.updated_at
+    `);
+    const remove = this.db.prepare("DELETE FROM server_settings WHERE key = ?");
+    this.db.transaction(() => {
+      for (const change of changes) {
+        if (change.value === null || change.value === undefined) remove.run(change.key);
+        else upsert.run({ key: change.key, value: JSON.stringify(change.value), updatedBy, now });
+      }
+    })();
+  }
 
   // ---- Admin users (one organisation per server; see src/admin/users.ts) ----
 

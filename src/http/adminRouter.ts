@@ -7,7 +7,9 @@ import multer from "multer";
 import { z } from "zod";
 import type { AppDependencies } from "../app.js";
 import { HttpError } from "./errors.js";
-import { DISTANCE_METRICS, PUBLIC_API_SETTINGS, SERVER_WIDE_SETTINGS, config, type ResolvedConfig, type ServerWideSettingKey } from "../config.js";
+import { DISTANCE_METRICS, config, type ResolvedConfig } from "../config.js";
+import { isServerSettingsStore } from "../settings.js";
+import { registerSettingsRoutes } from "./settingsRoutes.js";
 import { startReindexJob } from "../indexing/jobs.js";
 import type { RequestContext } from "./requestContext.js";
 import type {
@@ -86,25 +88,6 @@ type SerializedJob = Omit<IndexJob, "lockToken"> & IndexJobContext & {
 type JobQueueInfo = { queuePosition: number | null; jobsAhead: number | null; maxConcurrent: number | null };
 
 // Strip the internal concurrency lock token before serializing a job to any API response.
-/**
- * GET /v1/admin/server-info -> limits: the settings that shape concurrency for every tenant, each with its value,
- * where it comes from (default, config file or env) and the env variable that changes it (then restart). Read-only
- * through the API: they are the server operator's, not a tenant admin's. Plus the limit of answer generation.
- */
-function serverWideLimits(runtimeConfig: ResolvedConfig) {
-  const values: Record<ServerWideSettingKey, number> = {
-    queueTimeoutMs: runtimeConfig.queueTimeoutMs,
-    maxConcurrentIndexJobs: runtimeConfig.maxConcurrentIndexJobs,
-    builtinThreads: runtimeConfig.embedding.builtinThreads,
-    rateLimitPerMinute: runtimeConfig.rateLimitEnabled ? runtimeConfig.rateLimitMaxRequestsPerWindow : 0,
-  };
-  const settings = Object.fromEntries(SERVER_WIDE_SETTINGS.map((setting) => [
-    setting.key,
-    { value: values[setting.key], source: runtimeConfig.settingSources[setting.key], env: setting.env },
-  ])) as Record<ServerWideSettingKey, { value: number; source: string; env: string }>;
-  return { ...settings, generation: { note: LLM_CONCURRENCY_NOTE } };
-}
-
 /** Names of the collection fields an update changed, for the audit log (values are not logged). */
 export function changedCollectionFields(before: RagCollection, after: RagCollection): string[] {
   const fields: Array<keyof RagCollection> = [
@@ -112,15 +95,6 @@ export function changedCollectionFields(before: RagCollection, after: RagCollect
     "distanceMetric", "chromaCollectionConfiguration", "chunkSize", "chunkOverlap", "retrievalK", "retrievalDistanceThreshold",
   ];
   return fields.filter((field) => JSON.stringify(before[field] ?? null) !== JSON.stringify(after[field] ?? null));
-}
-
-/** The public RAG API settings (read-only; .env or the config file), like the server-wide limits. */
-function publicApiSettings(runtimeConfig: ResolvedConfig) {
-  const values = { requireAccessKey: runtimeConfig.requireAccessKey, publicBaseUrl: runtimeConfig.publicBaseUrl };
-  return Object.fromEntries(PUBLIC_API_SETTINGS.map((setting) => [
-    setting.key,
-    { value: values[setting.key], source: runtimeConfig.publicApiSources[setting.key], env: setting.env },
-  ])) as { requireAccessKey: { value: boolean; source: string; env: string }; publicBaseUrl: { value: string; source: string; env: string } };
 }
 
 function serializeJob(
@@ -455,6 +429,14 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
 
   registerUserRoutes(router, { users: adminUsers, adminAuth });
 
+  // ---- Server settings (/v1/admin/settings) ----
+
+  registerSettingsRoutes(router, {
+    store: isServerSettingsStore(deps.registry) ? deps.registry : null,
+    runtimeConfig,
+    jobRunner: deps.jobRunner,
+  });
+
   // ---- Embedding services (/v1/admin/embedding-services, routes shared with chat services) ----
 
   const embeddingServiceKind: ServiceKind = {
@@ -708,8 +690,10 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
         embeddingProviders: [...EMBEDDING_PROVIDERS],
         distanceMetrics: [...DISTANCE_METRICS],
         servicePresets: SERVICE_PRESETS,
-        limits: serverWideLimits(runtimeConfig),
-        publicApi: publicApiSettings(runtimeConfig),
+        // The limit of answer generation, stated by the server (the LLM runs outside RAGStation). The settings
+        // themselves are at GET /v1/admin/settings.
+        generation: { note: LLM_CONCURRENCY_NOTE },
+        builtinThreads: runtimeConfig.embedding.builtinThreads,
       });
     } catch (error) {
       next(error);
@@ -1053,7 +1037,7 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
         if (error instanceof multer.MulterError) {
           if (error.code === "LIMIT_FILE_SIZE") {
             const limitMb = Math.round(runtimeConfig.uploadMaxFileSizeBytes / (1024 * 1024));
-            reject(new HttpError(413, "FILE_TOO_LARGE", `A file is larger than the limit of ${limitMb} MB (uploads.maxFileSizeMb).`));
+            reject(new HttpError(413, "FILE_TOO_LARGE", `A file is larger than the limit of ${limitMb} MB (Settings > Uploads > Largest file).`));
             return;
           }
           if (error.code === "LIMIT_FILE_COUNT") {
