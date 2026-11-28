@@ -46,6 +46,7 @@ macOS / Linux (Terminal):
 mkdir ragstation && cd ragstation
 curl -O https://raw.githubusercontent.com/kmkarakaya/ragstation/main/docker-compose.yml
 docker compose up -d
+docker compose logs -f backend   # wait for the setup code, then press Ctrl+C
 ```
 
 Windows (PowerShell):
@@ -54,11 +55,12 @@ Windows (PowerShell):
 mkdir ragstation; cd ragstation
 curl.exe -O https://raw.githubusercontent.com/kmkarakaya/ragstation/main/docker-compose.yml
 docker compose up -d
+docker compose logs -f backend   # wait for the setup code, then press Ctrl+C
 ```
 
 In Windows PowerShell, `curl` (without `.exe`) is a different command and `&&` does not work, so use the PowerShell block as written.
 
-1. A new server has no user yet, so it prints a one-time **setup code**. Show it with `docker compose logs backend` (look for "No admin user yet").
+1. A new server has no user yet, so it prints a one-time **setup code** under "No admin user yet" (the last command above shows it; the first start takes a few seconds). Later, `docker compose logs backend` shows it again until the first admin exists.
 2. Open `http://localhost:3010/admin`. The sign-in page shows **Create the first admin**: enter the setup code, a username and a password (at least 12 characters), and you are in. A collection called **Sample documents** is created and indexed on the first start. The first indexing downloads the built-in embedding model (about 350 MB, once), so it can take a few minutes; the **Job Monitor** shows the progress.
 3. When the collection is `ready`, open it, go to the **Playground** tab, type `What is a chunk?` and click **Retrieve**.
 4. You get the passages (chunks) closest in meaning to your question, each with its source file and a distance: the smaller the distance, the closer the match. This is retrieval, the core of RAG. The sample documents explain the rest of the concepts.
