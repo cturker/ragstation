@@ -1,6 +1,6 @@
 import { setUnauthorizedHandler } from "./api.js";
 import { createCombobox } from "./combobox.js";
-import { handleSessionExpired, loadAdminSession, loginAdmin, logoutAdmin, setDashboardVisible, syncAuthChrome } from "./auth.js";
+import { changeOwnPassword, completeSetup, handleSessionExpired, loadAdminSession, loginAdmin, logoutAdmin, setDashboardVisible, syncAuthChrome } from "./auth.js";
 import { initializeDashboard, runHeaderAction, switchView } from "./dashboard.js";
 import { onWatchedJobFinished } from "./jobWatch.js";
 import { bindRouter } from "./router.js";
@@ -21,8 +21,14 @@ export function bindEvents() {
     elements.authLoginForm?.addEventListener("submit", (event) => {
         void loginAdmin(event);
     });
+    elements.authSetupForm?.addEventListener("submit", (event) => {
+        void completeSetup(event);
+    });
     elements.authLogoutButton?.addEventListener("click", () => {
         void logoutAdmin();
+    });
+    elements.authPasswordButton?.addEventListener("click", () => {
+        void changeOwnPassword();
     });
     elements.navItems.forEach((item) => {
         item.addEventListener("click", (event) => {
@@ -290,13 +296,12 @@ document.addEventListener("DOMContentLoaded", async () => {
     });
     syncAuthChrome();
     try {
-        const canOpenDashboard = await loadAdminSession();
-        if (canOpenDashboard || state.auth.authenticated) {
+        if (await loadAdminSession()) {
             setDashboardVisible(true);
             await initializeDashboard();
         } else {
             setDashboardVisible(false);
-            elements.authUsername?.focus();
+            (state.auth.setupRequired ? elements.setupCode : elements.authUsername)?.focus();
         }
     } catch (error) {
         console.error("Failed to bootstrap admin auth", error);

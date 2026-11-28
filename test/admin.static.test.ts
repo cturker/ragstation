@@ -610,4 +610,18 @@ describe("admin panel static contract", () => {
     assert.ok(js.includes("export function syncUnsavedNote()") && js.includes("hasUnsavedCollectionChanges()"));
     assert.ok(/export function syncEmbeddingReindexNote\(\) \{\s*syncUnsavedNote\(\);/.test(js));
   });
+
+  it("always signs in: a setup form for the first admin, a Users view and a password change, all through the API", async () => {
+    const [html, js] = await Promise.all([readAdminFile("index.html"), readAdminScripts()]);
+    for (const id of ["authSetupForm", "setupCode", "setupUsername", "setupPassword", "setupPasswordAgain", "authPasswordButton", "navUsers", "view-users", "usersGrid"]) {
+      assert.ok(html.includes(`id="${id}"`), id);
+    }
+    // No auth-off mode any more.
+    assert.ok(!html.includes("Auth off") && !js.includes("state.auth.enabled"));
+    assert.ok(js.includes("return `${API.admin}/setup`;") && js.includes("return `${API.admin}/users`;") && js.includes("return `${API.admin}/account/password`;"));
+    // Roles, password and username rules come from GET /v1/admin/users, never a list of the panel's own.
+    assert.ok(js.includes("data.roles") && js.includes("data.passwordRule.minLength") && js.includes("data.usernameRule"));
+    assert.ok(js.includes('adminMutationRequest(adminUserUrl(user.username), { method: "DELETE" })'));
+    assert.ok(js.includes('canAdminAction("manageUsers")'));
+  });
 });

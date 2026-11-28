@@ -102,7 +102,13 @@ export function registerUserRoutes(router: Router, deps: { users: AdminUserStore
   router.get("/users", async (_req, res, next) => {
     try {
       res.setHeader("Cache-Control", "no-store");
-      res.json({ users: (await users.listAdminUsers(session(res).tenantId)).map(serializeAdminUser) });
+      res.json({
+        users: (await users.listAdminUsers(session(res).tenantId)).map(serializeAdminUser),
+        // The roles a user can have and what each may do, so clients never keep their own list.
+        roles: ADMIN_ROLES.map((role) => ({ role, capabilities: capabilitiesForRole(role) })),
+        passwordRule: { minLength: MIN_PASSWORD_LENGTH, maxLength: MAX_PASSWORD_LENGTH },
+        usernameRule: USERNAME_RULE,
+      });
     } catch (error) {
       next(error);
     }

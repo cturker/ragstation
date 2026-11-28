@@ -505,9 +505,7 @@ export function syncSaveButtonAccess() {
     elements.btnSave.classList.toggle("hidden", !allowed);
     elements.btnSave.disabled = !allowed;
     if (!allowed) {
-        elements.btnSave.title = state.auth.enabled
-            ? `Your role cannot ${mode === "create" ? "create" : "change"} collections.`
-            : "";
+        elements.btnSave.title = `Your role cannot ${mode === "create" ? "create" : "change"} collections.`;
     } else {
         elements.btnSave.removeAttribute("title");
     }

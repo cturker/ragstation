@@ -44,9 +44,12 @@ export let state = {
     embeddingServices: emptyEmbeddingServicesState(),
     chatServices: emptyServiceViewState(),
     chatSettings: emptyChatSettingsState(),
+    // GET /v1/admin/users (admins): the users, the roles and the rules.
+    users: { loaded: false, loading: false, data: null, error: null },
     auth: {
-        enabled: false,
         authenticated: false,
+        // No user yet (GET /v1/admin/setup): the sign-in page shows the setup form.
+        setupRequired: false,
         session: null,
         // What this session may do, from the server (POST /auth/login, GET /auth/session).
         capabilities: [],
@@ -132,6 +135,17 @@ export const elements = {
     authPassword: document.getElementById("authPassword"),
     authLoginForm: document.getElementById("authLoginForm"),
     authLoginButton: document.getElementById("authLoginButton"),
+    authTitle: document.getElementById("authTitle"),
+    authIntro: document.getElementById("authIntro"),
+    authSetupForm: document.getElementById("authSetupForm"),
+    setupCode: document.getElementById("setupCode"),
+    setupUsername: document.getElementById("setupUsername"),
+    setupPassword: document.getElementById("setupPassword"),
+    setupPasswordAgain: document.getElementById("setupPasswordAgain"),
+    setupButton: document.getElementById("setupButton"),
+    authPasswordButton: document.getElementById("authPasswordButton"),
+    navUsers: document.getElementById("navUsers"),
+    usersGrid: document.getElementById("usersGrid"),
     authLogoutButton: document.getElementById("authLogoutButton"),
     authSessionSummary: document.getElementById("authSessionSummary"),
     authSessionTenant: document.getElementById("authSessionTenant"),

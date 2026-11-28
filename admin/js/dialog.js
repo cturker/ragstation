@@ -102,3 +102,88 @@ export function confirmDialog({ title, message, confirmLabel = "Confirm", cancel
         (input ?? cancel).focus();
     });
 }
+
+/**
+ * An accessible form dialog: fields ({ name, label, type, autocomplete }) with labels, focus kept inside, Escape or
+ * Cancel resolves false, Submit resolves { [name]: value }. `validate(values)` may return a message that keeps it open.
+ */
+export function formDialog({ title, message = "", fields, confirmLabel = "Save", cancelLabel = "Cancel", validate = null }) {
+    return new Promise((resolve) => {
+        const previousFocus = document.activeElement;
+        const overlay = createEl("div", "fixed inset-0 z-[60] flex items-center justify-center bg-slate-900/50 p-4");
+        const form = createEl("form", "w-full max-w-md rounded-xl bg-white p-6 shadow-2xl");
+        form.setAttribute("role", "dialog");
+        form.setAttribute("aria-modal", "true");
+        const titleId = `form-dialog-${Date.now()}`;
+        form.setAttribute("aria-labelledby", titleId);
+        const heading = createEl("h2", "text-lg font-semibold text-slate-900", title);
+        heading.id = titleId;
+        form.appendChild(heading);
+        if (message) form.appendChild(createEl("p", "mt-2 text-sm text-slate-600", message));
+
+        const inputs = fields.map((field) => {
+            const label = createEl("label", "mt-4 block text-sm text-slate-700");
+            label.appendChild(createEl("span", "mb-1 block text-xs font-semibold uppercase tracking-wider text-slate-500", field.label));
+            const input = createEl("input", "w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-indigo-500 focus:outline-none");
+            input.type = field.type || "text";
+            input.name = field.name;
+            input.autocomplete = field.autocomplete || "off";
+            label.appendChild(input);
+            form.appendChild(label);
+            return input;
+        });
+        const error = createEl("p", "mt-3 hidden rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-700");
+        error.setAttribute("role", "alert");
+        form.appendChild(error);
+
+        const actions = createEl("div", "mt-6 flex justify-end gap-3");
+        const cancel = createEl("button", "rounded-lg border border-slate-200 px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50", cancelLabel);
+        cancel.type = "button";
+        const submit = createEl("button", "rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white shadow-sm hover:bg-indigo-700", confirmLabel);
+        submit.type = "submit";
+        actions.append(cancel, submit);
+        form.appendChild(actions);
+        overlay.appendChild(form);
+
+        const close = (result) => {
+            document.removeEventListener("keydown", onKeyDown, true);
+            overlay.remove();
+            if (previousFocus instanceof HTMLElement) previousFocus.focus();
+            resolve(result);
+        };
+        const onKeyDown = (event) => {
+            if (event.key === "Escape") {
+                event.preventDefault();
+                event.stopPropagation();
+                close(false);
+            } else if (event.key === "Tab") {
+                const items = [...inputs, cancel, submit];
+                if (event.shiftKey && document.activeElement === items[0]) {
+                    event.preventDefault();
+                    items[items.length - 1].focus();
+                } else if (!event.shiftKey && document.activeElement === items[items.length - 1]) {
+                    event.preventDefault();
+                    items[0].focus();
+                }
+            }
+        };
+        form.addEventListener("submit", (event) => {
+            event.preventDefault();
+            const values = Object.fromEntries(inputs.map((input) => [input.name, input.value]));
+            const problem = validate ? validate(values) : null;
+            if (problem) {
+                error.textContent = problem;
+                error.classList.remove("hidden");
+                return;
+            }
+            close(values);
+        });
+        cancel.addEventListener("click", () => close(false));
+        overlay.addEventListener("click", (event) => {
+            if (event.target === overlay) close(false);
+        });
+        document.addEventListener("keydown", onKeyDown, true);
+        document.body.appendChild(overlay);
+        inputs[0]?.focus();
+    });
+}
