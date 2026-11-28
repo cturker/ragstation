@@ -136,8 +136,8 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
   const adminUsers = isAdminUserStore(deps.registry) ? deps.registry : NO_ADMIN_USERS;
   const adminAuth: AdminAuthService = deps.adminAuth ?? createAdminAuthService({ users: adminUsers });
   const adminLoginSchema = z.object({
-    username: z.string().trim().min(1),
-    password: z.string().min(1),
+    username: z.string().trim().min(1).max(64),
+    password: z.string().min(1).max(256),
   }).strict();
   const adminActionTokenSchema = z.object({
     method: z.string().trim().min(1),
@@ -702,7 +702,7 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
 
   // What the server is busy with right now: the embedding queues (one per model / service), index jobs and the
   // chat services' generation slots. Read from the live schedulers, semaphores and job runner (no copy). Shared
-  // resources (built-in models, the "server" services from config) are listed with counts only; another tenant's
+  // resources (the built-in models) are listed with counts only; another tenant's
   // services are not listed at all, and nothing names another tenant's collections or jobs.
   router.get("/runtime", async (_req, res, next) => {
     try {

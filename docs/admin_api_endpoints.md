@@ -295,7 +295,7 @@ Capability: `manageUsers`, action token. `{ "username": "ayse", "password": "...
 
 ### `PATCH /v1/admin/users/:username`
 
-Capability: `manageUsers`, action token. `{ "role"?: "viewer" | "operator" | "admin", "password"?: "..." }` (at least one) → `200 { "user": {...} }`. A role change applies at once; a new password ends that user's sessions. `404 USER_NOT_FOUND`; `409 LAST_ADMIN` when it would demote the last admin.
+Capability: `manageUsers`, action token. `{ "role"?: "viewer" | "operator" | "admin", "password"?: "..." }` (at least one) → `200 { "user": {...} }`. A role change applies at once; a new password ends that user's sessions. Your own password is refused here (`400`): change it with `PUT /v1/admin/account/password`, which asks for the current one. `404 USER_NOT_FOUND`; `409 LAST_ADMIN` when it would demote the last admin.
 
 ### `DELETE /v1/admin/users/:username`
 

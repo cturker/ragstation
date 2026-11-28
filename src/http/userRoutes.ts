@@ -82,6 +82,9 @@ export function registerSetupRoutes(router: Router, adminAuth: AdminAuthService)
     try {
       const input = parse(setupSchema, req.body, "Send { setupCode, username, password }.");
       const session = await adminAuth.setup.complete(input);
+      // The audit log names the first admin (the request has no signed-in user yet).
+      res.locals.requestContext = { ...res.locals.requestContext, userId: session.username, tenantId: session.tenantId };
+      res.locals.auditDetails = { username: session.username };
       adminAuth.setSessionCookie(res, session.sessionId);
       res.setHeader("Cache-Control", "no-store");
       res.status(201).json(sessionResponse(session));
@@ -117,6 +120,7 @@ export function registerUserRoutes(router: Router, deps: { users: AdminUserStore
   router.post("/users", async (req, res, next) => {
     try {
       const input = parse(createUserSchema, req.body, "Send { username, password, role }.");
+      res.locals.auditDetails = { username: normalizeUsername(input.username), role: input.role };
       const user = await users.createAdminUser({
         username: normalizeUsername(input.username)!,
         passwordHash: await hashPassword(input.password),
@@ -134,6 +138,11 @@ export function registerUserRoutes(router: Router, deps: { users: AdminUserStore
     try {
       const input = parse(updateUserSchema, req.body, "Send { role } and/or { password }.");
       const username = normalizeUsername(String(req.params.username)) ?? String(req.params.username);
+      res.locals.auditDetails = { username, ...(input.role ? { role: input.role } : {}), ...(input.password ? { password: "changed" } : {}) };
+      if (input.password && username === session(res).username) {
+        // One's own password needs the current one (a borrowed session must not lock the owner out).
+        throw new HttpError(400, "INVALID_REQUEST_BODY", "Change your own password with PUT /v1/admin/account/password (it asks for the current one).");
+      }
       const user = await users.updateAdminUser(session(res).tenantId, username, {
         ...(input.role ? { role: input.role } : {}),
         ...(input.password ? { passwordHash: await hashPassword(input.password) } : {}),
@@ -149,6 +158,7 @@ export function registerUserRoutes(router: Router, deps: { users: AdminUserStore
   router.delete("/users/:username", async (req: Request, res, next) => {
     try {
       const username = normalizeUsername(String(req.params.username)) ?? String(req.params.username);
+      res.locals.auditDetails = { username };
       await users.deleteAdminUser(session(res).tenantId, username);
       adminAuth.endUserSessions(username);
       res.status(204).send();

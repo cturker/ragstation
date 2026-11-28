@@ -97,7 +97,7 @@ See the README, Level 4 and Level 5.
 
 ## Settings that moved or were removed
 
-If a removed variable is still set (non-empty) or `config/rag.config.yaml` still exists, the server and `npm run index` stop at start with a list naming where each setting went. Remove the variable or the file, set the value in the panel where it applies, and start again. With Docker also remove the `./config` mount from `docker-compose.yml` if you added it.
+If a removed variable is still set (non-empty) or `config/rag.config.yaml` still exists, the server and `npm run index` stop at start with a list naming where each setting went. Remove the variable or the file, set the value in the panel where it applies, and start again. With Docker also remove the `./config` mount from `docker-compose.yml` if you added it. Note that the current `docker-compose.yml` passes only the machine variables into the container, so an old variable left in `.env` is not seen (and not reported) there: take the old values from `.env` and set them in the panel.
 
 | Removed | Now |
 | ------- | --- |

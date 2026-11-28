@@ -199,7 +199,10 @@ export async function completeSetup(event) {
             "success",
         );
     } catch (error) {
-        state.auth.error = normalizeError(error).message;
+        const normalized = normalizeError(error);
+        state.auth.error = normalized.message;
+        // Someone else finished the setup meanwhile: show sign-in instead of the setup form.
+        if (normalized.code === "SETUP_DONE") await loadSetupRequired();
         syncAuthChrome();
     } finally {
         setButtonLoading(elements.setupButton, false, "Create the first admin");

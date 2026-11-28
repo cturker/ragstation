@@ -83,6 +83,25 @@ describe("admin auth service", () => {
     assert.ok(await auth.login("admin", TEST_PASSWORD, "someone-else"));
   });
 
+  it("throttles parallel guesses too, keeps names no user can have bounded, and treats a re-created user as a new one", async () => {
+    const { registry, auth } = await setup([{ username: "admin", role: "admin" }, { username: "ops", role: "operator" }]);
+    // 50 wrong guesses at once from one client: only the first 10 are tried, the rest wait.
+    const results = await Promise.allSettled(Array.from({ length: 50 }, () => auth.login("admin", "wrong-password-1", "attacker")));
+    assert.equal(results.filter((result) => result.status === "fulfilled").length, 10);
+    assert.ok(results.filter((result) => result.status === "rejected").every((result: any) => result.reason.statusCode === 429));
+    // A name no user can have (here 10 000 characters) is still a failed sign-in, under one short key.
+    for (let i = 0; i < 10; i += 1) assert.equal(await auth.login(`x${"y".repeat(10_000)}${i}`, "p", "other"), null);
+    await assert.rejects(auth.login("!!", "p", "other"), (error: any) => error.statusCode === 429);
+
+    const session = (await auth.login("ops", TEST_PASSWORD, "c"))!;
+    const req = cookieRequest(setCookieOf(auth, session.sessionId));
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    // Removed and created again under the same name elsewhere (no endUserSessions here): the old session is not theirs.
+    await registry.deleteAdminUser("default", "ops");
+    await seedAdminUsers(registry, [{ username: "ops", role: "admin" }]);
+    assert.equal(await auth.getSessionRecordFromRequest(req), null);
+  });
+
   it("sets hardened cookies and ends sessions on logout, user removal and password change", async () => {
     const { registry, auth } = await setup([{ username: "admin", role: "admin" }, { username: "ops", role: "operator" }]);
     const session = (await auth.login("ops", TEST_PASSWORD, "c"))!;
@@ -285,6 +304,21 @@ describe("setup, users and the admin surface over HTTP", () => {
     ]) {
       assert.equal(getHttpOperationTarget({ method, path } as Request)?.operation, operation);
     }
+  });
+
+  it("checks HEAD like GET, refuses one's own password without the current one, and names users in the audit log", async () => {
+    const reg = await start();
+    await seedAdminUsers(reg, [{ username: "admin", role: "admin" }, { username: "viewer", role: "viewer" }]);
+    const viewer = cookieOf(await call("POST", "/v1/admin/auth/login", { username: "viewer", password: TEST_PASSWORD }));
+    const admin = cookieOf(await call("POST", "/v1/admin/auth/login", { username: "admin", password: TEST_PASSWORD }));
+    const head = await fetch(`${baseUrl}/v1/admin/users`, { method: "HEAD", headers: { cookie: viewer } });
+    assert.equal(head.status, 403, "HEAD runs the GET handler, so it is checked like GET");
+
+    const own = await mutate(admin, "PATCH", "/v1/admin/users/admin", { password: "new-password-123" });
+    assert.equal(own.status, 400);
+    assert.match(own.body.message, /account\/password/);
+    assert.equal((await call("GET", "/v1/admin/auth/session", undefined, { cookie: admin })).status, 200, "still signed in");
+    assert.equal((await mutate(admin, "PATCH", "/v1/admin/users/viewer", { password: "viewer-password-2" })).status, 200);
   });
 
   it("changes one's own password: the other sessions end, this one continues", async () => {

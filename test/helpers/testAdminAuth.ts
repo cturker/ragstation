@@ -27,6 +27,7 @@ export function openTestAdminAuth(): AdminAuthService {
       role: "admin",
       tenantId: header("x-tenant-id") ?? "default",
       credentialEpoch: 0,
+      userCreatedAt: "",
       expiresAt: new Date(expiresAtMs).toISOString(),
       expiresAtMs,
     };

@@ -12,7 +12,7 @@ export const collectionCreateSchema = z.object({
   retrievalDistanceThreshold: z.number().nonnegative().optional(),
   embeddingProvider: z.enum(EMBEDDING_PROVIDERS).optional(),
   embeddingModel: z.string().trim().min(1).optional(),
-  /** openai-compatible only: an embedding service id, or "server" (the service from .env / config). */
+  /** openai-compatible only: the id of an embedding service (admin panel: Embedding services). */
   embeddingServiceId: z.string().trim().min(1).optional(),
 }).strict();
 

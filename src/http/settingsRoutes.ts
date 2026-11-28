@@ -22,6 +22,10 @@ export function registerSettingsRoutes(router: Router, deps: {
   runtimeConfig: ResolvedConfig;
   jobRunner?: IndexJobRunner;
 }) {
+  // One save at a time: each is validated against the values the one before it saved, so two concurrent changes can
+  // never add up to an invalid result (for example chunkOverlap >= chunkSize).
+  let saving: Promise<unknown> = Promise.resolve();
+
   function requireStore(): ServerSettingsStore {
     if (!deps.store) throw new HttpError(500, "INTERNAL_ERROR", "Settings are not available.");
     return deps.store;
@@ -37,32 +41,38 @@ export function registerSettingsRoutes(router: Router, deps: {
   });
 
   router.put("/settings", async (req, res: Response, next) => {
+    const turn = saving.then(() => saveSettings(req.body, res));
+    saving = turn.catch(() => {});
     try {
-      const store = requireStore();
-      const body = req.body as { values?: unknown } | undefined;
-      if (!body || typeof body.values !== "object" || body.values === null || Array.isArray(body.values)) {
-        throw new HttpError(400, "INVALID_REQUEST_BODY", "Send { values: { <setting>: <value or null> } }.");
-      }
-      const current = effectiveSettings(await store.listServerSettings());
-      let changes;
-      try {
-        changes = validateSettingsChange(current, body.values as Record<string, unknown>);
-      } catch (error) {
-        if (error instanceof SettingsValidationError) {
-          throw new HttpError(400, "INVALID_REQUEST_BODY", error.message, { issues: error.issues });
-        }
-        throw error;
-      }
-      const session = res.locals.adminSessionRecord as AdminSessionRecord | undefined;
-      await store.saveServerSettings(changes, session?.username ?? "unknown");
-      const stored = await store.listServerSettings();
-      applySettings(deps.runtimeConfig, effectiveSettings(stored));
-      deps.jobRunner?.pump?.();
-      // The audit log names the changed settings (not their values).
-      res.locals.auditDetails = { changedSettings: changes.map((change) => change.key) };
-      res.json({ ...describeSettings(stored), changed: changes.map((change) => change.key) });
+      res.json(await turn);
     } catch (error) {
       next(error);
     }
   });
+
+  async function saveSettings(requestBody: unknown, res: Response) {
+    const store = requireStore();
+    const body = requestBody as { values?: unknown } | undefined;
+    if (!body || typeof body.values !== "object" || body.values === null || Array.isArray(body.values)) {
+      throw new HttpError(400, "INVALID_REQUEST_BODY", "Send { values: { <setting>: <value or null> } }.");
+    }
+    const current = effectiveSettings(await store.listServerSettings());
+    let changes;
+    try {
+      changes = validateSettingsChange(current, body.values as Record<string, unknown>);
+    } catch (error) {
+      if (error instanceof SettingsValidationError) {
+        throw new HttpError(400, "INVALID_REQUEST_BODY", error.message, { issues: error.issues });
+      }
+      throw error;
+    }
+    const session = res.locals.adminSessionRecord as AdminSessionRecord | undefined;
+    await store.saveServerSettings(changes, session?.username ?? "unknown");
+    const stored = await store.listServerSettings();
+    applySettings(deps.runtimeConfig, effectiveSettings(stored));
+    deps.jobRunner?.pump?.();
+    // The audit log names the changed settings (not their values).
+    res.locals.auditDetails = { changedSettings: changes.map((change) => change.key) };
+    return { ...describeSettings(stored), changed: changes.map((change) => change.key) };
+  }
 }

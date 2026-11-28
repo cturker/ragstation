@@ -61,7 +61,7 @@ export type CollectionIndexSnapshot = {
   chunkOverlap: number;
   embeddingProvider: EmbeddingProvider;
   embeddingModel: string;
-  /** Normalized: null for builtin, the service id (or "server") for openai-compatible. */
+  /** Normalized: null for builtin, the service id for openai-compatible. */
   embeddingServiceId: string | null;
   /**
    * INDEX_FORMAT_VERSION of the loaders and chunker the index was built with (src/ingestion/chunking.ts).
@@ -106,7 +106,7 @@ export type RagCollection = {
   embeddingModel: string;
   /**
    * Embedding service of an openai-compatible collection (desired): a service from the embedding services
-   * API, or "server" (the service configured in .env / config). Required for openai-compatible collections.
+   * API (admin panel: Embedding services). Required for openai-compatible collections.
    */
   embeddingServiceId?: string;
   distanceMetric: DistanceMetric;

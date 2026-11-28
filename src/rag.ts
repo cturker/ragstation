@@ -220,7 +220,7 @@ async function withTimeout<T>(promise: Promise<T>, timeoutMs: number, label: str
   return withTimeoutAndAbort({ promise, timeoutMs, label, abortSignal });
 }
 
-/** Generation limit target: the chat service ("server" for the one from .env / config). */
+/** Generation limit target: the chat service (added in the admin panel). */
 export type GenerationLimitTarget = { serviceId: string | null };
 
 /**

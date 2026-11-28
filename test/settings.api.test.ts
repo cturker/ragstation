@@ -169,6 +169,18 @@ describe("settings API (GET/PUT /v1/admin/settings)", () => {
     assert.equal(getHttpOperationTarget({ method: "PUT", path: "/v1/admin/settings" } as Request)?.operation, "settings_update");
   });
 
+  it("saves one change at a time, so two that are valid alone cannot add up to an invalid result", async () => {
+    await start();
+    const admin = await login("admin");
+    const [a, b] = await Promise.all([
+      put(admin, { chunkSize: 1000, chunkOverlap: 900 }),
+      put(admin, { chunkSize: 800 }),
+    ]);
+    assert.deepEqual([a.status, b.status], [200, 400], "the second is checked against the first one's result");
+    assert.equal(runtimeConfig.chunkSize, 1000);
+    assert.equal(runtimeConfig.chunkOverlap, 900);
+  });
+
   it("turning off the access key requirement opens the public API at once", async () => {
     await start();
     const admin = await login("admin");

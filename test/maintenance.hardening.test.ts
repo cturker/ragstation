@@ -105,10 +105,10 @@ describe("cleanup hardening", () => {
 });
 
 describe("index snapshot without a service id", () => {
-  it("reads an openai-compatible snapshot without embeddingServiceId as the server service (no false reindex)", async () => {
+  it("reads an openai-compatible snapshot without embeddingServiceId as naming no service (there is no server service)", async () => {
     const { parseCollectionIndexSnapshot } = await import("../src/collections/indexState.js");
     const base = { distanceMetric: "l2", chunkSize: 500, chunkOverlap: 200, embeddingModel: "bge-m3" };
-    assert.equal(parseCollectionIndexSnapshot({ ...base, embeddingProvider: "openai-compatible" })?.embeddingServiceId, "server");
+    assert.equal(parseCollectionIndexSnapshot({ ...base, embeddingProvider: "openai-compatible" })?.embeddingServiceId, null);
     assert.equal(parseCollectionIndexSnapshot({ ...base, embeddingProvider: "openai-compatible", embeddingServiceId: "svc" })?.embeddingServiceId, "svc");
     assert.equal(parseCollectionIndexSnapshot({ ...base, embeddingProvider: "builtin" })?.embeddingServiceId, null);
   });

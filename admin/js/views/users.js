@@ -1,5 +1,5 @@
 import { adminMutationRequest, adminUsersUrl, adminUserUrl, apiRequest } from "../api.js";
-import { canAdminAction } from "../auth.js";
+import { canAdminAction, loadAdminSession } from "../auth.js";
 import { confirmDialog, formDialog } from "../dialog.js";
 import { clearNode, createButton, createEl, formatDateTime, showErrorToast, showToast } from "../dom.js";
 import { elements, state } from "../state.js";
@@ -139,6 +139,8 @@ async function changeRole(user, select) {
     try {
         await adminMutationRequest(adminUserUrl(user.username), { method: "PATCH", body: JSON.stringify({ role: select.value }) });
         showToast(`${user.username} is now ${select.value}.`, "success");
+        // One's own role: what this session may do changed too.
+        if (user.username === state.auth.session?.username) await loadAdminSession();
         await loadUsers();
     } catch (error) {
         select.value = user.role;

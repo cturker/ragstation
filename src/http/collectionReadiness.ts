@@ -27,12 +27,12 @@ export type CollectionReadinessPayload = {
     /** The embedding the active index was built with (what reads use). */
     embeddingProvider: EmbeddingProvider;
     embeddingModel: string;
-    /** openai-compatible: the embedding service the active index was built with ("server" = .env / config). */
+    /** openai-compatible: the embedding service the active index was built with. */
     embeddingServiceId?: string;
     embeddingModelAvailable: boolean;
     /** The tenant's chat LLM model (its choice, else the server's), or null when there is none (retrieve-only). */
     chatModel: string | null;
-    /** The chat service of that model ("server" = .env / config), or null when there is none. */
+    /** The chat service of that model, or null when there is none. */
     chatServiceId: string | null;
     chatModelAvailable: boolean;
     /** Set when the collection's saved embedding differs from the active one (takes effect after re-index). */

@@ -48,7 +48,7 @@ export type CollectionValidationDraft = {
   description?: string;
   embeddingProvider: EmbeddingProvider;
   embeddingModel: string;
-  /** openai-compatible: the embedding service (null/undefined = "server"). */
+  /** openai-compatible: the embedding service (null/undefined = none chosen). */
   embeddingServiceId?: string | null;
   chunkSize: number;
   chunkOverlap: number;

@@ -46,7 +46,7 @@ export type EmbeddingConnection = {
 export type EmbeddingTarget = {
   provider: EmbeddingProvider;
   model: string;
-  /** openai-compatible: the embedding service ("server" or a registered service id); required, never implied. */
+  /** openai-compatible: the embedding service (a registered service id); required, never implied. */
   serviceId?: string | null;
   /**
    * The resolved connection (see resolveEmbeddingTarget). undefined or null = no usable connection (for example a

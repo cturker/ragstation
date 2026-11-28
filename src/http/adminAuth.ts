@@ -48,6 +48,8 @@ export type AdminSessionRecord = AdminSessionSummary & {
   expiresAtMs: number;
   /** The user's credentialEpoch at sign-in: a password change ends the session. */
   credentialEpoch: number;
+  /** The user's createdAt at sign-in: a user removed and created again is another user. */
+  userCreatedAt: string;
 };
 
 type AdminActionTokenPayload = {
@@ -77,8 +79,10 @@ export const ADMIN_ACTION_TOKEN_TTL_MS = 5 * 60 * 1000;
 /** Failed sign-ins per client and username before a wait (then LOGIN_WINDOW_MS). */
 const MAX_FAILED_LOGINS = 10;
 const LOGIN_WINDOW_MS = 15 * 60 * 1000;
-/** At most one setup attempt per second (the code has 80 bits; this keeps guessing pointless). */
+/** After a wrong setup code, the next attempt waits a second (the code has 80 bits; this keeps guessing pointless). */
 const SETUP_ATTEMPT_INTERVAL_MS = 1000;
+/** Most throttle entries kept: beyond it the oldest go first, so the map cannot grow without bound. */
+const MAX_THROTTLE_ENTRIES = 10_000;
 
 const READ_ONLY_CAPABILITIES: AdminCapability[] = ["read"];
 const OPERATOR_CAPABILITIES: AdminCapability[] = [
@@ -215,7 +219,8 @@ export function hasAdminCapability(role: AdminRole, capability: AdminCapability)
 
 export function matchAdminRoute(method: string, path: string): AdminRouteMatch | null {
   const normalizedPath = normalizePath(path);
-  const upperMethod = method.toUpperCase();
+  // Express answers HEAD with the GET handler, so HEAD is checked like GET.
+  const upperMethod = method.toUpperCase() === "HEAD" ? "GET" : method.toUpperCase();
   for (const route of ADMIN_ROUTE_PATTERNS) {
     if (route.method === upperMethod && route.pattern.test(normalizedPath)) {
       return {
@@ -314,9 +319,11 @@ export function createAdminAuthService(input: {
   const sessions = new Map<string, AdminSessionRecord>();
   const actionTokens = new Map<string, AdminActionTokenRecord>();
   const failedLogins = new Map<string, { count: number; firstAtMs: number }>();
-  let lastSetupAttemptMs = 0;
-  // Unknown users are checked against this, so a wrong name takes as long as a wrong password.
-  let dummyHash: Promise<string> | undefined;
+  let lastWrongSetupCodeMs = 0;
+  // Unknown users are checked against this, so a wrong name takes as long as a wrong password (made at start, so the
+  // first unknown name is not slower either).
+  const dummyHash = hashPassword(randomBytes(16).toString("base64url"));
+  dummyHash.catch(() => {});
 
   function signCookie(sessionId: string): string {
     return `${sessionId}.${createSignature(secret, sessionId)}`;
@@ -360,7 +367,8 @@ export function createAdminAuthService(input: {
     if (!sessionId || !record) return null;
     // Checked on every request: a removed user, or a changed password, ends the session at once.
     const user = await users.getAdminUser(record.username);
-    if (!user || user.credentialEpoch !== record.credentialEpoch) {
+    // A removed user, a new password, or a user removed and created again under the same name (another createdAt).
+    if (!user || user.credentialEpoch !== record.credentialEpoch || user.createdAt !== record.userCreatedAt) {
       sessions.delete(sessionId);
       return null;
     }
@@ -378,6 +386,7 @@ export function createAdminAuthService(input: {
       role: user.role,
       tenantId: user.tenantId,
       credentialEpoch: user.credentialEpoch,
+      userCreatedAt: user.createdAt,
       expiresAt: new Date(expiresAtMs).toISOString(),
       expiresAtMs,
     };
@@ -393,24 +402,28 @@ export function createAdminAuthService(input: {
 
   async function login(rawUsername: string, password: string, clientKey: string): Promise<AdminSessionRecord | null> {
     prune();
-    const username = normalizeUsername(rawUsername) ?? rawUsername.trim().toLowerCase();
-    const throttleKey = `${clientKey}|${username}`;
+    // A name no user can have is still throttled, under one bounded key.
+    const username = normalizeUsername(rawUsername) ?? "(invalid name)";
+    const throttleKey = `${clientKey.slice(0, 100)}|${username}`;
     const failures = failedLogins.get(throttleKey);
     if (failures && failures.count >= MAX_FAILED_LOGINS) {
       const retryAfterMs = Math.max(0, failures.firstAtMs + LOGIN_WINDOW_MS - now());
       throw new HttpError(429, "RATE_LIMIT_EXCEEDED", "Too many failed sign-ins for this user. Wait and try again (see Retry-After).", { retryAfterMs });
     }
+    // The attempt counts before anything is awaited: parallel requests cannot all pass the check above.
+    const entry = failures ?? { count: 0, firstAtMs: now() };
+    entry.count += 1;
+    if (!failures) {
+      if (failedLogins.size >= MAX_THROTTLE_ENTRIES) failedLogins.delete(failedLogins.keys().next().value!);
+      failedLogins.set(throttleKey, entry);
+    }
 
-    const user = await users.getAdminUser(username);
+    const user = username === "(invalid name)" ? null : await users.getAdminUser(username);
     const valid = user
       ? await verifyPasswordHash(password, user.passwordHash).catch(() => false)
-      : await verifyPasswordHash(password, await (dummyHash ??= hashPassword(randomBytes(16).toString("base64url")))).then(() => false);
-    if (!user || !valid) {
-      const entry = failedLogins.get(throttleKey) ?? { count: 0, firstAtMs: now() };
-      entry.count += 1;
-      failedLogins.set(throttleKey, entry);
-      return null;
-    }
+      : await dummyHash.then((hash) => verifyPasswordHash(password, hash)).then(() => false, () => false);
+    if (!user || !valid) return null;
+    // A right password clears this client's failures for the name (they were all guesses or typos).
     failedLogins.delete(throttleKey);
     return startSession(user);
   }
@@ -570,11 +583,11 @@ export function createAdminAuthService(input: {
         throw new HttpError(409, "SETUP_DONE", "Setup is done: sign in instead.");
       }
       const nowMs = now();
-      if (nowMs - lastSetupAttemptMs < SETUP_ATTEMPT_INTERVAL_MS) {
+      if (nowMs - lastWrongSetupCodeMs < SETUP_ATTEMPT_INTERVAL_MS) {
         throw new HttpError(429, "RATE_LIMIT_EXCEEDED", "Wait a second before trying the setup code again.", { retryAfterMs: SETUP_ATTEMPT_INTERVAL_MS });
       }
-      lastSetupAttemptMs = nowMs;
       if (!safeEqual(normalizeSetupCode(setupCode), normalizeSetupCode(request.setupCode))) {
+        lastWrongSetupCodeMs = nowMs;
         console.log("Admin setup: a wrong setup code was entered.");
         throw new HttpError(403, "SETUP_CODE_INVALID", "The setup code is not right. It is in the server's log (docker compose logs backend).");
       }
