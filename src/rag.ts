@@ -30,7 +30,7 @@ import {
   emitOperationalLog,
   type OperationalLogSink,
 } from "./observability/logger.js";
-import { isTimeoutOrAbortError, withTimeoutAndAbort } from "./observability/timeout.js";
+import { isTimeoutOrAbortError, OperationTimeoutError, withTimeoutAndAbort } from "./observability/timeout.js";
 
 export type RagSource = {
   documentId?: string;
@@ -131,7 +131,50 @@ export type RagQueryErrorCode =
   | "EMBEDDING_PROVIDER_NOT_CONFIGURED"
   | "EMBEDDING_PROVIDER_UNREACHABLE"
   | "EMBEDDING_PROVIDER_ERROR"
-  | "EMBEDDING_DIMENSION_MISMATCH";
+  | "EMBEDDING_DIMENSION_MISMATCH"
+  | "CLIENT_CLOSED_REQUEST";
+
+/**
+ * Why a step stopped before it finished, so the log (and the API) never mix them up:
+ * - client_closed: the client closed the connection (a browser, a proxy or a tunnel gave up); nothing could be sent;
+ * - step_timeout: the step took longer than RAGStation's step timeout (Settings > Load > Step timeout);
+ * - provider_timeout: the model's service stopped it (its own timeout, or it closed the connection).
+ */
+export type InterruptionCause = "client_closed" | "step_timeout" | "provider_timeout";
+
+/** client_closed when the request's own signal was aborted, step_timeout for RAGStation's timer, else the service. */
+export function interruptionCause(error: unknown, clientSignal: AbortSignal | undefined, stepSignal?: AbortSignal): InterruptionCause {
+  if (clientSignal?.aborted) return "client_closed";
+  if (error instanceof OperationTimeoutError || stepSignal?.aborted) return "step_timeout";
+  return "provider_timeout";
+}
+
+/** The API error of an interrupted step, worded for its cause; details.cause names it. */
+export function interruptedError(
+  step: "Query embedding" | "Vector search" | "Chat generation",
+  cause: InterruptionCause,
+  stepTimeoutMs: number,
+  details: Record<string, unknown>,
+): RagQueryError {
+  if (cause === "client_closed") {
+    // 499 (as proxies log it): the client is gone, so this only reaches the log and the audit log.
+    return new RagQueryError("CLIENT_CLOSED_REQUEST", `The client closed the connection during ${step.toLowerCase()}; nothing was sent back.`, 499, { ...details, cause });
+  }
+  if (cause === "step_timeout") {
+    return new RagQueryError(
+      "MODEL_BACKPRESSURE",
+      `${step} took longer than the step timeout (${Math.round(stepTimeoutMs / 1000)} s, Settings > Load > Step timeout). Try again, or use a faster model.`,
+      503,
+      { ...details, cause },
+    );
+  }
+  return new RagQueryError(
+    "MODEL_BACKPRESSURE",
+    `${step} was cut off by the model's service (its own timeout, or it closed the connection). Try again in a moment.`,
+    503,
+    { ...details, cause },
+  );
+}
 
 type RagQueryErrorDetails = Record<string, unknown>;
 
@@ -445,6 +488,7 @@ export function toChatGenerationError(
   error: unknown,
   chatTarget: ReadyChatTarget,
   settings: { embeddingModel: string; chatModel: string },
+  interruption: { cause: InterruptionCause; stepTimeoutMs: number } = { cause: "provider_timeout", stepTimeoutMs: 0 },
 ): unknown {
   // The key of the service that was called is redacted, whichever service it is.
   const classified = classifyChatError(error, chatTarget.connection.apiKey);
@@ -456,7 +500,7 @@ export function toChatGenerationError(
 
   switch (classified.kind) {
     case "timeout":
-      return new RagQueryError("MODEL_BACKPRESSURE", "Chat generation timed out or the request was aborted. Try again in a moment.", 503, details);
+      return interruptedError("Chat generation", interruption.cause, interruption.stepTimeoutMs, details);
     case "unreachable":
       return new RagQueryError(
         "CHAT_PROVIDER_UNREACHABLE",
@@ -538,6 +582,7 @@ function toEmbeddingError(
   runtimeConfig: ResolvedConfig,
   details: Record<string, unknown>,
   target?: EmbeddingTarget,
+  cause: InterruptionCause = "provider_timeout",
 ): unknown {
   // The collection's own service: its key is redacted and its URL named.
   const connection = target ? connectionForTarget(runtimeConfig, target) : null;
@@ -553,7 +598,7 @@ function toEmbeddingError(
   const classified = classifyProviderError(error, apiKey);
   switch (classified.kind) {
     case "timeout":
-      return new RagQueryError("MODEL_BACKPRESSURE", "Query embedding timed out or the request was aborted. Try again in a moment.", 503, details);
+      return interruptedError("Query embedding", cause, runtimeConfig.ragTimeoutMs, details);
     case "unreachable":
       return new RagQueryError(
         "EMBEDDING_PROVIDER_UNREACHABLE",
@@ -571,6 +616,11 @@ function toEmbeddingError(
     default:
       return error;
   }
+}
+
+/** The interruption cause of a failed step, for its log entry (how a request ended is what the log is for). */
+function failureCause(error: unknown): { details?: { cause: unknown } } {
+  return error instanceof RagQueryError && error.details?.cause ? { details: { cause: error.details.cause } } : {};
 }
 
 function timeoutError(label: string, timeoutMs: number): Error {
@@ -671,7 +721,7 @@ export async function retrieveSources(
       }
     } catch (error) {
       if (error instanceof QueueTimeoutError) throw queueTimeoutRagError("queued", error, embeddingDetails, runtimeConfig.queueTimeoutMs);
-      throw toEmbeddingError(error, runtimeConfig, embeddingDetails, queryTarget);
+      throw toEmbeddingError(error, runtimeConfig, embeddingDetails, queryTarget, interruptionCause(error, options.abortSignal));
     }
     const embeddingFinishedAt = Date.now();
     const embeddingBeganAt = embeddingStartedAt ?? embeddingFinishedAt;
@@ -692,15 +742,11 @@ export async function retrieveSources(
         vectorStore.similaritySearchVectorWithScore(queryVector, k),
         runtimeConfig.ragTimeoutMs,
         "Chroma vector search",
+        options.abortSignal,
       );
     } catch (error) {
       if (isTimeoutOrAbortError(error)) {
-        throw new RagQueryError(
-          "MODEL_BACKPRESSURE",
-          "RAG retrieval timed out or the request was aborted. Try again in a moment.",
-          503,
-          embeddingDetails,
-        );
+        throw interruptedError("Vector search", interruptionCause(error, options.abortSignal), runtimeConfig.ragTimeoutMs, embeddingDetails);
       }
       const mismatch = parseDimensionMismatch(error);
       if (mismatch) {
@@ -772,6 +818,7 @@ export async function retrieveSources(
       latencyMs: Date.now() - startedAt,
       errorCode: error instanceof RagQueryError ? error.code : undefined,
       message: errorMessage(error),
+      ...failureCause(error),
     });
     throw error;
   }
@@ -837,6 +884,7 @@ export async function answerQuestion(question: string, options: {
       latencyMs: Date.now() - startedAt,
       errorCode: error instanceof RagQueryError ? error.code : undefined,
       message: errorMessage(error),
+      ...failureCause(error),
     });
   };
 
@@ -894,9 +942,11 @@ export async function answerQuestion(question: string, options: {
 
   const controller = new AbortController();
   const onParentAbort = () => controller.abort();
+  // Set by RAGStation's own step timer (not by the client), to tell a step timeout from a closed connection.
+  const stepTimer = new AbortController();
   if (options.abortSignal) {
     if (options.abortSignal.aborted) {
-      const error = new RagQueryError("MODEL_BACKPRESSURE", "Request aborted before generation.", 503, {
+      const error = interruptedError("Chat generation", "client_closed", runtimeConfig.ragTimeoutMs, {
         embeddingModel: settings.embeddingModel,
         chatModel: settings.chatModel,
       });
@@ -922,10 +972,10 @@ export async function answerQuestion(question: string, options: {
         () => {
           generationStartedAt = Date.now();
           reportStage({ stage: "generating" });
-          timer = setTimeout(
-            () => controller.abort(timeoutError("RAG query while waiting for the chat model", runtimeConfig.ragTimeoutMs)),
-            runtimeConfig.ragTimeoutMs,
-          );
+          timer = setTimeout(() => {
+            stepTimer.abort();
+            controller.abort(timeoutError("RAG query while waiting for the chat model", runtimeConfig.ragTimeoutMs));
+          }, runtimeConfig.ragTimeoutMs);
           return withTimeout(
             model.invoke(
               [new SystemMessage(systemPrompt), new HumanMessage(question)],
@@ -950,18 +1000,15 @@ export async function answerQuestion(question: string, options: {
           chatModel: settings.chatModel,
         }, runtimeConfig.queueTimeoutMs);
       }
+      const interruption = { cause: interruptionCause(error, options.abortSignal, stepTimer.signal), stepTimeoutMs: runtimeConfig.ragTimeoutMs };
       if (isTimeoutOrAbortError(error)) {
-        throw new RagQueryError(
-          "MODEL_BACKPRESSURE",
-          "Could not acquire generation lock in time or request aborted. Try again in a moment.",
-          503,
-          {
-            embeddingModel: settings.embeddingModel,
-            chatModel: settings.chatModel,
-          },
-        );
+        throw interruptedError("Chat generation", interruption.cause, interruption.stepTimeoutMs, {
+          embeddingModel: settings.embeddingModel,
+          chatModel: settings.chatModel,
+          chatServiceId: chatTarget.connection.serviceId,
+        });
       }
-      throw toChatGenerationError(error, chatTarget, settings);
+      throw toChatGenerationError(error, chatTarget, settings, interruption);
     }
     
     const generationFinishedAt = Date.now();

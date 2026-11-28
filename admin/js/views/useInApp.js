@@ -15,7 +15,7 @@ function canManageKeys() {
 
 function emptyUseInAppState(collectionId = null) {
     // mode "": the server's default (a written answer when a chat LLM is ready, else the passages).
-    return { collectionId, keys: [], keysWarnings: [], snippets: null, keyId: "", kind: state.useInApp?.kind || "html-chatbot", mode: "" };
+    return { collectionId, keys: [], keysWarnings: [], snippets: null, keyId: "", kind: state.useInApp?.kind || "chat-widget", mode: "" };
 }
 
 /** The key with its middle hidden, so a screen share does not show it whole. */

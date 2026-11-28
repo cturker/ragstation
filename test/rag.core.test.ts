@@ -191,4 +191,50 @@ describe("generation context and prompt", () => {
     assert.match(prompt, /__NO_ANSWER_FROM_CONTEXT__/);
     assert.match(prompt, /language of the question/);
   });
+
+  describe("why an answer stopped (logged as details.cause)", () => {
+    const failing = (t: any, invoke: (options: any) => Promise<unknown>) => {
+      t.mock.method(ChromaClient.prototype, "getCollection", async () => ({ count: async () => 1 }) as any);
+      t.mock.method(Chroma.prototype, "similaritySearchVectorWithScore", async () => [
+        [{ metadata: { documentId: "doc-1", sourcePath: "data/a.txt" }, pageContent: "A passage." }, 0.1],
+      ] as any);
+      t.mock.method(ChatOpenAICompletions.prototype, "invoke", async (_messages: unknown, options: any) => invoke(options));
+    };
+    const waitForAbort = (options: any) => new Promise((_resolve, reject) => {
+      options.signal.addEventListener("abort", () => reject(Object.assign(new Error("Request was aborted."), { name: "AbortError" })), { once: true });
+    });
+    const logged: any[] = [];
+    const logEvent = (event: any) => { logged.push(event); };
+
+    it("the client closed the connection: CLIENT_CLOSED_REQUEST, not a timeout", async (t) => {
+      failing(t, waitForAbort);
+      const client = new AbortController();
+      setTimeout(() => client.abort(), 30);
+      await assert.rejects(
+        answerQuestion("q", { collectionName: "c", ...EMBEDDING, ...CHAT, runtimeConfig: chatEnabledConfig, abortSignal: client.signal, logEvent }),
+        (error) => error instanceof RagQueryError && error.code === "CLIENT_CLOSED_REQUEST" && error.statusCode === 499 && error.details?.cause === "client_closed",
+      );
+      const failure = logged.filter((event: any) => event.operation === "query" && event.status === "failed").pop();
+      assert.equal(failure.errorCode, "CLIENT_CLOSED_REQUEST");
+      assert.equal(failure.details.cause, "client_closed", "the log says who stopped it");
+    });
+
+    it("RAGStation's step timeout: says so and names the setting", async (t) => {
+      failing(t, waitForAbort);
+      await assert.rejects(
+        answerQuestion("q", { collectionName: "c", ...EMBEDDING, ...CHAT, runtimeConfig: { ...chatEnabledConfig, ragTimeoutMs: 40 } }),
+        (error) => error instanceof RagQueryError && error.code === "MODEL_BACKPRESSURE" && error.details?.cause === "step_timeout"
+          && /step timeout .*Settings > Load > Step timeout/.test(error.message),
+      );
+    });
+
+    it("the model's service stopped it: provider_timeout", async (t) => {
+      failing(t, async () => { throw Object.assign(new Error("Request timed out."), { name: "TimeoutError" }); });
+      await assert.rejects(
+        answerQuestion("q", { collectionName: "c", ...EMBEDDING, ...CHAT, runtimeConfig: chatEnabledConfig }),
+        (error) => error instanceof RagQueryError && error.code === "MODEL_BACKPRESSURE" && error.details?.cause === "provider_timeout"
+          && /cut off by the model's service/.test(error.message),
+      );
+    });
+  });
 });

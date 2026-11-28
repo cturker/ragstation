@@ -609,7 +609,8 @@ data: { ...the same body as the JSON response... }
 | `NO_RELEVANT_CONTEXT` | `422` | Retrieval did not find acceptable chunks |
 | `ANSWER_NOT_IN_RETRIEVED_CONTEXT` | `422` | Chunks were retrieved but cannot support a grounded answer |
 | `EMPTY_MODEL_RESPONSE` | `502` | Model returned an empty answer |
-| `MODEL_BACKPRESSURE` | `503` | Timeout, overload, aborted work, or a network/connection error reaching Chroma. After a queue timeout it has a `Retry-After` header and `details: { stage, waitedMs, retryAfterSeconds }` |
+| `MODEL_BACKPRESSURE` | `503` | Timeout, overload, or a network/connection error reaching Chroma. After a queue timeout it has a `Retry-After` header and `details: { stage, waitedMs, retryAfterSeconds }`. When a step stopped before it finished, `details.cause` says why: `step_timeout` (longer than Settings > Load > *Step timeout*) or `provider_timeout` (the model's service stopped it: its own timeout, or it closed the connection) |
+| `CLIENT_CLOSED_REQUEST` | `499` | The client closed the connection before the answer was ready (a browser, proxy or tunnel gave up), `details.cause: "client_closed"`. Nothing reaches the client; it is what the log and the audit log record, so a slow model behind a proxy with a short timeout is easy to tell from a timeout of RAGStation's own |
 | `EMBEDDING_PROVIDER_NOT_CONFIGURED` | `503` | The collection was indexed with the `openai-compatible` embedding provider, but its embedding service no longer exists |
 | `EMBEDDING_PROVIDER_UNREACHABLE` | `503` | The embedding service could not be reached, or the built-in embedding model could not be downloaded or loaded |
 | `EMBEDDING_PROVIDER_ERROR` | `502` | The embedding service returned an HTTP error (for example 401 bad API key, 404 unknown model, 429, 5xx). `details` includes `upstreamStatus`, `providerMessage` (API key redacted), `embeddingProvider`, `embeddingModel` |
