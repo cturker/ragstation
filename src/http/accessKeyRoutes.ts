@@ -99,7 +99,8 @@ export function registerAccessKeyRoutes(
     next(new HttpError(403, "FORBIDDEN", "Admin role does not allow this operation."));
   };
   const middleware = [...options.middleware, requireManageKeys];
-  const serverLimit = deps.runtimeConfig.rateLimitEnabled ? deps.runtimeConfig.rateLimitMaxRequestsPerWindow : 0;
+  // Read on every request: the server's limit changes at runtime.
+  const serverLimit = () => (deps.runtimeConfig.rateLimitEnabled ? deps.runtimeConfig.rateLimitMaxRequestsPerWindow : 0);
 
   function parse<T>(schema: z.ZodType<T, z.ZodTypeDef, unknown>, body: unknown, message: string): T {
     const parsed = schema.safeParse(body ?? {});
@@ -109,9 +110,9 @@ export function registerAccessKeyRoutes(
 
   /** Keys bypass the server's own request limit; "no limit" for a key is only allowed when the server has none. */
   function checkLimit(maxRequestsPerMinute: number | undefined): void {
-    if (maxRequestsPerMinute === 0 && serverLimit > 0) {
+    if (maxRequestsPerMinute === 0 && serverLimit() > 0) {
       throw new HttpError(400, "INVALID_REQUEST_BODY",
-        `maxRequestsPerMinute must be at least 1 while the server limits requests (rateLimit.maxRequestsPerMinute = ${serverLimit}).`);
+        `maxRequestsPerMinute must be at least 1 while the server limits requests (rateLimit.maxRequestsPerMinute = ${serverLimit()}).`);
     }
   }
 
@@ -128,7 +129,7 @@ export function registerAccessKeyRoutes(
   async function keyResponse(res: Response, key: AccessKey) {
     const collection = await deps.registry.getVisibleCollection(context(res), key.collectionId);
     return {
-      accessKey: serializeAccessKey(key, collection?.displayName ?? key.collectionId, serverLimit),
+      accessKey: serializeAccessKey(key, collection?.displayName ?? key.collectionId, serverLimit()),
       warnings: serverWarnings(1),
     };
   }
@@ -148,7 +149,7 @@ export function registerAccessKeyRoutes(
       res.setHeader("Cache-Control", "no-store");
       const keys = await deps.registry.listAccessKeys(context(res), collection.id);
       res.json({
-        accessKeys: keys.map((key) => serializeAccessKey(key, collection.displayName, serverLimit)),
+        accessKeys: keys.map((key) => serializeAccessKey(key, collection.displayName, serverLimit())),
         warnings: serverWarnings(keys.length),
       });
     } catch (error) {
@@ -165,7 +166,7 @@ export function registerAccessKeyRoutes(
       const key = await deps.registry.createAccessKey(context(res), collection.id, {
         name: input.name,
         allowedOrigins: input.allowedOrigins ?? [],
-        maxRequestsPerMinute: input.maxRequestsPerMinute ?? serverLimit,
+        maxRequestsPerMinute: input.maxRequestsPerMinute ?? serverLimit(),
       });
       res.locals.auditDetails = { accessKeyId: key.id, accessKeyName: key.name };
       res.setHeader("Cache-Control", "no-store");

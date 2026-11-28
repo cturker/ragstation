@@ -1078,7 +1078,8 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
     return { collection, folder: collectionFolder(runtimeConfig, collection.id) };
   }
 
-  const uploadParser = multer({
+  // Built per request: the size limit is a setting that changes at runtime in the admin panel.
+  const uploadParser = () => multer({
     storage: multer.diskStorage({
       destination: (req, _file, callback) => callback(null, (req as UploadRequest).uploadFolder as string),
       // Hidden temp name: scans skip it, and a failed upload never replaces an existing document.
@@ -1105,7 +1106,7 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
 
   function parseUpload(req: Request, res: Response): Promise<void> {
     return new Promise((resolve, reject) => {
-      uploadParser(req, res, (error: unknown) => {
+      uploadParser()(req, res, (error: unknown) => {
         if (!error) {
           resolve();
           return;

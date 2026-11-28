@@ -41,17 +41,30 @@ type Bucket = {
   resetAtMs: number;
 };
 
-export function createInMemoryRequestRateLimiter(input: {
+export type RateLimitSettings = {
   enabled: boolean;
   windowMs: number;
   maxRequestsPerWindow: number;
-}): RequestRateLimiter {
+};
+
+/** The server's limit as it is now (settings change at runtime in the admin panel). */
+export function rateLimitSettingsOf(runtimeConfig: ResolvedConfig): () => RateLimitSettings {
+  return () => ({
+    enabled: runtimeConfig.rateLimitEnabled,
+    windowMs: runtimeConfig.rateLimitWindowMs,
+    maxRequestsPerWindow: runtimeConfig.rateLimitMaxRequestsPerWindow,
+  });
+}
+
+/** Fixed settings, or a function read on every check so a changed setting applies at once. */
+export function createInMemoryRequestRateLimiter(settings: RateLimitSettings | (() => RateLimitSettings)): RequestRateLimiter {
   const buckets = new Map<string, Bucket>();
   let lastPruneMs = 0;
   const PRUNE_INTERVAL_MS = 60_000;
 
   return {
     check(request) {
+      const input = typeof settings === "function" ? settings() : settings;
       const key = createRateLimitKey(request);
       const nowMs = request.nowMs ?? Date.now();
       const resetAtMs = nowMs + input.windowMs;

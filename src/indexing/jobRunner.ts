@@ -16,6 +16,8 @@ export type IndexJobRunnerStatus = {
 export interface IndexJobRunner {
   /** Queues a job; it starts at once when a slot is free, else when one frees up (in queue order). */
   start(jobId: string): void;
+  /** Starts waiting jobs while slots are free: called after the number of jobs at once changes (optional for doubles). */
+  pump?(): void;
   /** Counts for GET /v1/admin/runtime (optional so test doubles can leave it out). */
   status?(): IndexJobRunnerStatus;
   /** 1 = next to start; null when the job is not waiting in this runner's queue. */
@@ -52,7 +54,7 @@ export function createIndexJobRunner(deps: {
   logEvent?: OperationalLogSink;
   /** How long shutdown waits for aborted jobs to stop (default 2 s; Docker kills the process after 10 s). */
   shutdownGraceMs?: number;
-  /** Jobs that run at once (default limits.maxConcurrentIndexJobs). */
+  /** Jobs that run at once (default limits.maxConcurrentIndexJobs, read live: it changes in the admin panel). */
   maxConcurrent?: number;
   /** How often waiting jobs are marked alive (default JOB_HEARTBEAT_INTERVAL_MS). */
   heartbeatIntervalMs?: number;
@@ -63,7 +65,7 @@ export function createIndexJobRunner(deps: {
   const log = deps.log ?? console.log;
   const logEvent = deps.logEvent;
   const shutdownGraceMs = deps.shutdownGraceMs ?? 2000;
-  const maxConcurrent = Math.max(1, deps.maxConcurrent ?? runtimeConfig.maxConcurrentIndexJobs ?? 2);
+  const maxConcurrent = () => Math.max(1, deps.maxConcurrent ?? runtimeConfig.maxConcurrentIndexJobs ?? 2);
   const heartbeatIntervalMs = deps.heartbeatIntervalMs ?? JOB_HEARTBEAT_INTERVAL_MS;
 
   const runningPromises = new Map<string, Promise<void>>();
@@ -115,7 +117,7 @@ export function createIndexJobRunner(deps: {
   }
 
   function pump() {
-    while (!isShuttingDown && runningPromises.size < maxConcurrent && pending.length > 0) {
+    while (!isShuttingDown && runningPromises.size < maxConcurrent() && pending.length > 0) {
       launch(pending.shift()!);
     }
     syncHeartbeat();
@@ -143,7 +145,7 @@ export function createIndexJobRunner(deps: {
       stage: "queued",
       code: "JOB_WAITING_FOR_SLOT",
       message: WAITING_FOR_SLOT_EVENT_MESSAGE,
-      details: { queuePosition: position, runningJobs: runningPromises.size, maxConcurrentIndexJobs: maxConcurrent },
+      details: { queuePosition: position, runningJobs: runningPromises.size, maxConcurrentIndexJobs: maxConcurrent() },
       progress: { phase: 1, phaseCount: 6 },
     }).catch((error: unknown) => {
       log(`Could not record that job ${jobId} waits for a slot: ${error instanceof Error ? error.message : String(error)}`);
@@ -152,8 +154,9 @@ export function createIndexJobRunner(deps: {
 
   return {
     status() {
-      return { running: runningPromises.size, queued: pending.length, maxConcurrent };
+      return { running: runningPromises.size, queued: pending.length, maxConcurrent: maxConcurrent() };
     },
+    pump,
     queuePosition(jobId: string) {
       const index = pending.indexOf(jobId);
       return index === -1 ? null : index + 1;

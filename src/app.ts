@@ -6,7 +6,7 @@ import { config, type ResolvedConfig } from "./config.js";
 import { errorHandler, notFoundHandler, sendErrorResponse } from "./http/errors.js";
 import { createRequestContext } from "./http/requestContext.js";
 import { createRagAccessMiddleware } from "./http/ragAccess.js";
-import { createRateLimitMiddleware, createInMemoryRequestRateLimiter, type RequestRateLimiter } from "./http/rateLimit.js";
+import { createRateLimitMiddleware, createInMemoryRequestRateLimiter, rateLimitSettingsOf, type RequestRateLimiter } from "./http/rateLimit.js";
 import { createAdminAuthService } from "./http/adminAuth.js";
 import { createAdminRouter } from "./http/adminRouter.js";
 import type { deleteSourceChunks } from "./collections/chromaCollections.js";
@@ -131,11 +131,7 @@ export function createApp(deps: AppDependencies = {}): Express {
   app.set("case sensitive routing", true);
   const runtimeConfig = deps.runtimeConfig ?? config;
   const logEvent = createPersistentOperationalLogSink(deps.logEvent ?? createConsoleLogSink(), deps.registry);
-  const rateLimiter = deps.rateLimiter ?? createInMemoryRequestRateLimiter({
-    enabled: runtimeConfig.rateLimitEnabled,
-    windowMs: runtimeConfig.rateLimitWindowMs,
-    maxRequestsPerWindow: runtimeConfig.rateLimitMaxRequestsPerWindow,
-  });
+  const rateLimiter = deps.rateLimiter ?? createInMemoryRequestRateLimiter(rateLimitSettingsOf(runtimeConfig));
   const adminAuth = deps.adminAuth ?? createAdminAuthService({
     config: runtimeConfig.adminAuth,
     env: process.env,
@@ -296,11 +292,7 @@ function configureApp(app: Express): void {
   app.use(createOperationalHttpLogger(logEvent));
   app.use(express.json({ limit: "1mb" }));
   app.use(createRateLimitMiddleware({
-    limiter: deps.rateLimiter ?? createInMemoryRequestRateLimiter({
-      enabled: runtimeConfig.rateLimitEnabled,
-      windowMs: runtimeConfig.rateLimitWindowMs,
-      maxRequestsPerWindow: runtimeConfig.rateLimitMaxRequestsPerWindow,
-    }),
+    limiter: deps.rateLimiter ?? createInMemoryRequestRateLimiter(rateLimitSettingsOf(runtimeConfig)),
     runtimeConfig,
     logEvent,
   }));

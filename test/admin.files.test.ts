@@ -39,6 +39,8 @@ function formWith(files: Upload[]): FormData {
 describe("collection files API", () => {
   let projectRoot: string;
   let runtimeConfig: ResolvedConfig;
+  /** The config object the running app reads (settings change on it at runtime). */
+  let liveConfig: ResolvedConfig;
   let registry: CollectionRegistry;
   let server: Server | undefined;
   let baseUrl: string;
@@ -48,8 +50,9 @@ describe("collection files API", () => {
     adminAuth?: ReturnType<typeof createAdminAuthService>,
     extraDeps: Partial<AppDependencies> = {},
   ) {
+    liveConfig = { ...runtimeConfig, ...overrides };
     const app = createApp({
-      runtimeConfig: { ...runtimeConfig, ...overrides },
+      runtimeConfig: liveConfig,
       registry,
       jobRunner: stubJobRunner,
       adminAuth,
@@ -244,6 +247,12 @@ describe("collection files API", () => {
     assert.equal(tooLarge.status, 413);
     assert.equal((await tooLarge.json() as any).code, "FILE_TOO_LARGE");
     assert.deepEqual((await listFiles(id)).files.map((file: any) => file.name), ["ok.md"]);
+
+    // The limit is read per upload: a changed setting applies without a restart.
+    liveConfig.uploadMaxFileSizeBytes = 4096;
+    const nowFits = await upload(id, [{ name: "big.txt", content: "x".repeat(2048) }]);
+    assert.equal(nowFits.status, 201);
+    await fetch(`${baseUrl}/v1/admin/collections/${id}/files/big.txt`, { method: "DELETE" });
 
     // Browsers send only the base name, but a hostile client may not.
     assert.equal(checkUploadName("../../etc/passwd.md").ok, false);
