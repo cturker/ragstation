@@ -117,6 +117,7 @@ export function registerSnippetRoutes(
           baseUrl,
           collectionId: collection.id,
           displayName: collection.displayName,
+          description: collection.description ?? null,
           mode,
           accessKey: accessKey?.key ?? null,
           allowedOrigins: accessKey?.allowedOrigins ?? null,

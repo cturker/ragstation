@@ -12,7 +12,7 @@ import type { Notice } from "../http/accessKeyText.js";
 export type SnippetMode = "query" | "retrieve";
 
 export type CollectionSnippet = {
-  id: "html-chatbot" | "javascript" | "curl" | "python";
+  id: "chat-widget" | "javascript" | "curl" | "python";
   title: string;
   language: "html" | "javascript" | "bash" | "python";
   /** A file name to save it as, when it is a whole file. */
@@ -29,6 +29,8 @@ export type CollectionSnippetInput = {
   baseUrl: string;
   collectionId: string;
   displayName: string;
+  /** The collection's description, shown under its name in the chat widget (a default sentence without one). */
+  description?: string | null;
   /** "query" (a written answer with sources) when the tenant has a chat LLM, else "retrieve" (matching passages). */
   mode: SnippetMode;
   /** The access key, or null for a placeholder the user replaces. */
@@ -79,158 +81,279 @@ function endpoint(input: CollectionSnippetInput, mode: SnippetMode = input.mode)
   return `${input.baseUrl}/v1/rag/collections/${encodeURIComponent(input.collectionId)}/${mode}`;
 }
 
-function htmlChatbot(input: CollectionSnippetInput, key: string): string {
-  const title = htmlText(input.displayName);
-  return `<!DOCTYPE html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>${title}</title>
-<style>
-  body { margin: 0; font-family: system-ui, sans-serif; background: #f1f5f9; color: #0f172a; }
-  .chat { max-width: 760px; margin: 0 auto; min-height: 100vh; display: flex; flex-direction: column; background: #fff; }
-  header { padding: 16px 20px; border-bottom: 1px solid #e2e8f0; }
-  header h1 { margin: 0; font-size: 18px; }
-  header p { margin: 4px 0 0; font-size: 13px; color: #64748b; }
-  .messages { flex: 1; overflow-y: auto; padding: 20px; display: flex; flex-direction: column; gap: 12px; }
-  .message { max-width: 85%; padding: 10px 14px; border-radius: 14px; font-size: 15px; line-height: 1.5; white-space: pre-wrap; }
-  .message p { margin: 0; }
-  .user { align-self: flex-end; background: #4f46e5; color: #fff; }
-  .bot { align-self: flex-start; background: #f1f5f9; }
-  .pending { color: #64748b; font-style: italic; }
-  .error { background: #fef2f2; color: #b91c1c; }
-  .sources { margin: 8px 0 0; padding-left: 18px; font-size: 13px; color: #475569; white-space: normal; }
-  .sources li { margin-top: 4px; }
-  form { display: flex; gap: 8px; padding: 12px 20px; border-top: 1px solid #e2e8f0; }
-  input { flex: 1; padding: 10px 12px; border: 1px solid #cbd5e1; border-radius: 10px; font-size: 15px; }
-  button { padding: 10px 18px; border: 0; border-radius: 10px; background: #4f46e5; color: #fff; font-weight: 600; cursor: pointer; }
-  button:disabled { opacity: 0.5; cursor: wait; }
-  .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
-</style>
-</head>
-<body>
-<main class="chat">
-  <header>
-    <h1>${title}</h1>
-    <p>Ask a question about these documents.</p>
-  </header>
-  <div id="messages" class="messages" aria-live="polite"></div>
-  <form id="ask-form">
-    <label for="question" class="visually-hidden">Your question</label>
-    <input id="question" autocomplete="off" placeholder="Ask a question..." required>
-    <button type="submit">Ask</button>
-  </form>
-</main>
+/** The id of a widget's root element: one per collection, so two collections' widgets can share a page. */
+function widgetRootId(collectionId: string): string {
+  return `ragstation-chat-${collectionId.toLowerCase().replace(/[^a-z0-9-]/g, "-")}`;
+}
+
+/**
+ * A chat box for any web page (Blogger's HTML/JavaScript gadget, a WordPress Custom HTML block, a site's HTML) and a
+ * file of its own: no <html>/<head>/<body>. The box is drawn in a shadow root, so the page's theme cannot change it
+ * and its styles cannot change the page; the script only touches the box. The name and the description go in as
+ * JavaScript strings and are set with textContent. Answers are shown with a small Markdown renderer that builds DOM
+ * nodes (never innerHTML), so nothing in an answer or a document can run in the page.
+ */
+function chatWidget(input: CollectionSnippetInput, key: string): string {
+  const rootId = widgetRootId(input.collectionId);
+  const subtitle = input.description?.trim() || "Ask a question about these documents.";
+  // In an HTML comment a name must not end it ("-->", "--!>"): escaped, and "--" broken up.
+  const commentName = htmlText(commentText(JSON.stringify(input.displayName))).replace(/--/g, "- -");
+  return `<!-- RAGStation chat box for the ${commentName} collection. Paste it into a page (Blogger: an
+     HTML/JavaScript gadget; WordPress: a Custom HTML block) or save it as a .html file. It does not change the rest
+     of the page, and the page's theme does not change it. Every question is answered on its own: the API keeps no
+     conversation history. -->
+<div id="${rootId}"></div>
 <script>
-// A chatbot for one RAGStation collection, generated by RAGStation. Edit it freely.
-// Every question is answered on its own: the API keeps no conversation history.
-// The access key is visible to anyone who opens this page; that is expected. It can only read this
-// collection, only from the websites allowed for it, and RAGStation's admin panel can delete it at any time.
-var RAGSTATION_URL = ${jsString(input.baseUrl)};
-var COLLECTION_ID = ${jsString(input.collectionId)};
-var ACCESS_KEY = ${jsString(key)};
-// "query": a written answer with its sources; "retrieve": the passages that match the question.
-var MODE = ${jsString(input.mode)};
-
-var messages = document.getElementById("messages");
-var form = document.getElementById("ask-form");
-var input = document.getElementById("question");
-var button = form.querySelector("button");
-
-function addMessage(className, text) {
-  var message = document.createElement("div");
-  message.className = "message " + className;
-  var paragraph = document.createElement("p");
-  paragraph.textContent = text;
-  message.appendChild(paragraph);
-  messages.appendChild(message);
-  messages.scrollTop = messages.scrollHeight;
-  return message;
-}
-
-function fileName(path) {
-  return (path || "").replace(/^.*[\\\\/]/, "") || "document";
-}
-
-function addSources(message, sources) {
-  if (!sources || sources.length === 0) return;
-  var list = document.createElement("ol");
-  list.className = "sources";
-  sources.forEach(function (source) {
-    var item = document.createElement("li");
-    var name = document.createElement("strong");
-    name.textContent = fileName(source.sourcePath);
-    var text = source.content || "";
-    item.appendChild(name);
-    item.appendChild(document.createTextNode(" " + (text.length > 300 ? text.slice(0, 300) + "..." : text)));
-    list.appendChild(item);
-  });
-  message.appendChild(list);
-}
-
-async function post(mode, question) {
-  var response = await fetch(RAGSTATION_URL + "/v1/rag/collections/" + encodeURIComponent(COLLECTION_ID) + "/" + mode, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", "Authorization": "Bearer " + ACCESS_KEY },
-    body: JSON.stringify({ question: question })
-  });
-  var body = await response.json().catch(function () { return null; });
-  return { response: response, body: body };
-}
-
-async function ask(question) {
-  var result = await post(MODE, question);
-  // Without a chat LLM (none chosen yet, or it was removed) /query answers 503 CHAT_NOT_CONFIGURED: the page then
-  // shows the matching passages (retrieve) instead, so it keeps working.
-  if (MODE === "query" && result.response.status === 503 && result.body && result.body.code === "CHAT_NOT_CONFIGURED") {
-    result = await post("retrieve", question);
-  }
-  var response = result.response;
-  var body = result.body;
-  if (!response.ok) {
-    // Errors are { code, message, status }; 429 and 503 also say when to try again.
-    var retryAfter = response.headers.get("Retry-After");
-    var text = (body && body.message) || "The request failed (HTTP " + response.status + ").";
-    throw new Error(retryAfter ? text + " Try again in " + retryAfter + " s." : text);
-  }
-  return body;
-}
-
-form.addEventListener("submit", async function (event) {
-  event.preventDefault();
-  var question = input.value.trim();
-  if (!question) return;
-  input.value = "";
-  button.disabled = true;
-  addMessage("user", question);
-  var reply = addMessage("bot pending", MODE === "query" ? "Thinking..." : "Searching...");
-  try {
-    var result = await ask(question);
-    reply.className = "message bot";
-    if (typeof result.answer === "string") {
-      reply.firstChild.textContent = result.answer;
-    } else {
-      reply.firstChild.textContent = result.sources.length > 0
-        ? "Passages that match your question:"
-        : "No passage matches this question.";
-    }
-    addSources(reply, result.sources);
-  } catch (error) {
-    reply.className = "message bot error";
-    reply.firstChild.textContent = error instanceof TypeError
-      ? "Could not reach RAGStation: the server is down, or this website may not use the access key."
-      : error.message;
-  } finally {
-    button.disabled = false;
-    input.focus();
-  }
-});
+(function () {
+  // Generated by RAGStation; edit it freely. The access key is visible to anyone who opens the page; that is
+  // expected: it can only read this collection, only from the websites allowed for it, and the admin panel can
+  // delete it at any time.
+  var ROOT_ID = ${jsString(rootId)};
+  var TITLE = ${jsString(input.displayName)};
+  var SUBTITLE = ${jsString(subtitle)};
+  var RAGSTATION_URL = ${jsString(input.baseUrl)};
+  var COLLECTION_ID = ${jsString(input.collectionId)};
+  var ACCESS_KEY = ${jsString(key)};
+  // "query": a written answer with its sources; "retrieve": the passages that match the question.
+  var MODE = ${jsString(input.mode)};
+  var STYLE = ${jsString(WIDGET_STYLE)};
+${WIDGET_SCRIPT}
+})();
 </script>
-</body>
-</html>
 `;
 }
+
+/** The box's styles, inside its shadow root (so plain class selectors are enough). */
+const WIDGET_STYLE = `
+:host { all: initial; display: block; }
+.rs-box { box-sizing: border-box; display: flex; flex-direction: column; width: 100%; max-width: 760px; height: 480px; margin: 16px auto; border: 1px solid #e2e8f0; border-radius: 14px; background: #fff; color: #0f172a; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; font-size: 15px; line-height: 1.5; text-align: left; overflow: hidden; }
+* , *::before, *::after { box-sizing: border-box; }
+.rs-header { padding: 12px 16px; border-bottom: 1px solid #e2e8f0; }
+.rs-title { font-size: 17px; font-weight: 700; }
+.rs-subtitle { margin-top: 2px; font-size: 13px; color: #64748b; }
+.rs-messages { flex: 1; overflow-y: auto; padding: 16px; display: flex; flex-direction: column; gap: 12px; }
+.rs-message { max-width: 88%; padding: 10px 14px; border-radius: 14px; overflow-wrap: anywhere; }
+.rs-message p { margin: 0 0 8px; }
+.rs-message p:last-child { margin-bottom: 0; }
+.rs-message ul, .rs-message ol { margin: 0 0 8px; padding-left: 20px; }
+.rs-message li { margin: 2px 0; }
+.rs-message code { padding: 1px 4px; border-radius: 4px; background: rgba(15, 23, 42, 0.08); font-family: ui-monospace, Consolas, monospace; font-size: 13px; }
+.rs-message pre { margin: 0 0 8px; padding: 8px; border-radius: 6px; background: rgba(15, 23, 42, 0.08); overflow-x: auto; font-family: ui-monospace, Consolas, monospace; font-size: 13px; white-space: pre; }
+.rs-user { align-self: flex-end; background: #4f46e5; color: #fff; white-space: pre-wrap; }
+.rs-bot { align-self: flex-start; background: #f1f5f9; }
+.rs-pending { color: #64748b; font-style: italic; }
+.rs-error { background: #fef2f2; color: #b91c1c; }
+.rs-sources { margin: 8px 0 0; padding-left: 18px; font-size: 13px; color: #475569; }
+.rs-sources li { margin-top: 4px; }
+.rs-form { display: flex; gap: 8px; margin: 0; padding: 12px 16px; border-top: 1px solid #e2e8f0; }
+.rs-input { flex: 1; min-width: 0; margin: 0; padding: 10px 12px; border: 1px solid #cbd5e1; border-radius: 10px; background: #fff; color: #0f172a; font: inherit; }
+.rs-button { margin: 0; padding: 10px 18px; border: 0; border-radius: 10px; background: #4f46e5; color: #fff; font: inherit; font-weight: 600; cursor: pointer; }
+.rs-button:disabled { opacity: 0.5; cursor: wait; }
+.rs-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+`.trim();
+
+/** The widget's script (the same for every collection; its settings come before it). */
+const WIDGET_SCRIPT = String.raw`
+  var host = document.getElementById(ROOT_ID);
+  if (!host || host.getAttribute("data-ready")) return;
+  host.setAttribute("data-ready", "1");
+  // A shadow root keeps the page's styles out of the box and the box's styles out of the page.
+  var root = host.attachShadow ? host.attachShadow({ mode: "open" }) : host;
+
+  function element(tag, className, text) {
+    var node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text !== undefined) node.textContent = text;
+    return node;
+  }
+  var style = element("style", "", STYLE);
+  var box = element("div", "rs-box");
+  var header = element("div", "rs-header");
+  header.appendChild(element("div", "rs-title", TITLE));
+  header.appendChild(element("div", "rs-subtitle", SUBTITLE));
+  var messages = element("div", "rs-messages");
+  messages.setAttribute("aria-live", "polite");
+  var form = element("form", "rs-form");
+  var label = element("label", "rs-hidden", "Your question");
+  var input = element("input", "rs-input");
+  input.id = "rs-question";
+  label.htmlFor = "rs-question";
+  input.autocomplete = "off";
+  input.placeholder = "Ask a question...";
+  input.required = true;
+  var button = element("button", "rs-button", "Ask");
+  button.type = "submit";
+  form.appendChild(label);
+  form.appendChild(input);
+  form.appendChild(button);
+  box.appendChild(header);
+  box.appendChild(messages);
+  box.appendChild(form);
+  root.appendChild(style);
+  root.appendChild(box);
+
+  // **bold**, *italic* and ` + "`code`" + String.raw`: everything else stays text (no HTML is ever parsed).
+  function appendInline(parent, text) {
+    var pattern = /(\*\*[^*]+\*\*|\x60[^\x60]+\x60|\*[^*\s][^*]*\*)/g;
+    var last = 0;
+    var match;
+    while ((match = pattern.exec(text))) {
+      if (match.index > last) parent.appendChild(document.createTextNode(text.slice(last, match.index)));
+      var token = match[0];
+      var element = document.createElement(token.charAt(0) === "\x60" ? "code" : token.charAt(1) === "*" ? "strong" : "em");
+      element.textContent = token.charAt(1) === "*" ? token.slice(2, -2) : token.slice(1, -1);
+      parent.appendChild(element);
+      last = pattern.lastIndex;
+    }
+    if (last < text.length) parent.appendChild(document.createTextNode(text.slice(last)));
+  }
+
+  // Paragraphs, "- " and "1. " lists, "#" headings (bold) and fenced code, built as DOM nodes.
+  function renderMarkdown(container, text) {
+    var lines = String(text).replace(/\r\n?/g, "\n").split("\n");
+    var paragraph = [];
+    var list = null;
+    var listType = "";
+    function flush() {
+      if (paragraph.length === 0) return;
+      var p = document.createElement("p");
+      appendInline(p, paragraph.join(" "));
+      container.appendChild(p);
+      paragraph = [];
+    }
+    for (var i = 0; i < lines.length; i++) {
+      var line = lines[i];
+      if (/^\s*\x60\x60\x60/.test(line)) {
+        flush();
+        list = null;
+        var code = [];
+        for (i++; i < lines.length && !/^\s*\x60\x60\x60/.test(lines[i]); i++) code.push(lines[i]);
+        var pre = document.createElement("pre");
+        pre.textContent = code.join("\n");
+        container.appendChild(pre);
+        continue;
+      }
+      var bullet = /^\s*[-*+]\s+(.*)$/.exec(line);
+      var numbered = /^\s*\d+[.)]\s+(.*)$/.exec(line);
+      var heading = /^\s*#{1,6}\s+(.*)$/.exec(line);
+      if (bullet || numbered) {
+        flush();
+        var type = bullet ? "ul" : "ol";
+        if (listType !== type || !list) {
+          list = document.createElement(type);
+          container.appendChild(list);
+          listType = type;
+        }
+        var item = document.createElement("li");
+        appendInline(item, (bullet || numbered)[1]);
+        list.appendChild(item);
+      } else if (heading) {
+        flush();
+        list = null;
+        var title = document.createElement("p");
+        var strong = document.createElement("strong");
+        appendInline(strong, heading[1]);
+        title.appendChild(strong);
+        container.appendChild(title);
+      } else if (line.trim() === "") {
+        flush();
+        list = null;
+      } else {
+        list = null;
+        paragraph.push(line.trim());
+      }
+    }
+    flush();
+  }
+
+  function addMessage(className, text) {
+    var message = document.createElement("div");
+    message.className = "rs-message " + className;
+    message.textContent = text;
+    messages.appendChild(message);
+    messages.scrollTop = messages.scrollHeight;
+    return message;
+  }
+
+  function fileName(path) {
+    return (path || "").replace(/^.*[\\/]/, "") || "document";
+  }
+
+  function addSources(message, sources) {
+    if (!sources || sources.length === 0) return;
+    var list = document.createElement("ol");
+    list.className = "rs-sources";
+    sources.forEach(function (source) {
+      var item = document.createElement("li");
+      var name = document.createElement("strong");
+      name.textContent = fileName(source.sourcePath);
+      var text = source.content || "";
+      item.appendChild(name);
+      item.appendChild(document.createTextNode(" " + (text.length > 300 ? text.slice(0, 300) + "..." : text)));
+      list.appendChild(item);
+    });
+    message.appendChild(list);
+  }
+
+  function post(mode, question) {
+    return fetch(RAGSTATION_URL + "/v1/rag/collections/" + encodeURIComponent(COLLECTION_ID) + "/" + mode, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "Authorization": "Bearer " + ACCESS_KEY },
+      body: JSON.stringify({ question: question })
+    }).then(function (response) {
+      return response.json().catch(function () { return null; }).then(function (body) {
+        return { response: response, body: body };
+      });
+    });
+  }
+
+  function ask(question) {
+    return post(MODE, question).then(function (result) {
+      // Without a chat LLM (none chosen yet, or it was removed) /query answers 503 CHAT_NOT_CONFIGURED: the box
+      // then shows the matching passages (retrieve) instead, so it keeps working.
+      if (MODE === "query" && result.response.status === 503 && result.body && result.body.code === "CHAT_NOT_CONFIGURED") {
+        return post("retrieve", question);
+      }
+      return result;
+    }).then(function (result) {
+      if (!result.response.ok) {
+        // Errors are { code, message, status }; 429 and 503 also say when to try again.
+        var retryAfter = result.response.headers.get("Retry-After");
+        var text = (result.body && result.body.message) || "The request failed (HTTP " + result.response.status + ").";
+        throw new Error(retryAfter ? text + " Try again in " + retryAfter + " s." : text);
+      }
+      return result.body;
+    });
+  }
+
+  form.addEventListener("submit", function (event) {
+    event.preventDefault();
+    var question = input.value.trim();
+    if (!question) return;
+    input.value = "";
+    button.disabled = true;
+    addMessage("rs-user", question);
+    var reply = addMessage("rs-bot rs-pending", MODE === "query" ? "Thinking..." : "Searching...");
+    ask(question).then(function (result) {
+      reply.className = "rs-message rs-bot";
+      reply.textContent = "";
+      if (typeof result.answer === "string") {
+        renderMarkdown(reply, result.answer);
+      } else {
+        reply.textContent = result.sources.length > 0 ? "Passages that match your question:" : "No passage matches this question.";
+      }
+      addSources(reply, result.sources);
+    }).catch(function (error) {
+      reply.className = "rs-message rs-bot rs-error";
+      reply.textContent = error instanceof TypeError
+        ? "Could not reach RAGStation: the server is down, or this website may not use the access key."
+        : error.message;
+    }).then(function () {
+      button.disabled = false;
+      messages.scrollTop = messages.scrollHeight;
+      input.focus();
+    });
+  });`;
 
 function javascriptFunction(input: CollectionSnippetInput, key: string): string {
   const result = input.mode === "query"
@@ -381,19 +504,19 @@ export function buildCollectionSnippets(input: CollectionSnippetInput): Collecti
   const sentence = (...parts: string[]) => parts.filter(Boolean).join(" ");
   return [
     {
-      id: "html-chatbot",
-      title: "HTML chatbot",
+      id: "chat-widget",
+      title: "Chat widget",
       language: "html",
-      fileName: "chatbot.html",
+      fileName: "chat-widget.html",
       description: sentence(
         query
-          ? "A complete chat page in one file: it writes answers with the chat LLM and lists their sources, and shows the matching passages whenever no chat LLM is available."
-          : "A complete chat page in one file: it shows the passages that match each question.",
-        "Save it as chatbot.html.",
+          ? "A chat box for your website: it writes answers with the chat LLM and lists their sources, and shows the matching passages whenever no chat LLM is available."
+          : "A chat box for your website: it shows the passages that match each question.",
+        "Paste it into a page (Blogger: an HTML/JavaScript gadget; WordPress: a Custom HTML block; or your site's HTML), or save it as chat-widget.html and open it. It does not change the rest of the page.",
         where,
       ),
-      warnings: browserWarnings("this page"),
-      code: htmlChatbot(input, key),
+      warnings: browserWarnings("the chat box"),
+      code: chatWidget(input, key),
     },
     {
       id: "javascript",
@@ -401,8 +524,8 @@ export function buildCollectionSnippets(input: CollectionSnippetInput): Collecti
       language: "javascript",
       description: sentence(
         query
-          ? "An askCollection(question) function that returns a written answer and its sources (the matching passages whenever no chat LLM is available)."
-          : "An askCollection(question) function that returns the passages that match a question.",
+          ? "For developers: an askCollection(question) function for your own interface or framework, that returns a written answer and its sources (the matching passages whenever no chat LLM is available)."
+          : "For developers: an askCollection(question) function for your own interface or framework, that returns the passages that match a question.",
         "In Node.js 18+ it works anywhere; in a web page:",
         where || "web pages cannot use the key yet.",
       ),

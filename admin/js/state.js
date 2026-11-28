@@ -40,7 +40,7 @@ export let state = {
     activeTab: "ready",
     files: { collectionId: null, data: null, loading: false, uploading: false, error: null, rejected: [] },
     // "Use in your app" tab: the collection's access keys and the generated code (GET .../access-keys, .../snippets).
-    useInApp: { collectionId: null, keys: [], keysWarnings: [], snippets: null, keyId: "", kind: "html-chatbot", mode: "" },
+    useInApp: { collectionId: null, keys: [], keysWarnings: [], snippets: null, keyId: "", kind: "chat-widget", mode: "" },
     embeddingServices: emptyEmbeddingServicesState(),
     chatServices: emptyServiceViewState(),
     chatSettings: emptyChatSettingsState(),

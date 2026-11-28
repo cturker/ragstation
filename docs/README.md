@@ -4,6 +4,9 @@ This documentation set is written for both humans and coding agents that need to
 
 ## Changed in this version
 
+- **Chat widget instead of the HTML chatbot:** the code sample `html-chatbot` (a whole page, `chatbot.html`) is now `chat-widget` (`chat-widget.html`): a chat box to paste into any page (Blogger's HTML/JavaScript gadget, a WordPress Custom HTML block, a site's HTML), with no `<html>`/`<body>`, the box drawn in its own shadow root (the page's theme cannot change it, its styles cannot change the page) and the script kept to it; it still works saved as a file. It shows the collection's description under its name, keeps a fixed height, and shows answers with safe Markdown (bold, italic, code, lists; built as DOM nodes, so nothing in an answer can run). The JavaScript sample is described as the developers' building block. API clients that asked for the `html-chatbot` id use `chat-widget`.
+- **Why a search or an answer stopped:** a client that closed the connection is `499 CLIENT_CLOSED_REQUEST` in the log (nothing reaches it); RAGStation's step timeout and a cut by the model's service stay `503 MODEL_BACKPRESSURE` with their own message; `details.cause` (`client_closed`, `step_timeout`, `provider_timeout`) is in the error and the log entry.
+
 This version keeps no backward compatibility with earlier ones. One organisation per server: the admin is the server's owner. Settings live in two places, with one rule: **`.env` is the machine; the admin panel is everything else.**
 
 - **No config file:** `config/rag.config.yaml`, `RAG_CONFIG_PATH`, the `yaml` dependency, the Dockerfile copy and the `./config` compose mount are gone. If the file exists, or a removed environment variable is set (non-empty), the server and `npm run index` stop with a list that says where each setting went. `npm run onboard` is gone too; first-run setup happens in the admin panel.

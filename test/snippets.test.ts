@@ -52,12 +52,14 @@ describe("generated code samples", () => {
   it("keeps a hostile collection name and key inside their strings in every language", () => {
     for (const mode of ["query", "retrieve"] as const) {
       const snippets = buildCollectionSnippets({ ...input, mode });
-      assert.deepEqual(snippets.map((s) => s.id), ["html-chatbot", "javascript", "curl", "python"]);
+      assert.deepEqual(snippets.map((s) => s.id), ["chat-widget", "javascript", "curl", "python"]);
 
-      const html = snippet(snippets, "html-chatbot");
-      assert.equal(html.split("</script>").length, 2, "only the page's own closing script tag");
+      const html = snippet(snippets, "chat-widget");
+      assert.equal(html.split("</script>").length, 2, "only the widget's own closing script tag");
       assert.ok(!html.includes("<img"), "no element can be injected");
       assert.ok(html.includes("&lt;img src=x onerror=alert(1)&gt;"), "the title is escaped text");
+      // The name is in an HTML comment too: it cannot end the comment there.
+      assert.equal(html.split("-->").length, 2, "only the widget's own comment end");
       // The page's script parses: the name and the key stayed inside their string literals.
       assert.doesNotThrow(() => new Function(scriptOf(html)));
       assert.ok(html.includes(`var MODE = "${mode}";`));
@@ -81,6 +83,23 @@ describe("generated code samples", () => {
       assert.equal(python.includes('change "/query" to'), mode === "query");
       assert.equal(curl.includes("this answers 503 CHAT_NOT_CONFIGURED: use /retrieve"), mode === "query");
     }
+  });
+
+  it("makes a chat widget that fits into any page: no page tags, its own shadow root, no innerHTML", () => {
+    for (const mode of ["query", "retrieve"] as const) {
+      const widget = snippet(buildCollectionSnippets({ ...input, displayName: "Docs --> <b>x</b> --!>", description: "About --> it </script>", mode }), "chat-widget");
+      assert.doesNotMatch(widget, /<html|<head|<body|<!DOCTYPE/i, "pasted into a page, it adds no page of its own");
+      assert.doesNotMatch(widget, /<style/i, "no style element in the page: the styles live in the box's shadow root");
+      assert.ok(widget.includes("attachShadow"), "the box is drawn in a shadow root");
+      assert.ok(widget.includes('<div id="ragstation-chat-docs-1a2b3c4d5e"></div>'));
+      assert.doesNotMatch(widget, /innerHTML|outerHTML|insertAdjacentHTML|document\.write/, "answers are built as DOM nodes");
+      assert.equal(widget.split("-->").length, 2, "neither the name nor the description ends the comment");
+      assert.equal(widget.split("</script>").length, 2, "nor the script");
+      assert.ok(widget.includes(String.raw`var SUBTITLE = "About --\u003e it \u003c/script\u003e";`), "the description is a JavaScript string, set with textContent");
+      assert.doesNotThrow(() => new Function(scriptOf(widget)));
+    }
+    const plain = snippet(buildCollectionSnippets({ ...input, displayName: "Docs", mode: "query" }), "chat-widget");
+    assert.ok(plain.includes("Ask a question about these documents."), "without a description, a default line");
   });
 
   it("uses a placeholder without a key", () => {
