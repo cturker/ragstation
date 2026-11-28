@@ -92,7 +92,7 @@ export function renderHealth(options = {}) {
 
     const bottomRow = createEl("div", "grid grid-cols-1 gap-6 lg:grid-cols-2");
     renderCollectionsCard(bottomRow, ready?.operations);
-    renderSettingsCard(bottomRow, state.serverInfo?.limits);
+    renderSettingsCard(bottomRow, state.serverInfo?.limits, state.serverInfo?.publicApi);
     if (bottomRow.childElementCount > 0) grid.appendChild(bottomRow);
 }
 
@@ -284,23 +284,31 @@ const SETTING_LABELS = {
     serverEmbeddingMaxParallelRequests: ["Server embedding service: index calls at once", formatCount],
     serverChatMaxParallelRequests: ["Server chat service: answers at once", formatCount],
 };
+// GET /v1/admin/server-info -> publicApi: how apps and websites reach the collections.
+const PUBLIC_API_LABELS = {
+    publicBaseUrl: ["Public address (used in the code samples)", (value) => value || "not set: taken from each request"],
+    requireAccessKey: ["Public API needs an access key", (value) => (value ? "yes" : "no")],
+};
 const SOURCE_LABELS = { default: "default", config: "config file", env: ".env" };
 
 /**
- * GET /v1/admin/server-info -> limits, read-only: these settings affect every tenant, so they are changed by whoever
- * runs the server (.env, then restart), not here. Shows the value, where it comes from and the env variable.
+ * GET /v1/admin/server-info -> limits and publicApi, read-only: these settings affect every tenant, so they are
+ * changed by whoever runs the server (.env, then restart), not here. Shows the value, where it comes from and the
+ * env variable.
  */
-export function renderSettingsCard(grid, limits) {
-    if (!limits) return;
+export function renderSettingsCard(grid, limits, publicApi) {
+    if (!limits && !publicApi) return;
     const card = cardWithTitle("healthSettings", "Settings", "Server-wide: they apply to every tenant. Change them in .env (the variable shown) and restart the server.");
     const list = createEl("div", "space-y-2");
-    Object.entries(SETTING_LABELS).forEach(([key, [label, format]]) => {
-        const setting = limits[key];
+    const addRows = (settings, labels) => Object.entries(labels).forEach(([key, [label, format]]) => {
+        const setting = settings?.[key];
         if (!setting) return;
         const row = keyValueRow(label, format(setting.value));
         row.lastChild.appendChild(createEl("span", "block whitespace-nowrap text-xs font-normal text-slate-500", `${SOURCE_LABELS[setting.source] ?? setting.source} · ${setting.env}`));
         list.appendChild(row);
     });
+    addRows(publicApi, PUBLIC_API_LABELS);
+    addRows(limits, SETTING_LABELS);
     card.appendChild(list);
     grid.appendChild(card);
 }

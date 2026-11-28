@@ -26,6 +26,14 @@ export function websitesSentence(allowedOrigins: string[]): string {
   return `Web pages on ${allowedOrigins.join(", ")} may use it; pages on other websites are refused.`;
 }
 
+/**
+ * Where a server-wide setting is changed. Admins look for it in the panel, but it applies to every tenant, so it is
+ * set where the server runs (.env or the config file) and the panel only shows it (System health -> Settings).
+ */
+export function serverSettingHowTo(env: string, configPath: string): string {
+  return `Set ${env} in the .env file next to docker-compose.yml and run docker compose up -d again, or set ${configPath} in config/rag.config.yaml and restart the server. It applies to the whole server, so it is set where the server runs, not in the admin panel; System health > Settings shows its current value.`;
+}
+
 /** What a key can do, and what to watch out for, from its settings and the server's. */
 export function describeAccessKey(
   key: Pick<AccessKey, "allowedOrigins" | "maxRequestsPerMinute">,
@@ -58,13 +66,13 @@ export function accessKeyServerWarnings(input: { adminAuthEnabled: boolean; requ
   if (!input.adminAuthEnabled) {
     warnings.push({
       code: "ADMIN_AUTH_OFF",
-      message: "Admin auth is off: anyone who can reach this server can create, read and delete access keys. Turn it on before other people can reach the server.",
+      message: "Admin auth is off: anyone who can reach this server can create, read and delete access keys. Turn it on before other people can reach the server: set adminAuth.enabled: true with its users in config/rag.config.yaml (password hashes from npm run admin:hash-password; with Docker, put the file in ./config) and restart the server. It is set only in the config file, not in the admin panel or .env.",
     });
   }
   if (!input.requireAccessKey) {
     warnings.push({
       code: "ACCESS_KEY_NOT_REQUIRED",
-      message: "This server also answers /v1/rag without a key (ragApi.requireAccessKey is off): anyone who can reach it can read every collection with just an x-tenant-id header. Keys only stop web pages of other websites. Turn it on (it needs admin auth) before the server is reachable from the internet.",
+      message: `This server also answers /v1/rag without a key: anyone who can reach it can read every collection with just an x-tenant-id header. Keys only stop web pages of other websites. Require a key (it needs admin auth) before the server is reachable from the internet. ${serverSettingHowTo("RAG_REQUIRE_ACCESS_KEY=true", "ragApi.requireAccessKey: true")}`,
     });
   }
   if (input.keyCount === 0) {

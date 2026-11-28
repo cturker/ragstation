@@ -399,6 +399,8 @@ describe("the public RAG API with access keys", () => {
     const admin = await login("admin");
     const empty = await call("GET", listPath, { headers: { cookie: admin } });
     assert.deepEqual(empty.body.warnings.map((w: any) => w.code), ["ACCESS_KEY_NOT_REQUIRED", "NO_ACCESS_KEYS"]);
+    // It says where the setting is changed: where the server runs, not in the admin panel.
+    assert.match(empty.body.warnings[0].message, /RAG_REQUIRE_ACCESS_KEY=true in the \.env file .* ragApi\.requireAccessKey: true in config\/rag\.config\.yaml .* not in the admin panel/);
     const noToken = await call("POST", listPath, { body: { name: "Shop" }, headers: { cookie: admin } });
     assert.equal(noToken.status, 403);
 

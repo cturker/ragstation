@@ -5,7 +5,7 @@ import type { CollectionRegistry, RagCollection } from "../collections/types.js"
 import type { ResolvedConfig } from "../config.js";
 import { buildCollectionSnippets, type SnippetMode } from "../snippets/collectionSnippets.js";
 import { hasAdminCapability, type AdminRole } from "./adminAuth.js";
-import { isLocalAddress } from "./accessKeyText.js";
+import { isLocalAddress, serverSettingHowTo } from "./accessKeyText.js";
 import { HttpError } from "./errors.js";
 import type { RequestContext } from "./requestContext.js";
 
@@ -95,12 +95,12 @@ export function registerSnippetRoutes(
       if (isLocalAddress(baseUrl)) {
         warnings.push({
           code: "BASE_URL_LOCALHOST",
-          message: `The code calls ${baseUrl}: on any other computer that is the visitor's own machine, so the code works only on this computer. Set RAG_PUBLIC_BASE_URL to the address other computers reach this server at.`,
+          message: `The code calls ${baseUrl}: on any other computer that is the visitor's own machine, so the code works only on this computer. Give the address other computers reach this server at (e.g. https://rag.example.com). ${serverSettingHowTo("RAG_PUBLIC_BASE_URL", "server.publicBaseUrl")}`,
         });
       } else if (source === "request") {
         warnings.push({
           code: "BASE_URL_FROM_REQUEST",
-          message: `The code calls ${baseUrl}, the address this request used. If apps reach the server at another address (a proxy, a domain), set RAG_PUBLIC_BASE_URL.`,
+          message: `The code calls ${baseUrl}, the address this request used. If apps reach the server at another address (a proxy, a domain), give that address. ${serverSettingHowTo("RAG_PUBLIC_BASE_URL", "server.publicBaseUrl")}`,
         });
       }
 
