@@ -1,4 +1,5 @@
 import { adminAccessKeyUrl, adminCollectionAccessKeysUrl, adminCollectionSnippetsUrl, adminMutationRequest, apiRequest } from "../api.js";
+import { settingValues } from "./settings.js";
 import { canAdminAction } from "../auth.js";
 import { confirmDialog } from "../dialog.js";
 import { clearNode, copyToClipboard, createButton, createEl, formatDateTime, setButtonLoading, showErrorToast, showToast } from "../dom.js";
@@ -107,7 +108,7 @@ function showKeyForm(key = null) {
     elements.useKeyEditId.value = key?.id || "";
     elements.useKeyName.value = key?.name || "";
     elements.useKeyOrigins.value = key ? key.allowedOrigins.join("\n") : "";
-    const serverLimit = state.serverInfo?.limits?.rateLimitPerMinute?.value;
+    const serverLimit = settingValues().rateLimitPerMinute;
     elements.useKeyLimit.value = key ? String(key.maxRequestsPerMinute) : (Number.isFinite(serverLimit) ? String(serverLimit) : "");
     elements.btnUseKeySave.textContent = key ? "Save key" : "Create key";
     elements.useKeyForm.classList.remove("hidden");

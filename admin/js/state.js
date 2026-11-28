@@ -46,6 +46,8 @@ export let state = {
     chatSettings: emptyChatSettingsState(),
     // GET /v1/admin/users (admins): the users, the roles and the rules.
     users: { loaded: false, loading: false, data: null, error: null },
+    // GET /v1/admin/settings: the server's settings, by group.
+    settings: { loaded: false, loading: false, data: null, error: null, saving: false },
     auth: {
         authenticated: false,
         // No user yet (GET /v1/admin/setup): the sign-in page shows the setup form.
@@ -146,6 +148,7 @@ export const elements = {
     authPasswordButton: document.getElementById("authPasswordButton"),
     navUsers: document.getElementById("navUsers"),
     usersGrid: document.getElementById("usersGrid"),
+    settingsGrid: document.getElementById("settingsGrid"),
     authLogoutButton: document.getElementById("authLogoutButton"),
     authSessionSummary: document.getElementById("authSessionSummary"),
     authSessionTenant: document.getElementById("authSessionTenant"),

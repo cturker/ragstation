@@ -624,4 +624,16 @@ describe("admin panel static contract", () => {
     assert.ok(js.includes('adminMutationRequest(adminUserUrl(user.username), { method: "DELETE" })'));
     assert.ok(js.includes('canAdminAction("manageUsers")'));
   });
+
+  it("has a Settings view that takes every label, limit, default and option from GET /v1/admin/settings", async () => {
+    const [html, js] = await Promise.all([readAdminFile("index.html"), readAdminScripts()]);
+    assert.ok(html.includes('id="view-settings"') && html.includes('id="settingsGrid"') && html.includes('data-view="settings"'));
+    assert.ok(js.includes("return `${API.admin}/settings`;"));
+    assert.ok(js.includes('adminMutationRequest(adminSettingsUrl(), { method: "PUT", body: JSON.stringify({ values }) })'));
+    assert.ok(js.includes("setting.options") && js.includes("setting.default") && js.includes("setting.description"));
+    assert.ok(js.includes('canAdminAction("manageSettings")'), "read-only for others");
+    // The old read-only card with env variable names is gone; the load hints and the key form read the settings.
+    assert.ok(!js.includes("serverInfo?.limits") && !js.includes("publicApi"));
+    assert.ok(js.includes("loadHints(runtime, settingValues()"));
+  });
 });

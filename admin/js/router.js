@@ -8,7 +8,7 @@ import { changeJobsStatusFilter, closeJobDetail, openJobDetail } from "./views/j
 /**
  * Hash routes, so reload, back/forward and shared links keep the place in the panel:
  *   #/collections, #/collections/new, #/collections/<id>/<readiness|documents|playground|use-in-your-app|settings>,
- *   #/services/embedding, #/services/chat, #/jobs, #/audit, #/users, #/health
+ *   #/services/embedding, #/services/chat, #/jobs, #/audit, #/users, #/settings, #/health
  * UI actions record the route (pushState); back/forward and edited URLs apply it.
  */
 
@@ -19,6 +19,7 @@ const VIEW_ROUTES = {
     jobs: "jobs",
     audit: "audit",
     users: "users",
+    settings: "settings",
     health: "health",
 };
 const ROUTE_VIEWS = Object.fromEntries(Object.entries(VIEW_ROUTES).map(([view, route]) => [route, view]));

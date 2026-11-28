@@ -3,17 +3,14 @@ import path from "node:path";
 import { describe, it } from "node:test";
 import { pathToFileURL } from "node:url";
 
-type LoadHints = (runtime: unknown, limits: unknown, names?: { embedding?: (id: string) => string; chat?: (id: string) => string }) => string[];
+type LoadHints = (runtime: unknown, settings: unknown, names?: { embedding?: (id: string) => string; chat?: (id: string) => string }) => string[];
 
 // The panel module is plain browser JavaScript without types; loaded by URL so the test type-check does not need them.
 const panelModule = pathToFileURL(path.resolve(process.cwd(), "admin", "js", "loadHints.js")).href;
 const { loadHints, NO_LOAD_HINTS } = (await import(panelModule)) as { loadHints: LoadHints; NO_LOAD_HINTS: string };
 
-const limits = {
-  queueTimeoutMs: { value: 30000, source: "default", env: "RAG_QUEUE_TIMEOUT_MS" },
-  maxConcurrentIndexJobs: { value: 2, source: "default", env: "RAG_MAX_CONCURRENT_INDEX_JOBS" },
-  builtinThreads: { value: 4, source: "default", env: "RAG_EMBEDDING_BUILTIN_THREADS" },
-};
+/** GET /v1/admin/settings values by key. */
+const limits = { queueTimeoutMs: 30000, maxConcurrentIndexJobs: 2 };
 
 const builtin = (overrides: object = {}) => ({
   target: { provider: "builtin", model: "gemma", serviceId: null },
@@ -43,7 +40,7 @@ describe("panel load hints (Health -> Load right now)", () => {
     const hints = loadHints(runtime({ embeddingQueues: [builtin({ busyWith: "document", queued: { query: 3, document: 8 } })] }), limits);
     assert.equal(hints.length, 1);
     assert.match(hints[0], /Searches are waiting for index batches on the built-in model gemma/);
-    assert.match(hints[0], /RAG_EMBEDDING_BUILTIN_THREADS \(set by the server operator, needs a restart\)/);
+    assert.match(hints[0], /RAG_EMBEDDING_BUILTIN_THREADS in \.env \(a machine setting, needs a restart\)/);
     // Searches waiting for another search's call, or indexing alone: no bottleneck to report.
     assert.deepEqual(loadHints(runtime({ embeddingQueues: [builtin({ busyWith: "query", queued: { query: 3, document: 0 } })] }), limits), []);
     assert.deepEqual(loadHints(runtime({ embeddingQueues: [builtin({ busyWith: "document", queued: { query: 0, document: 8 } })] }), limits), []);
@@ -70,7 +67,7 @@ describe("panel load hints (Health -> Load right now)", () => {
   it("reports index jobs waiting for a free slot only when the limit is reached", () => {
     const hints = loadHints(runtime({ indexJobs: { running: 2, queued: 1, maxConcurrent: 2 } }), limits);
     assert.equal(hints.length, 1);
-    assert.match(hints[0], /^1 index job is waiting for a free slot \(limit 2, RAG_MAX_CONCURRENT_INDEX_JOBS\)/);
+    assert.match(hints[0], /^1 index job is waiting for a free slot \(limit 2, Settings > Load > Index jobs at once\)/);
     assert.deepEqual(loadHints(runtime({ indexJobs: { running: 1, queued: 1, maxConcurrent: 2 } }), limits), []);
   });
 
@@ -85,7 +82,7 @@ describe("panel load hints (Health -> Load right now)", () => {
       ],
     }), limits, names);
     assert.equal(hints.length, 3);
-    assert.match(hints[0], /^3 answers are waiting for chat service Team LLM \(2 at once\)\. Waits longer than 30 s end with 503\./);
+    assert.match(hints[0], /^3 answers are waiting for chat service Team LLM \(2 at once\)\. Waits longer than 30 s end with 503 \(Settings > Load\)\./);
     assert.match(hints[0], /raise its maxParallelRequests in Chat services/);
     // Every chat service is added in the panel, so its limit is changed there (no env variable).
     assert.match(hints[1], /^1 answer is waiting for chat service server/);
@@ -93,13 +90,12 @@ describe("panel load hints (Health -> Load right now)", () => {
     assert.match(hints[2], /^2 index jobs are waiting/);
   });
 
-  it("still gives the hint without server-info limits, only without the env names and the timeout", () => {
+  it("still gives the hint without the settings, only without the timeout", () => {
     const hints = loadHints(runtime({
       embeddingQueues: [builtin({ busyWith: "document", queued: { query: 1, document: 1 } })],
       generation: [{ target: { serviceId: "server" }, maxParallelRequests: 1, inFlight: 1, waiting: 1 }],
     }), null);
     assert.equal(hints.length, 2);
-    assert.doesNotMatch(hints.join(" "), /RAG_|Waits longer/);
-    assert.match(hints[1], /a server setting \(set by the server operator/);
+    assert.doesNotMatch(hints.join(" "), /Waits longer/);
   });
 });

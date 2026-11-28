@@ -169,10 +169,15 @@ export function isSettingKey(key: string): key is SettingKey {
 }
 
 export class SettingsValidationError extends Error {
+  /** issues name the keys (for clients); the message names the settings as the admin panel shows them. */
   constructor(public readonly issues: Array<{ key: string; message: string }>) {
-    super(issues.map((issue) => `${issue.key}: ${issue.message}`).join("; "));
+    super(issues.map((issue) => `${labelOf(issue.key)}: ${issue.message}`).join("; "));
     this.name = "SettingsValidationError";
   }
+}
+
+function labelOf(key: string): string {
+  return SETTING_DEFINITIONS.find((definition) => definition.key === key)?.label ?? key;
 }
 
 /** A stored setting with when and by whom it was saved. */

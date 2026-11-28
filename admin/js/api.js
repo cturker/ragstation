@@ -89,6 +89,10 @@ export function adminUserUrl(username) {
     return `${API.admin}/users/${encodeURIComponent(username)}`;
 }
 
+export function adminSettingsUrl() {
+    return `${API.admin}/settings`;
+}
+
 export function adminAccountPasswordUrl() {
     return `${API.admin}/account/password`;
 }

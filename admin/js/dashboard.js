@@ -15,6 +15,7 @@ import { isTerminalJobStatus, loadJobs, openJobDetail, renderJobs } from "./view
 import { setPlaygroundMode } from "./views/playground.js";
 import { SERVICE_VIEWS, closeServiceForm, emptyEmbeddingServicesState, emptyServiceViewState, loadServices, openServiceForm, serviceEl } from "./views/services.js";
 import { emptyUsersState, loadUsers } from "./views/users.js";
+import { emptySettingsState, loadSettings } from "./views/settings.js";
 
 export let dashboardPollingHandles = [];
 
@@ -87,6 +88,7 @@ export function resetDashboardState() {
     state.chatServices = emptyServiceViewState();
     state.chatSettings = emptyChatSettingsState();
     state.users = emptyUsersState();
+    state.settings = emptySettingsState();
     Object.values(SERVICE_VIEWS).forEach((view) => {
         closeServiceForm(view);
         clearNode(serviceEl(view, "TableBody"));
@@ -148,6 +150,8 @@ export async function initializeDashboard() {
     loadConfigDefaults();
     loadModelDiscovery();
     loadChatSettings();
+    // Load hints and the access key form read the settings.
+    loadSettings();
     loadCollections();
     loadJobs();
     loadHealth();
@@ -179,6 +183,7 @@ export function switchView(viewId) {
         "chat-services": "Chat services",
         audit: "Audit log",
         users: "Users",
+        settings: "Settings",
         health: "System health",
     };
     elements.viewTitle.textContent = titles[viewId] || "Dashboard";
@@ -194,6 +199,7 @@ export function switchView(viewId) {
     }
     if (viewId === "health") loadHealth();
     if (viewId === "users") loadUsers();
+    if (viewId === "settings") loadSettings();
 }
 
 /** The header's main action for each view (views without one show none). */

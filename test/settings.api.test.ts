@@ -27,10 +27,10 @@ describe("settings (src/settings.ts)", () => {
       { key: "publicBaseUrl", value: "https://rag.example.com" },
     ]);
     assert.throws(() => validateSettingsChange(current, { nope: 1 }), /nope: unknown setting/);
-    assert.throws(() => validateSettingsChange(current, { retrievalK: 51 }), /retrievalK/);
-    assert.throws(() => validateSettingsChange(current, { publicBaseUrl: "ftp://x" }), /publicBaseUrl/);
-    assert.throws(() => validateSettingsChange(current, { publicBaseUrl: "https://x.example/?a=1" }), /publicBaseUrl/);
-    assert.throws(() => validateSettingsChange(current, { chunkSize: 150 }), /chunkOverlap: must be smaller than the chunk size \(150\)/);
+    assert.throws(() => validateSettingsChange(current, { retrievalK: 51 }), (error: any) => error.issues[0].key === "retrievalK" && /^Passages per search/.test(error.message));
+    assert.throws(() => validateSettingsChange(current, { publicBaseUrl: "ftp://x" }), /Public address: Enter an http\(s\) address/);
+    assert.throws(() => validateSettingsChange(current, { publicBaseUrl: "https://x.example/?a=1" }), /Public address/);
+    assert.throws(() => validateSettingsChange(current, { chunkSize: 150 }), /Chunk overlap: must be smaller than the chunk size \(150\)/);
     assert.deepEqual(validateSettingsChange(current, { chunkSize: 150, chunkOverlap: 20 }).map((change) => change.key), ["chunkSize", "chunkOverlap"]);
     // null: back to the default (for an optional one: empty).
     assert.deepEqual(validateSettingsChange(current, { queueTimeoutMs: null, temperature: null }), [
