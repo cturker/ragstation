@@ -1,14 +1,16 @@
-import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { createApp } from "./app.js";
+import { createAdminAuthService, NO_ADMIN_USERS } from "./http/adminAuth.js";
+import { isAdminUserStore } from "./admin/users.js";
 import type { CollectionRegistry } from "./collections/types.js";
 import { createSqliteCollectionRegistry } from "./collections/sqliteRegistry.js";
 import { createIndexJobRunner, type IndexJobRunner } from "./indexing/jobRunner.js";
 import { cleanupRetiredPhysicalCollections } from "./indexing/cleanup.js";
 import { STALE_JOB_THRESHOLD_MS } from "./indexing/jobs.js";
-import { config, type ResolvedConfig } from "./config.js";
+import { assertNoRemovedSettings, config, type ResolvedConfig } from "./config.js";
+import { loadStoredSettings } from "./settings.js";
 import { ensureSampleCollection } from "./samples/sampleCollection.js";
-import { closeBuiltinModels } from "./embeddings/index.js";
+import { closeBuiltinModels, defaultEmbeddingTarget } from "./embeddings/index.js";
 import { closeParsingWorker } from "./ingestion/parsingWorkerHost.js";
 import {
   createConsoleLogSink,
@@ -153,17 +155,24 @@ export function formatStartupLinks(runtimeConfig: Pick<ResolvedConfig, "port">):
   ].join("\n");
 }
 
-/** Startup lines: the embedding default for new collections and whether /query is available. */
-export function formatChatStatus(runtimeConfig: Pick<ResolvedConfig, "chat" | "embedding">): string {
-  const embedding = runtimeConfig.embedding;
-  const embeddingLine = embedding.provider === "builtin"
-    ? `  Embedding:     builtin / ${embedding.model} (default for new collections; downloaded on first use)`
-    : `  Embedding:     openai-compatible / ${embedding.model} @ ${embedding.baseUrl} (default for new collections)`;
-  const chat = runtimeConfig.chat;
-  const chatLine = chat.enabled
-    ? `  Chat LLM:      ${chat.model} @ ${chat.baseUrl} (server default for /query; tenants can choose another under Chat services)`
-    : "  Chat LLM:      none on the server (retrieve-only until a chat LLM is chosen under Chat services in the admin panel, "
-      + "PUT /v1/admin/chat-settings, or set with npm run onboard / RAG_CHAT_BASE_URL + RAG_CHAT_MODEL).";
+/** The lines that tell whoever installed the server how to create the first admin. */
+export function formatSetupCode(runtimeConfig: Pick<ResolvedConfig, "port">, code: string): string {
+  return [
+    "",
+    "  No admin user yet. Open the admin panel and create the first admin with this setup code:",
+    "",
+    `      ${code}`,
+    "",
+    `  http://localhost:${runtimeConfig.port}/admin (with Docker: docker compose logs backend shows this again)`,
+    "",
+  ].join("\n");
+}
+
+/** Startup lines: the embedding of new collections and where the chat LLM is chosen. */
+export function formatChatStatus(): string {
+  const embeddingLine = `  Embedding:     built-in / ${defaultEmbeddingTarget().model} for new collections (downloaded on first use); `
+    + "add embedding services in the admin panel";
+  const chatLine = "  Chat LLM:      chosen in the admin panel (Chat services); without one, /query is off (retrieve-only)";
   return ["Models:", embeddingLine, chatLine].join("\n");
 }
 
@@ -182,6 +191,8 @@ export async function startServer(input: {
   const runtimeConfig = input.runtimeConfig ?? config;
   const registry = input.registry ?? createSqliteCollectionRegistry({ dbPath: runtimeConfig.registryPath });
   const log = input.log ?? console;
+  // The settings saved in the admin panel, over their defaults (before anything reads them).
+  await loadStoredSettings(registry, runtimeConfig, (message) => log.log(message));
   const rawLogEvent = input.logEvent ?? createConsoleLogSink();
   const logEvent = createPersistentOperationalLogSink(rawLogEvent, registry);
   const jobRunner = input.jobRunner ?? createIndexJobRunner({
@@ -193,18 +204,23 @@ export async function startServer(input: {
   const startupMaintenance = input.startupMaintenance ?? runStartupMaintenance;
   const startupSampleCollection = input.startupSampleCollection ?? ensureSampleCollection;
 
-  const app = createApp({ registry, jobRunner, runtimeConfig, logEvent: rawLogEvent });
+  const adminAuth = createAdminAuthService({ users: isAdminUserStore(registry) ? registry : NO_ADMIN_USERS });
+  const app = createApp({ registry, jobRunner, runtimeConfig, logEvent: rawLogEvent, adminAuth });
   const server = await new Promise<ReturnType<typeof app.listen>>((resolve) => {
     const startedServer = app.listen(runtimeConfig.port, () => {
       log.log(`RAGStation listening on http://localhost:${runtimeConfig.port}`);
       log.log(formatStartupLinks(runtimeConfig));
-      log.log(formatChatStatus(runtimeConfig));
-      if (!existsSync(runtimeConfig.configPath)) {
-        log.log(`No config file at ${runtimeConfig.configPath}; using the defaults (and any RAG_* environment variables).`);
-      }
+      log.log(formatChatStatus());
+      log.log("  Settings:      admin panel → Settings (only the machine settings are in .env)");
       resolve(startedServer);
     });
   });
+
+  // No admin yet: the code for the setup page. Printed to the console only (never to the operational log, which
+  // the audit log shows), and again on every start until the first admin exists.
+  if (await adminAuth.setup.isRequired()) {
+    log.log(formatSetupCode(runtimeConfig, adminAuth.setup.code()));
+  }
 
   // Maintenance first (fails stale running jobs), then the jobs still queued from before the restart are queued
   // again (in their order), then the first-run sample collection. None of it blocks serving.
@@ -247,6 +263,8 @@ export async function startServer(input: {
 }
 
 async function main(): Promise<void> {
+  // A setting that moved to the admin panel stops the start, instead of being ignored without a word.
+  assertNoRemovedSettings();
   const { server, jobRunner, registry, stopBackgroundChecks } = await startServer();
 
   const shutdown = async (signal: string) => {

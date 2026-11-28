@@ -12,6 +12,7 @@ import { loadCollectionFiles, resetFilesTab } from "./documents.js";
 import { clearEditorForm, embeddingServiceName, hasUnsavedCollectionChanges, hasValidationBlockers, hasValidationWarnings, loadConfigDefaults, loadModelDiscovery, providerName, setupEditorTab, validateCollectionOnServer } from "./editor.js";
 import { appendIssueSection } from "./health.js";
 import { loadJobs } from "./jobs.js";
+import { loadUseInAppTab } from "./useInApp.js";
 
 export const VALIDATION_DEPENDENCY_BLOCKERS = new Set([
     "CHROMA_UNREACHABLE",
@@ -430,6 +431,7 @@ export function activateTab(tabName) {
     if (tabName === "ready" && state.selectedCollection) updateReadinessTab();
     if (tabName === "files" && state.selectedCollection) loadCollectionFiles();
     if (tabName === "playground") updatePlaygroundCapabilityState();
+    if (tabName === "use" && state.selectedCollection) loadUseInAppTab();
 }
 
 export function switchTab(tabName) {
@@ -452,7 +454,7 @@ export function switchTab(tabName) {
 }
 
 export function setCollectionTabsEnabled(enabled) {
-    [elements.readyTabBtn, elements.filesTabBtn, elements.playgroundTabBtn].forEach((button) => {
+    [elements.readyTabBtn, elements.filesTabBtn, elements.playgroundTabBtn, elements.useTabBtn].forEach((button) => {
         if (!button) return;
         button.classList.toggle("hidden", !enabled);
         button.disabled = !enabled;
@@ -477,11 +479,16 @@ export function setInspectorActionsEnabled(enabled, reason = "") {
     }
     actionStates.forEach(([button, isEnabled, fallbackReason]) => {
         if (!button) return;
+        // The button's own tooltip (from the HTML) comes back when it is enabled again.
+        if (button.dataset.defaultTitle === undefined) button.dataset.defaultTitle = button.getAttribute("title") ?? "";
         button.disabled = !isEnabled;
         button.classList.toggle("opacity-50", !isEnabled);
         button.classList.toggle("cursor-not-allowed", !isEnabled);
         if (!isEnabled && (fallbackReason || reason)) button.title = fallbackReason || reason;
-        if (isEnabled) button.removeAttribute("title");
+        if (isEnabled) {
+            if (button.dataset.defaultTitle) button.title = button.dataset.defaultTitle;
+            else button.removeAttribute("title");
+        }
     });
 }
 
@@ -498,9 +505,7 @@ export function syncSaveButtonAccess() {
     elements.btnSave.classList.toggle("hidden", !allowed);
     elements.btnSave.disabled = !allowed;
     if (!allowed) {
-        elements.btnSave.title = state.auth.enabled
-            ? `Your role cannot ${mode === "create" ? "create" : "change"} collections.`
-            : "";
+        elements.btnSave.title = `Your role cannot ${mode === "create" ? "create" : "change"} collections.`;
     } else {
         elements.btnSave.removeAttribute("title");
     }

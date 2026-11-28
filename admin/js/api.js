@@ -28,6 +28,23 @@ export function adminCollectionValidateUrl(id) {
     return id ? `${API.admin}/collections/${id}/validate` : `${API.admin}/collections/validate`;
 }
 
+export function adminCollectionAccessKeysUrl(id) {
+    return `${API.admin}/collections/${encodeURIComponent(id)}/access-keys`;
+}
+
+export function adminAccessKeyUrl(keyId) {
+    return `${API.admin}/access-keys/${encodeURIComponent(keyId)}`;
+}
+
+export function adminCollectionSnippetsUrl(id, accessKeyId, mode) {
+    const base = `${API.admin}/collections/${encodeURIComponent(id)}/snippets`;
+    const params = new URLSearchParams();
+    if (accessKeyId) params.set("accessKeyId", accessKeyId);
+    if (mode) params.set("mode", mode);
+    const query = params.toString();
+    return query ? `${base}?${query}` : base;
+}
+
 export function adminCollectionPhysicalCollectionsUrl(id) {
     return `${API.admin}/collections/${id}/physical-collections`;
 }
@@ -58,6 +75,26 @@ export function adminAuthLogoutUrl() {
 
 export function adminAuthActionTokenUrl() {
     return `${API.adminAuth}/action-token`;
+}
+
+export function adminSetupUrl() {
+    return `${API.admin}/setup`;
+}
+
+export function adminUsersUrl() {
+    return `${API.admin}/users`;
+}
+
+export function adminUserUrl(username) {
+    return `${API.admin}/users/${encodeURIComponent(username)}`;
+}
+
+export function adminSettingsUrl() {
+    return `${API.admin}/settings`;
+}
+
+export function adminAccountPasswordUrl() {
+    return `${API.admin}/account/password`;
 }
 
 export function adminJobsListUrl(options = {}) {
@@ -143,10 +180,10 @@ export function setUnauthorizedHandler(handler) {
     unauthorizedHandler = handler;
 }
 
-/** Signing in and the session check answer 401 as part of their job; any other 401 means the session is gone. */
+/** Signing in, setup and the session check answer 401 as part of their job; any other 401 means the session is gone. */
 function isSessionCheckRequest(url) {
     const pathname = normalizeRequestPath(url);
-    return pathname === `${API.adminAuth}/login` || pathname === `${API.adminAuth}/session`;
+    return pathname === `${API.adminAuth}/login` || pathname === `${API.adminAuth}/session` || pathname === `${API.admin}/setup`;
 }
 
 function requestHeaders(url, options, accept) {
@@ -298,7 +335,7 @@ function parseStreamEvent(block) {
 }
 
 export async function requestAdminActionToken(method, path) {
-    if (!state.auth.enabled || !state.auth.authenticated) {
+    if (!state.auth.authenticated) {
         return null;
     }
     const data = await apiRequest(adminAuthActionTokenUrl(), {

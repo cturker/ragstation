@@ -5,7 +5,6 @@ import {
   checkChatProvider,
   clearChatProviderCache,
   createChatModel,
-  SERVER_CHAT_SERVICE_ID,
   type ChatTarget,
 } from "../src/chat.js";
 import { resolveChatTarget } from "../src/chatServices.js";
@@ -16,34 +15,23 @@ import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import type { Request } from "express";
 import { createApp } from "../src/app.js";
-import { hashPassword } from "../src/admin/passwordHash.js";
 import { createAdminAuthService } from "../src/http/adminAuth.js";
+import { openTestAdminAuth } from "./helpers/testAdminAuth.js";
+import { seedAdminUsers, TEST_PASSWORD } from "./helpers/authSession.js";
+import type { AdminRole } from "../src/admin/users.js";
 import { getHttpOperationTarget } from "../src/observability/logger.js";
 import { RagQueryError, toChatGenerationError } from "../src/rag.js";
 
 const tenantA = { tenantId: "tenant-a", userId: "alice", requestId: "r1" };
 const tenantB = { tenantId: "tenant-b", userId: "bob", requestId: "r2" };
 
-function runtimeWithChat(chat: Partial<ResolvedConfig["chat"]> = {}): ResolvedConfig {
-  return {
-    ...config,
-    chat: {
-      enabled: true,
-      baseUrl: "http://server-chat.test/v1",
-      model: "server-model",
-      apiKey: "server-secret",
-      apiKeySource: "env",
-      maxParallelRequests: 1,
-      temperature: undefined,
-      maxTokens: undefined,
-      maxContextTokens: undefined,
-      ...chat,
-    },
-  };
+/** The config: no chat LLM comes from it any more (chat services are added in the admin panel). */
+function runtimeWithChat(): ResolvedConfig {
+  return config;
 }
 
 function runtimeWithoutChat(): ResolvedConfig {
-  return runtimeWithChat({ enabled: false, baseUrl: "", model: "", apiKey: undefined, apiKeySource: "none" });
+  return config;
 }
 
 type Captured = { url: string; redirect?: RequestRedirectLike; authorization?: string; model?: unknown };
@@ -83,7 +71,7 @@ describe("chat services: registry", () => {
     const service = await reg.createChatService(tenantA, { displayName: "Ollama", baseUrl: "http://o/v1", apiKey: "k1" });
     assert.equal(service.displayName, "Ollama");
     assert.equal(service.apiKey, "k1");
-    assert.notEqual(service.id, SERVER_CHAT_SERVICE_ID);
+    assert.notEqual(service.id, "server");
 
     assert.deepEqual((await reg.listChatServices(tenantA)).map((item) => item.id), [service.id]);
     assert.deepEqual(await reg.listChatServices(tenantB), []);
@@ -104,7 +92,7 @@ describe("chat services: registry", () => {
     const reg = registry();
     assert.equal(await reg.getChatSettings(tenantA), null);
 
-    await reg.setChatSettings(tenantA, { serviceId: "server", model: "m1" });
+    await reg.setChatSettings(tenantA, { serviceId: "svc-0", model: "m1" });
     const replaced = await reg.setChatSettings(tenantA, { serviceId: "svc", model: "m2" });
     assert.equal(replaced.serviceId, "svc");
     assert.equal(replaced.model, "m2");
@@ -126,23 +114,16 @@ describe("chat services: resolveChatTarget", () => {
     return created;
   }
 
-  it("uses the tenant's choice first, then the server's chat LLM, then none", async () => {
+  it("uses the tenant's choice, else none: no chat LLM comes from the config", async () => {
     const reg = registry();
-    const withServer = runtimeWithChat();
-
-    const server = await resolveChatTarget({ registry: reg, runtimeConfig: withServer, context: tenantA });
-    assert.equal(server.source, "server");
-    assert.equal(server.serviceId, "server");
-    assert.equal(server.model, "server-model");
-    assert.equal(server.connection?.baseUrl, "http://server-chat.test/v1");
-
-    const none = await resolveChatTarget({ registry: reg, runtimeConfig: runtimeWithoutChat(), context: tenantA });
+    const none = await resolveChatTarget({ registry: reg, runtimeConfig: config, context: tenantA });
     assert.equal(none.source, "none");
+    assert.equal(none.serviceId, null);
     assert.equal(none.connection, null);
 
     const service = await reg.createChatService(tenantA, { displayName: "Cloud", baseUrl: "https://cloud/v1", apiKey: "cloud-key" });
     await reg.setChatSettings(tenantA, { serviceId: service.id, model: "cloud-model" });
-    const chosen = await resolveChatTarget({ registry: reg, runtimeConfig: runtimeWithoutChat(), context: tenantA });
+    const chosen = await resolveChatTarget({ registry: reg, runtimeConfig: config, context: tenantA });
     assert.equal(chosen.source, "tenant");
     assert.equal(chosen.serviceId, service.id);
     assert.equal(chosen.model, "cloud-model");
@@ -150,17 +131,7 @@ describe("chat services: resolveChatTarget", () => {
     assert.equal(chosen.connection?.version, service.updatedAt);
 
     // Another tenant is not affected by tenant A's choice.
-    assert.equal((await resolveChatTarget({ registry: reg, runtimeConfig: withServer, context: tenantB })).source, "server");
-  });
-
-  it("chooses the server service with another model", async () => {
-    const reg = registry();
-    await reg.setChatSettings(tenantA, { serviceId: "server", model: "other-model" });
-    const target = await resolveChatTarget({ registry: reg, runtimeConfig: runtimeWithChat(), context: tenantA });
-    assert.equal(target.source, "tenant");
-    assert.equal(target.serviceId, "server");
-    assert.equal(target.model, "other-model");
-    assert.equal(target.connection?.apiKey, "server-secret");
+    assert.equal((await resolveChatTarget({ registry: reg, runtimeConfig: config, context: tenantB })).source, "none");
   });
 
   it("never falls back to another service when the chosen one is gone", async () => {
@@ -170,10 +141,11 @@ describe("chat services: resolveChatTarget", () => {
     assert.equal(missing.connection, null);
     assert.match(missing.connectionError ?? "", /deleted-svc/);
 
+    // "server" is not a service any more: a choice of it is a missing service like any other.
     await reg.setChatSettings(tenantA, { serviceId: "server", model: "m" });
-    const serverRemoved = await resolveChatTarget({ registry: reg, runtimeConfig: runtimeWithoutChat(), context: tenantA });
-    assert.equal(serverRemoved.connection, null);
-    assert.match(serverRemoved.connectionError ?? "", /no longer configured/);
+    const oldServer = await resolveChatTarget({ registry: reg, runtimeConfig: config, context: tenantA });
+    assert.equal(oldServer.connection, null);
+    assert.match(oldServer.connectionError ?? "", /"server" does not exist/);
   });
 });
 
@@ -256,6 +228,16 @@ describe("chat services: errors and audit", () => {
     assert.equal(op("PUT", "/v1/admin/chat-settings"), "chat_settings_update");
     assert.equal(op("DELETE", "/v1/admin/chat-settings"), "chat_settings_reset");
   });
+
+  it("records collection changes and job cancels in the audit log, but not job reads", () => {
+    const op = (method: string, path: string) => getHttpOperationTarget({ method, path } as Request)?.operation;
+    assert.equal(op("POST", "/v1/admin/collections"), "collection_create");
+    assert.equal(op("PATCH", "/v1/admin/collections/col_1"), "collection_update");
+    assert.equal(op("POST", "/v1/admin/jobs/job_1/cancel"), "job_cancel");
+    assert.equal(op("POST", "/v1/admin/collections/validate"), undefined);
+    assert.equal(op("GET", "/v1/admin/jobs/job_1"), undefined);
+    assert.equal(op("GET", "/v1/admin/jobs/job_1/events"), undefined);
+  });
 });
 
 describe("chat services API", () => {
@@ -300,25 +282,21 @@ describe("chat services API", () => {
   }
 
   async function start(options: {
-    serverChat?: { baseUrl: string; model: string };
-    adminAuth?: ReturnType<typeof createAdminAuthService>;
-    authConfig?: any;
+    /** Real sign-in with these users (role checks); otherwise every request is an admin. */
+    users?: Array<{ username: string; role: AdminRole }>;
     answers?: Array<Record<string, any>>;
   } = {}) {
     const registry = createSqliteCollectionRegistry({ dbPath: ":memory:" });
+    if (options.users) await seedAdminUsers(registry, options.users);
     const runtimeConfig: ResolvedConfig = {
       ...config,
       rateLimitEnabled: false,
-      adminAuth: options.authConfig ?? { ...config.adminAuth, enabled: false },
-      embedding: { ...config.embedding, provider: "builtin", baseUrl: "", apiKey: undefined, apiKeySource: "none" },
-      chat: options.serverChat
-        ? { ...runtimeWithChat().chat, ...options.serverChat, apiKey: undefined, apiKeySource: "none" }
-        : runtimeWithoutChat().chat,
+      embedding: { ...config.embedding },
     };
     const app = createApp({
       runtimeConfig,
       registry,
-      adminAuth: options.adminAuth,
+      adminAuth: options.users ? createAdminAuthService({ users: registry }) : openTestAdminAuth(),
       jobRunner: { start: () => {}, abort: () => false, drain: async () => {}, shutdown: async () => {} } as any,
       ragHandlers: {
         resolveReadableCollection: async (req: any) =>
@@ -395,14 +373,11 @@ describe("chat services API", () => {
   }
 
   it("manages chat services over the API and never returns an API key", async () => {
-    await start({ serverChat: { baseUrl: "http://server-chat.test/v1", model: "llama3" } });
+    await start();
     const initial = await call("GET", "/v1/admin/chat-services");
     assert.equal(initial.status, 200);
-    assert.deepEqual(initial.body.services.map((s: any) => [s.id, s.source, s.readOnly, s.configured, s.inUse]), [
-      ["server", "server", true, true, true],
-    ]);
-    assert.equal(initial.body.services[0].defaultModel, "llama3");
-    assert.equal(initial.body.warnings.length, 1, "auth is off: the API warns every client");
+    assert.deepEqual(initial.body.services, [], "no chat service comes from the config: every one is added here");
+    assert.deepEqual(initial.body.warnings, [], "sign-in is always on: no warning");
 
     const created = await call("POST", "/v1/admin/chat-services", { name: "Cloud", baseUrl: "https://cloud.test/v1/", apiKey: SECRET });
     assert.equal(created.status, 201);
@@ -412,8 +387,7 @@ describe("chat services API", () => {
     assert.equal(created.body.service.inUse, false);
     // How many answers the LLM server generates at once: 1 unless the admin says more (RAGStation cannot check it).
     assert.equal(created.body.service.maxParallelRequests, 1);
-    assert.equal(initial.body.services[0].maxParallelRequests, 1, "the server service: chat.maxParallelRequests");
-    assert.equal(initial.body.services[0].maxParallelRequestsEnv, "RAG_CHAT_MAX_PARALLEL_REQUESTS");
+    assert.equal(created.body.service.source, "panel");
     for (const bad of [0, 65, 1.5, "2"]) {
       const rejected = await call("PATCH", `/v1/admin/chat-services/${id}`, { maxParallelRequests: bad });
       assert.equal(rejected.status, 400, `maxParallelRequests ${JSON.stringify(bad)}`);
@@ -430,7 +404,7 @@ describe("chat services API", () => {
     const duplicate = await call("POST", "/v1/admin/chat-services", { name: "Same URL", baseUrl: "https://cloud.test/v1" });
     assert.equal(duplicate.status, 201, "a duplicate URL only warns");
     assert.match(duplicate.body.warnings.join(" "), /also used by "Cloud"/);
-    assert.equal((await call("PATCH", "/v1/admin/chat-services/server", { name: "x" })).body.code, "CHAT_SERVICE_READ_ONLY");
+    assert.equal((await call("PATCH", "/v1/admin/chat-services/server", { name: "x" })).body.code, "CHAT_SERVICE_NOT_FOUND", '"server" is not a service any more');
     assert.equal((await call("DELETE", "/v1/admin/chat-services/nope")).body.code, "CHAT_SERVICE_NOT_FOUND");
 
     const renamed = await call("PATCH", `/v1/admin/chat-services/${id}`, { name: "Cloud LLM", apiKey: null });
@@ -442,13 +416,13 @@ describe("chat services API", () => {
     assert.equal(tested.status, 200);
     assert.deepEqual(tested.body.models, MODELS);
     assert.equal(tested.body.ok, true);
-    assert.equal((await call("POST", "/v1/admin/chat-services/test", { serviceId: "server" })).status, 200);
+    assert.equal((await call("POST", "/v1/admin/chat-services/test", { serviceId: "server" })).status, 404);
     assert.equal((await call("POST", "/v1/admin/chat-services/test", { baseUrl: "http://localhost:11434/v1", apiKey: SECRET })).body.ok, true);
     assert.equal((await call("POST", "/v1/admin/chat-services/test", { serviceId: "nope" })).status, 404);
 
     const models = await call("GET", "/v1/admin/models");
-    assert.deepEqual(models.body.chatServices.map((s: any) => s.id), ["server", id, duplicate.body.service.id]);
-    assert.deepEqual(models.body.chatServices[1].models, MODELS);
+    assert.deepEqual(models.body.chatServices.map((s: any) => s.id), [id, duplicate.body.service.id]);
+    assert.deepEqual(models.body.chatServices[0].models, MODELS);
 
     assert.equal((await call("DELETE", `/v1/admin/chat-services/${duplicate.body.service.id}`)).status, 204);
     assert.equal(bodies.some((text) => text.includes(SECRET)), false, "no response ever contains the key");
@@ -467,7 +441,7 @@ describe("chat services API", () => {
 
     assert.equal((await call("PUT", "/v1/admin/chat-settings", { serviceId: "nope", model: "llama3" })).body.code, "CHAT_SERVICE_NOT_FOUND");
     assert.equal((await call("PUT", "/v1/admin/chat-settings", { serviceId: "server", model: "llama3" })).body.code, "CHAT_SERVICE_NOT_FOUND",
-      "the server service only exists when .env / config sets it");
+      "no chat service comes from .env / config");
     assert.equal((await call("PUT", "/v1/admin/chat-settings", { serviceId: id })).status, 400);
     const missing = await call("PUT", "/v1/admin/chat-settings", { serviceId: id, model: "absent" });
     assert.equal(missing.status, 422);
@@ -544,21 +518,10 @@ describe("chat services API", () => {
     assert.equal(bodies.some((text) => text.includes(SECRET)), false);
   });
 
-  it("uses the server's chat LLM until the tenant chooses, and reports a chosen service that is gone", async () => {
+  it("reports a chosen service that is gone instead of using another one", async () => {
     const answers: Array<Record<string, any>> = [];
-    const registry = await start({ serverChat: { baseUrl: "http://server-chat.test/v1", model: "llama3" }, answers });
+    const registry = await start({ answers });
     const collectionId = await indexedCollection(registry);
-
-    const settings = await call("GET", "/v1/admin/chat-settings");
-    assert.deepEqual([settings.body.source, settings.body.serviceId, settings.body.model], ["server", "server", "llama3"]);
-    const answered = await call("POST", `/v1/rag/collections/${collectionId}/query`, { question: "hi" });
-    assert.equal(answered.body.chatServiceId, "server");
-
-    // The tenant picks the server service with another model.
-    const chosen = await call("PUT", "/v1/admin/chat-settings", { serviceId: "server", model: "gemma3:4b" });
-    assert.equal(chosen.body.settings.source, "tenant");
-    await call("POST", `/v1/rag/collections/${collectionId}/query`, { question: "hi" });
-    assert.equal(answers[1]?.model, "gemma3:4b");
 
     // A choice whose service is gone blocks /query with a clear reason instead of using another service.
     await registry.setChatSettings({ tenantId: "default", userId: "u", requestId: "r" }, { serviceId: "deleted", model: "llama3" });
@@ -573,26 +536,14 @@ describe("chat services API", () => {
   });
 
   it("lets only admins manage chat services and the chat choice when admin auth is on", async () => {
-    const passwordHash = hashPassword("secret");
-    const authConfig = {
-      enabled: true,
-      cookieName: "rag_admin_session",
-      sessionTtlMs: 60_000,
-      actionTokenTtlMs: 30_000,
-      sessionSecretEnvVar: "RAG_ADMIN_SESSION_SECRET",
-      users: [
-        { username: "viewer", passwordHash, role: "viewer" as const, tenantId: "default" },
-        { username: "operator", passwordHash, role: "operator" as const, tenantId: "default" },
-        { username: "admin", passwordHash, role: "admin" as const, tenantId: "default" },
-      ],
-    };
-    const adminAuth = createAdminAuthService({ config: authConfig, env: { RAG_ADMIN_SESSION_SECRET: "s" } });
-    await start({ adminAuth, authConfig, serverChat: { baseUrl: "http://server-chat.test/v1", model: "llama3" } });
+    const users: Array<{ username: string; role: AdminRole }> = [{ username: "viewer", role: "viewer" }, { username: "operator", role: "operator" }, { username: "admin", role: "admin" }];
+    const registry = await start({ users });
+    const service = await registry.createChatService({ tenantId: "default", userId: "admin", requestId: "r" }, { displayName: "Ollama", baseUrl: "http://ollama.test/v1" });
     const login = async (username: string) => {
       const response = await fetch(`${baseUrl}/v1/admin/auth/login`, {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ username, password: "secret" }),
+        body: JSON.stringify({ username, password: TEST_PASSWORD }),
       });
       return response.headers.get("set-cookie")!.split(";")[0];
     };
@@ -610,7 +561,7 @@ describe("chat services API", () => {
 
     const admin = await login("admin");
     assert.deepEqual((await call("GET", "/v1/admin/chat-services", undefined, { cookie: admin })).body.warnings, []);
-    const body = { serviceId: "server", model: "gemma3:4b" };
+    const body = { serviceId: service.id, model: "gemma3:4b" };
     assert.equal((await call("PUT", "/v1/admin/chat-settings", body, { cookie: admin })).status, 403, "action token required");
     const putToken = (await token(admin, "PUT", "/v1/admin/chat-settings")).body.actionToken;
     const saved = await call("PUT", "/v1/admin/chat-settings", body, { cookie: admin, "x-admin-action-token": putToken });
@@ -618,6 +569,6 @@ describe("chat services API", () => {
     assert.equal(saved.body.settings.model, "gemma3:4b");
     const deleteToken = (await token(admin, "DELETE", "/v1/admin/chat-settings")).body.actionToken;
     const reset = await call("DELETE", "/v1/admin/chat-settings", undefined, { cookie: admin, "x-admin-action-token": deleteToken });
-    assert.equal(reset.body.settings.source, "server");
+    assert.equal(reset.body.settings.source, "none", "no chat LLM: retrieve-only");
   });
 });

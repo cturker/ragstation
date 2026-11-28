@@ -5,8 +5,10 @@ import { resolveReadableCollection } from "./collections/resolveReadableCollecti
 import { config, type ResolvedConfig } from "./config.js";
 import { errorHandler, notFoundHandler, sendErrorResponse } from "./http/errors.js";
 import { createRequestContext } from "./http/requestContext.js";
-import { createRateLimitMiddleware, createInMemoryRequestRateLimiter, type RequestRateLimiter } from "./http/rateLimit.js";
-import { createAdminAuthService } from "./http/adminAuth.js";
+import { createRagAccessMiddleware } from "./http/ragAccess.js";
+import { createRateLimitMiddleware, createInMemoryRequestRateLimiter, rateLimitSettingsOf, type RequestRateLimiter } from "./http/rateLimit.js";
+import { createAdminAuthService, NO_ADMIN_USERS, type AdminAuthService } from "./http/adminAuth.js";
+import { isAdminUserStore } from "./admin/users.js";
 import { createAdminRouter } from "./http/adminRouter.js";
 import type { deleteSourceChunks } from "./collections/chromaCollections.js";
 import { createRagRouter } from "./http/ragRouter.js";
@@ -18,12 +20,11 @@ import {
   createPersistentOperationalLogSink,
   type OperationalLogSink,
 } from "./observability/logger.js";
-import { checkChatProvider, listChatConnectionModels, serverChatTarget } from "./chat.js";
+import { checkChatProvider, listChatConnectionModels, noChatTarget } from "./chat.js";
 import { resolveChatTarget } from "./chatServices.js";
 import {
   capabilitySummary,
   describeChatReadiness,
-  describeEmbeddingReadiness,
   QUERY_DISABLED_SUMMARY,
   recommendedActionFor,
   unique,
@@ -36,7 +37,7 @@ import {
   retrieveSources,
   type RetrievalResult,
 } from "./rag.js";
-import { checkEmbeddingTarget, defaultEmbeddingTarget, listConnectionModels, listEmbeddingModels } from "./embeddings/index.js";
+import { checkEmbeddingTarget, listConnectionModels, listEmbeddingModels } from "./embeddings/index.js";
 import type { IndexJobRunner } from "./indexing/jobRunner.js";
 
 // The admin panel and the browser example ship with the code (src/ or dist/ sits next to them), so they are found
@@ -51,7 +52,7 @@ export type AppDependencies = {
   jobRunner?: IndexJobRunner;
   logEvent?: OperationalLogSink;
   rateLimiter?: RequestRateLimiter;
-  adminAuth?: ReturnType<typeof createAdminAuthService>;
+  adminAuth?: AdminAuthService;
   ragHandlers?: {
     /** Test doubles may leave out `timings`; the real retrieveSources always returns them. */
     retrieveSources?: (
@@ -124,17 +125,15 @@ type ReadyOperationsSummary = SystemOperationsAggregateSummary & {
 
 export function createApp(deps: AppDependencies = {}): Express {
   const app = express();
+  app.disable("x-powered-by");
+  // Paths match exactly as written (Express ignores case by default): the access checks (/v1/rag access keys,
+  // admin capabilities and action tokens, the rate limiter) match lower-case paths, so /V1/... must not route.
+  app.set("case sensitive routing", true);
   const runtimeConfig = deps.runtimeConfig ?? config;
   const logEvent = createPersistentOperationalLogSink(deps.logEvent ?? createConsoleLogSink(), deps.registry);
-  const rateLimiter = deps.rateLimiter ?? createInMemoryRequestRateLimiter({
-    enabled: runtimeConfig.rateLimitEnabled,
-    windowMs: runtimeConfig.rateLimitWindowMs,
-    maxRequestsPerWindow: runtimeConfig.rateLimitMaxRequestsPerWindow,
-  });
-  const adminAuth = deps.adminAuth ?? createAdminAuthService({
-    config: runtimeConfig.adminAuth,
-    env: process.env,
-  });
+  const rateLimiter = deps.rateLimiter ?? createInMemoryRequestRateLimiter(rateLimitSettingsOf(runtimeConfig));
+  // Admin sign-in is always on: users from the registry (none without one, so every admin route answers 401).
+  const adminAuth = deps.adminAuth ?? createAdminAuthService({ users: isAdminUserStore(deps.registry) ? deps.registry : NO_ADMIN_USERS });
   app.locals.dependencies = {
     ...deps,
     runtimeConfig,
@@ -270,22 +269,23 @@ function configureApp(app: Express): void {
   const deps = app.locals.dependencies as AppDependencies;
   const runtimeConfig = deps.runtimeConfig ?? config;
   const logEvent = deps.logEvent ?? createConsoleLogSink();
-  const adminAuth = deps.adminAuth;
+  // createApp always sets it.
+  const adminAuth = deps.adminAuth!;
   const adminShellPath = path.join(ADMIN_DIR, "index.html");
 
   app.use((req, res, next) => {
     res.locals.requestContext = createRequestContext(req);
+    // Every response names its request id (the caller's x-request-id, or a new one), errors and streams included.
+    res.setHeader("X-Request-Id", res.locals.requestContext.requestId);
     next();
   });
+  // Access keys and CORS of the public RAG API: before the request log, the body parser and the rate limiter.
+  app.use("/v1/rag", createRagAccessMiddleware({ registry: deps.registry, runtimeConfig, adminAuth }));
 
   app.use(createOperationalHttpLogger(logEvent));
   app.use(express.json({ limit: "1mb" }));
   app.use(createRateLimitMiddleware({
-    limiter: deps.rateLimiter ?? createInMemoryRequestRateLimiter({
-      enabled: runtimeConfig.rateLimitEnabled,
-      windowMs: runtimeConfig.rateLimitWindowMs,
-      maxRequestsPerWindow: runtimeConfig.rateLimitMaxRequestsPerWindow,
-    }),
+    limiter: deps.rateLimiter ?? createInMemoryRequestRateLimiter(rateLimitSettingsOf(runtimeConfig)),
     runtimeConfig,
     logEvent,
   }));
@@ -350,12 +350,17 @@ function configureApp(app: Express): void {
   app.use("/v1/admin", createAdminRouter(app.locals.dependencies, runtimeConfig));
   app.use("/v1/rag", createRagRouter(app.locals.dependencies, runtimeConfig));
 
-  app.get(/^\/admin\/?$/, (req, res) => {
-    if (adminAuth?.isEnabled() && !adminAuth.getSessionSummaryFromRequest(req)) {
-      res.redirect(302, "/admin/login");
-      return;
+  app.get(/^\/admin\/?$/, async (req, res, next) => {
+    try {
+      // Not signed in (or no user yet: the login page then shows the setup form).
+      if (!(await adminAuth.getSessionSummaryFromRequest(req))) {
+        res.redirect(302, "/admin/login");
+        return;
+      }
+      res.sendFile(adminShellPath);
+    } catch (error) {
+      next(error);
     }
-    res.sendFile(adminShellPath);
   });
 
   app.get(/^\/admin\/login\/?$/, (_req, res) => {
@@ -368,10 +373,8 @@ function configureApp(app: Express): void {
 async function getReadinessPayload(registry: CollectionRegistry | undefined, context: RequestContext) {
   const healthChecks = deps.healthChecks;
   const observedAt = new Date().toISOString();
-  const defaultEmbedding = defaultEmbeddingTarget(runtimeConfig);
-  const [chroma, embeddingStatus, registryHealth] = await Promise.all([
+  const [chroma, registryHealth] = await Promise.all([
     (healthChecks?.checkChromaHealth ?? checkChromaHealth)(runtimeConfig),
-    (healthChecks?.checkEmbeddingTarget ?? checkEmbeddingTarget)(runtimeConfig, defaultEmbedding),
     checkRegistryHealth(registry),
   ]);
   const chromaReachable = chroma.ok;
@@ -381,9 +384,9 @@ async function getReadinessPayload(registry: CollectionRegistry | undefined, con
   const operations = buildReadyOperationsSummary(operationsAggregate, runtimeConfig);
   const operationalAlerts = buildOperationalAlerts(operations);
 
-  // The chat LLM of the request's tenant (x-tenant-id): its choice, else the server's, else none.
+  // The chat LLM of the request's tenant (x-tenant-id): its choice, else none.
   const chatTarget = await resolveChatTarget({ registry, runtimeConfig, context })
-    .catch(() => serverChatTarget(runtimeConfig));
+    .catch(() => noChatTarget());
   const chatEnabled = chatTarget.source !== "none";
   const chatProvider = await (healthChecks?.checkChatProvider ?? checkChatProvider)(runtimeConfig, { target: chatTarget });
   const checks: ReadinessCheck[] = [];
@@ -419,14 +422,7 @@ async function getReadinessPayload(registry: CollectionRegistry | undefined, con
     }
   });
 
-  // The configured default embedding is only used when indexing new collections, so it can only block
-  // `index`. Existing collections keep their own provider/model and are checked individually by
-  // GET /v1/rag/collections/:id/ready (a collection on another provider keeps working when this one is down).
-  checks.push({
-    name: "Embedding (default for new collections)",
-    capabilities: ["index"],
-    ...describeEmbeddingReadiness(embeddingStatus),
-  });
+  // Each collection's embedding (built-in or its embedding service) is checked by GET /v1/rag/collections/:id/ready.
 
   checks.push({ name: "Chat LLM", capabilities: ["query"], ...describeChatReadiness(chatProvider, chatTarget) });
 
@@ -509,8 +505,6 @@ async function getReadinessPayload(registry: CollectionRegistry | undefined, con
       chatModel: chatEnabled ? chatTarget.model : null,
       chatServiceId: chatEnabled ? chatTarget.serviceId : null,
       chatSource: chatTarget.source,
-      embeddingProvider: runtimeConfig.embedding.provider,
-      embeddingModel: runtimeConfig.embedding.model,
       chromaUrl: runtimeConfig.chromaUrl,
       chromaLatencyMs: chroma.latencyMs,
       capabilities: {
@@ -541,8 +535,6 @@ async function getReadinessPayload(registry: CollectionRegistry | undefined, con
           latencyMs: registryHealth.latencyMs,
           error: registryHealth.error,
         },
-        // Default embedding for new collections; never includes the API key.
-        embedding: embeddingStatus,
         // Never includes the API key.
         chat: chatProvider,
       },
@@ -587,7 +579,6 @@ function summarizeReadinessPayload(payload: ReadinessPayload) {
     dependencies: {
       registry: { ok: payload.dependencies.registry.ok },
       chroma: { ok: payload.dependencies.chroma.ok },
-      embedding: { ok: payload.dependencies.embedding.ok },
       chat: { ok: payload.dependencies.chat.ok, configured: payload.dependencies.chat.configured },
     },
     config: {
@@ -595,8 +586,6 @@ function summarizeReadinessPayload(payload: ReadinessPayload) {
       chatModel: payload.chatModel,
       chatServiceId: payload.chatServiceId,
       chatSource: payload.chatSource,
-      embeddingProvider: payload.embeddingProvider,
-      embeddingModel: payload.embeddingModel,
       chromaUrl: payload.chromaUrl,
     },
     diagnostics: {
@@ -624,7 +613,24 @@ app.get("/ready", async (req, res) => {
   const isStrict = truthyQuery(req.query.strict);
   const wantsDetails = truthyQuery(req.query.details);
 
-  const payload = await getReadinessPayload(app.locals.dependencies?.registry, res.locals.requestContext as RequestContext);
+  let context = res.locals.requestContext as RequestContext;
+  if (runtimeConfig.requireAccessKey) {
+    // The public API is closed to anonymous callers, so is the tenant part of this report (chat model, service
+    // ids, addresses): without an admin session only the overall state is returned, for load balancers and probes.
+    const session = await adminAuth?.getSessionSummaryFromRequest(req);
+    if (!session) {
+      const anonymous = await getReadinessPayload(app.locals.dependencies?.registry, { ...context, tenantId: "default" });
+      res.status(isStrict && !anonymous.ready ? 503 : 200).json({
+        status: anonymous.payload.status,
+        ready: anonymous.ready,
+        message: "Sign in to the admin panel for the full report (the public API needs an access key: Settings > Apps & websites).",
+      });
+      return;
+    }
+    context = { ...context, tenantId: session.tenantId, userId: session.username };
+  }
+
+  const payload = await getReadinessPayload(app.locals.dependencies?.registry, context);
 
   res
     .status(isStrict && !payload.ready ? 503 : 200)

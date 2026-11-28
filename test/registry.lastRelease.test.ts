@@ -68,9 +68,9 @@ describe("a registry created by the last release", () => {
     // Build today's schema, then remove what this version added: the registry the last release left behind.
     const fresh = createSqliteCollectionRegistry({ dbPath });
     const serverCollection = await fresh.createCollection(context, {
-      displayName: "On the server service",
+      displayName: "On an embedding service",
       embeddingProvider: "openai-compatible",
-      embeddingServiceId: "server",
+      embeddingServiceId: "ollama-1",
       embeddingModel: "bge-m3",
       distanceMetric: "l2",
       chunkSize: 500,
@@ -80,7 +80,7 @@ describe("a registry created by the last release", () => {
     });
     fresh.close?.();
     const old = new Database(dbPath);
-    // The last release stored no id for a collection on the "server" embedding service.
+    // The last release stored no id for a collection on the (now removed) "server" embedding service.
     old.prepare("UPDATE collections SET embedding_service_id = NULL, active_embedding_provider = 'openai-compatible', active_embedding_service_id = NULL WHERE id = ?").run(serverCollection.id);
     for (const [table, column] of ADDED_COLUMNS) old.exec(`ALTER TABLE ${table} DROP COLUMN ${column}`);
     addRemovedCollectionColumns(old);
@@ -95,11 +95,12 @@ describe("a registry created by the last release", () => {
       for (const column of REMOVED_COLLECTION_COLUMNS) assert.equal(columnsOf(dbPath, "collections").includes(column), false, column);
 
       const migrated = await registry.getVisibleCollection(context, serverCollection.id);
-      assert.equal(migrated?.embeddingServiceId, "server");
+      // No service is made up for it: it reports that its embedding service is missing until one is chosen.
+      assert.equal(migrated?.embeddingServiceId ?? null, null);
       // It read a server folder (the last release's default kind): its own folder is empty, so it asks for a re-index.
       assert.equal(migrated?.documentsChanged, true);
       assert.equal(migrated?.indexState?.documentsChanged, true);
-      assert.equal(migrated?.activeEmbeddingServiceId, "server");
+      assert.equal(migrated?.activeEmbeddingServiceId ?? null, null);
 
       const collection = await registry.createCollection(context, {
         displayName: "Old registry",

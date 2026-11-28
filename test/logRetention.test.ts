@@ -1,15 +1,23 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { createSqliteCollectionRegistry } from "../src/collections/sqliteRegistry.js";
-import { parseConfig, resolveConfig } from "../src/config.js";
+import { config, type ResolvedConfig } from "../src/config.js";
+import { applySettings, effectiveSettings } from "../src/settings.js";
+
+/** The config with the log retention an admin set in the panel (Settings > Housekeeping). */
+function withRetention(logRetentionDays: number | null): ResolvedConfig {
+  const runtimeConfig = structuredClone(config);
+  applySettings(runtimeConfig, effectiveSettings(logRetentionDays === null ? [] : [{ key: "logRetentionDays", value: logRetentionDays, updatedAt: "", updatedBy: "" }]));
+  return runtimeConfig;
+}
 import { createMaintenanceCycle, pruneOperationalLogs } from "../src/server.js";
 
 const DAY = 24 * 60 * 60_000;
 
-describe("observability.logRetentionDays", () => {
+describe("log retention (Settings > Housekeeping)", () => {
   it("is off by default", () => {
-    assert.equal(resolveConfig(parseConfig({})).logRetentionDays, null);
-    assert.equal(resolveConfig(parseConfig({ observability: { logRetentionDays: 30 } })).logRetentionDays, 30);
+    assert.equal(withRetention(null).logRetentionDays, null);
+    assert.equal(withRetention(30).logRetentionDays, 30);
   });
 
   it("deletes operational log entries (the audit log's source) older than the retention, and nothing when off", async () => {
@@ -64,7 +72,7 @@ describe("the maintenance cycle is the one cleanup schedule", () => {
       const cycle = createMaintenanceCycle({
         registry,
         jobRunner: noRunner,
-        runtimeConfig: resolveConfig(parseConfig({ observability: { logRetentionDays: 30 } })),
+        runtimeConfig: withRetention(30),
         log: quiet,
         now: () => clock,
         cleanupRetiredPhysicalCollectionsFn: async () => { cleanups += 1; return 0; },
@@ -98,7 +106,7 @@ describe("the maintenance cycle is the one cleanup schedule", () => {
       const cycle = createMaintenanceCycle({
         registry,
         jobRunner: { resumeQueued: async () => { throw new Error("resume boom"); } },
-        runtimeConfig: resolveConfig(parseConfig({})),
+        runtimeConfig: withRetention(null),
         log: { log: () => {}, error: (...args: unknown[]) => { errors.push(args); } },
         now: () => clock,
         cleanupRetiredPhysicalCollectionsFn: async () => { cleanups += 1; throw new Error("cleanup boom"); },

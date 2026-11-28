@@ -62,18 +62,8 @@ export type ServiceKind = {
   /** The label with its article: "an embedding service", "a chat service". */
   labelWithArticle: string;
   codes: { notFound: ApiErrorCode; readOnly: ApiErrorCode; inUse: ApiErrorCode };
-  /** The read-only service from .env / config. */
-  server: {
-    id: string;
-    name: string;
-    connection: () => ServiceConnectionLike | null;
-    readOnlyMessage: string;
-    notConfiguredMessage: string;
-  };
   /** Names no stored service may take (the read-only entries). */
   reservedNames: string[];
-  /** Shown in `warnings` while admin auth is off. */
-  managementWarning: string;
   store: {
     list: (context: RequestContext) => Promise<ServiceConnection[]>;
     get: (context: RequestContext, serviceId: string) => Promise<ServiceConnection | null>;
@@ -100,11 +90,7 @@ function capitalize(text: string): string {
   return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
-export function createServiceKindHelpers(kind: ServiceKind, adminAuthEnabled: () => boolean) {
-  function managementWarnings(): string[] {
-    return adminAuthEnabled() ? [] : [kind.managementWarning];
-  }
-
+export function createServiceKindHelpers(kind: ServiceKind) {
   function notFound(serviceId: string): HttpError {
     return new HttpError(404, kind.codes.notFound, `${capitalize(kind.label)} ${serviceId} was not found.`);
   }
@@ -118,7 +104,6 @@ export function createServiceKindHelpers(kind: ServiceKind, adminAuthEnabled: ()
     const names = (await kind.store.list(context))
       .filter((service) => service.id !== exceptId && same(service.baseUrl))
       .map((service) => `"${service.displayName}"`);
-    if (same(kind.server.connection()?.baseUrl)) names.unshift(`"${kind.server.name}"`);
     return names.length === 0
       ? []
       : [`${baseUrl} is also used by ${names.join(", ")}. That is fine with a different API key; otherwise use the existing service.`];
@@ -137,25 +122,19 @@ export function createServiceKindHelpers(kind: ServiceKind, adminAuthEnabled: ()
   async function requireWritable(context: RequestContext, serviceId: string): Promise<ServiceConnection> {
     const special = kind.specialEntry?.(serviceId);
     if (special) throw new HttpError(409, kind.codes.readOnly, special.readOnlyMessage);
-    if (serviceId === kind.server.id) throw new HttpError(409, kind.codes.readOnly, kind.server.readOnlyMessage);
     const service = await kind.store.get(context, serviceId);
     if (!service) throw notFound(serviceId);
     return service;
   }
 
-  /** The connection of a stored service or of the server service; 404 when there is none. */
+  /** The connection of a stored service; 404 when there is none. */
   async function requireConnection(context: RequestContext, serviceId: string): Promise<{ connection: ServiceConnectionLike; name: string }> {
-    if (serviceId === kind.server.id) {
-      const server = kind.server.connection();
-      if (!server) throw new HttpError(404, kind.codes.notFound, kind.server.notConfiguredMessage);
-      return { connection: server, name: kind.server.name };
-    }
     const service = await kind.store.get(context, serviceId);
     if (!service) throw notFound(serviceId);
     return { connection: kind.connectionOf(service), name: service.displayName };
   }
 
-  return { managementWarnings, notFound, duplicateUrlWarnings, assertUniqueName, requireWritable, requireConnection };
+  return { notFound, duplicateUrlWarnings, assertUniqueName, requireWritable, requireConnection };
 }
 
 /** Registers GET/POST {basePath}, POST {basePath}/test, PATCH/DELETE {basePath}/:serviceId. */
@@ -163,16 +142,16 @@ export function registerServiceConnectionRoutes(
   router: Router,
   basePath: string,
   kind: ServiceKind,
-  options: { middleware: RequestHandler[]; adminAuthEnabled: () => boolean },
+  options: { middleware: RequestHandler[] },
 ): ReturnType<typeof createServiceKindHelpers> {
-  const helpers = createServiceKindHelpers(kind, options.adminAuthEnabled);
+  const helpers = createServiceKindHelpers(kind);
   const context = (res: { locals: Record<string, unknown> }) => res.locals.requestContext as RequestContext;
   const serializedOne = async (ctx: RequestContext, serviceId: string) =>
     (await kind.serialize(ctx)).find((item) => item.id === serviceId);
 
   router.get(basePath, ...options.middleware, async (_req, res, next) => {
     try {
-      res.json({ services: await kind.serialize(context(res)), warnings: helpers.managementWarnings() });
+      res.json({ services: await kind.serialize(context(res)), warnings: [] });
     } catch (error) {
       next(error);
     }
@@ -219,7 +198,7 @@ export function registerServiceConnectionRoutes(
         maxParallelRequests: parsed.data.maxParallelRequests,
       });
       kind.onLimitChanged?.(service.id, service.maxParallelRequests);
-      res.status(201).json({ service: await serializedOne(ctx, service.id), warnings: [...helpers.managementWarnings(), ...duplicates] });
+      res.status(201).json({ service: await serializedOne(ctx, service.id), warnings: duplicates });
     } catch (error) {
       next(error);
     }
@@ -243,7 +222,7 @@ export function registerServiceConnectionRoutes(
         maxParallelRequests: parsed.data.maxParallelRequests,
       });
       kind.onLimitChanged?.(serviceId, updated.maxParallelRequests);
-      res.json({ service: await serializedOne(ctx, serviceId), warnings: [...helpers.managementWarnings(), ...duplicates] });
+      res.json({ service: await serializedOne(ctx, serviceId), warnings: duplicates });
     } catch (error) {
       next(error);
     }

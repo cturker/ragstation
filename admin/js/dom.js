@@ -35,6 +35,16 @@ export function createButton(label, className, onClick, attrs = {}) {
     return button;
 }
 
+/** Copies text to the clipboard; false when the browser refuses (no permission, or not a secure page). */
+export async function copyToClipboard(text) {
+    try {
+        await navigator.clipboard.writeText(text);
+        return true;
+    } catch {
+        return false;
+    }
+}
+
 export function isRecord(value) {
     return Boolean(value) && typeof value === "object" && !Array.isArray(value);
 }

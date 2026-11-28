@@ -5,6 +5,7 @@ import { API, elements, state } from "../state.js";
 import { chatServiceName } from "./chatSettings.js";
 import { renderCollections } from "./collections.js";
 import { embeddingServiceName } from "./editor.js";
+import { settingValues } from "./settings.js";
 
 /**
  * System health, top to bottom: status (what works), what needs attention, the server's checks and configuration,
@@ -92,7 +93,7 @@ export function renderHealth(options = {}) {
 
     const bottomRow = createEl("div", "grid grid-cols-1 gap-6 lg:grid-cols-2");
     renderCollectionsCard(bottomRow, ready?.operations);
-    renderSettingsCard(bottomRow, state.serverInfo?.limits);
+    renderSettingsCard(bottomRow);
     if (bottomRow.childElementCount > 0) grid.appendChild(bottomRow);
 }
 
@@ -273,35 +274,20 @@ function renderCollectionsCard(grid, operations) {
     grid.appendChild(card);
 }
 
-// --- Server-wide settings --------------------------------------------------------------------
+// --- Settings ----------------------------------------------------------------------------------
 
-/** Readable names of the server-wide settings in GET /v1/admin/server-info -> limits. */
-const SETTING_LABELS = {
-    queueTimeoutMs: ["Longest wait in a queue", (value) => `${formatCount(value)} ms`],
-    maxConcurrentIndexJobs: ["Index jobs at once", formatCount],
-    builtinThreads: ["Built-in model CPU threads", formatCount],
-    rateLimitPerMinute: ["Requests per minute (per user, collection, operation)", (value) => (value === 0 ? "off" : formatCount(value))],
-    serverEmbeddingMaxParallelRequests: ["Server embedding service: index calls at once", formatCount],
-    serverChatMaxParallelRequests: ["Server chat service: answers at once", formatCount],
-};
-const SOURCE_LABELS = { default: "default", config: "config file", env: ".env" };
-
-/**
- * GET /v1/admin/server-info -> limits, read-only: these settings affect every tenant, so they are changed by whoever
- * runs the server (.env, then restart), not here. Shows the value, where it comes from and the env variable.
- */
-export function renderSettingsCard(grid, limits) {
-    if (!limits) return;
-    const card = cardWithTitle("healthSettings", "Settings", "Server-wide: they apply to every tenant. Change them in .env (the variable shown) and restart the server.");
-    const list = createEl("div", "space-y-2");
-    Object.entries(SETTING_LABELS).forEach(([key, [label, format]]) => {
-        const setting = limits[key];
-        if (!setting) return;
-        const row = keyValueRow(label, format(setting.value));
-        row.lastChild.appendChild(createEl("span", "block whitespace-nowrap text-xs font-normal text-slate-500", `${SOURCE_LABELS[setting.source] ?? setting.source} · ${setting.env}`));
-        list.appendChild(row);
-    });
-    card.appendChild(list);
+/** The settings are changed in the Settings view; here only where to find them (and the machine's CPU threads). */
+export function renderSettingsCard(grid) {
+    const card = cardWithTitle("healthSettings", "Settings", "Limits, the public address, the access key requirement and the defaults are in Settings (admins change them; they apply at once).");
+    const threads = state.serverInfo?.builtinThreads;
+    if (Number.isFinite(threads)) {
+        const row = keyValueRow("Built-in model CPU threads", formatCount(threads));
+        row.lastChild.appendChild(createEl("span", "block whitespace-nowrap text-xs font-normal text-slate-500", ".env · RAG_EMBEDDING_BUILTIN_THREADS (machine)"));
+        card.appendChild(row);
+    }
+    const link = createEl("a", "mt-3 inline-block text-sm font-medium text-indigo-600 hover:text-indigo-800", "Open Settings");
+    link.href = "#/settings";
+    card.appendChild(link);
     grid.appendChild(card);
 }
 
@@ -329,7 +315,7 @@ export function renderRuntimeCard(grid, runtime) {
     const card = cardWithTitle("healthRuntime", "Load right now");
 
     // What the numbers below mean right now, and who can change the setting behind each bottleneck.
-    const hints = loadHints(runtime, state.serverInfo?.limits, { embedding: embeddingServiceName, chat: chatServiceName });
+    const hints = loadHints(runtime, settingValues(), { embedding: embeddingServiceName, chat: chatServiceName });
     const hintBox = createEl("div", hints.length > 0
         ? "mb-4 rounded border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-800"
         : "mb-4 rounded border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm text-emerald-800");
@@ -393,8 +379,8 @@ export function renderRuntimeCard(grid, runtime) {
         ));
     }
 
-    // The LLM runs outside RAGStation: the server's own statement of that limit (server-info limits.generation.note).
-    const note = state.serverInfo?.limits?.generation?.note;
+    // The LLM runs outside RAGStation: the server's own statement of that limit (server-info generation.note).
+    const note = state.serverInfo?.generation?.note;
     if (note) card.appendChild(createEl("p", "mt-4 text-xs text-slate-500", note));
     grid.appendChild(card);
 }

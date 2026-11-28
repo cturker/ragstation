@@ -7,7 +7,7 @@ import {
   classifyChatError,
   createChatModel,
   isChatTargetReady,
-  serverChatTarget,
+  noChatTarget,
   type ReadyChatTarget,
   type ChatTarget,
 } from "./chat.js";
@@ -15,7 +15,6 @@ import { config, type DistanceMetric, type ResolvedConfig } from "./config.js";
 import {
   BuiltinModelLoadError,
   connectionForTarget,
-  defaultEmbeddingTarget,
   embedQueryWithStages,
   EmbeddingProviderNotConfiguredError,
   getEmbeddings,
@@ -74,7 +73,7 @@ export type QueryTimings = RetrievalTimings & {
 };
 
 /**
- * Retry-After (seconds) sent with 503 MODEL_BACKPRESSURE when a request waited longer than limits.queueTimeoutMs:
+ * Retry-After (seconds) sent with 503 MODEL_BACKPRESSURE when a request waited longer than queueTimeoutMs (Settings > Load):
  * a tenth of the timeout, at least 1 s and at most 10 s (the header and details.retryAfterSeconds use this one value).
  */
 export function retryAfterSeconds(queueTimeoutMs: number): number {
@@ -115,12 +114,6 @@ export type ChromaHealthDetails = {
   reachable: boolean;
   collectionReadable?: boolean;
   collectionCount?: number;
-};
-
-export type EmbeddingHealthDetails = {
-  probeText: string;
-  vectorLength?: number;
-  finiteValues?: boolean;
 };
 
 export type RagQueryErrorCode =
@@ -167,7 +160,7 @@ export class RagQueryError extends Error {
   }
 }
 
-/** 503 for a request that waited longer than limits.queueTimeoutMs for a slot; says where and how long. */
+/** 503 for a request that waited longer than queueTimeoutMs (Settings > Load) for a slot; says where and how long. */
 function queueTimeoutRagError(
   stage: "queued" | "generation_queued",
   error: QueueTimeoutError,
@@ -227,13 +220,13 @@ async function withTimeout<T>(promise: Promise<T>, timeoutMs: number, label: str
   return withTimeoutAndAbort({ promise, timeoutMs, label, abortSignal });
 }
 
-/** Generation limit target: the chat service ("server" for the one from .env / config). */
+/** Generation limit target: the chat service (added in the admin panel). */
 export type GenerationLimitTarget = { serviceId: string | null };
 
 /**
  * One semaphore per chat service: at most its maxParallelRequests answers are generated at once (what the LLM server
  * really handles is its operator's setting; RAGStation cannot check it). Requests beyond it wait here, visibly
- * (generation_queued, generationQueueMs) and bounded by limits.queueTimeoutMs; waiting tenants take turns. A changed
+ * (generation_queued, generationQueueMs) and bounded by queueTimeoutMs (Settings > Load); waiting tenants take turns. A changed
  * maxParallelRequests applies at once (the service routes call setGenerationLimit), without a restart.
  *
  * Query embeddings have no semaphore: the embedding scheduler queues and merges them, bounded by queueTimeoutMs.
@@ -330,46 +323,6 @@ export async function checkChromaHealth(
   }
 }
 
-/**
- * Real embedding smoke test (one short text). Used by onboarding only: for a built-in model it would
- * trigger the download, and on a paid API it costs a request, so /ready never calls it.
- */
-export async function checkEmbeddingHealth(
-  runtimeConfig = config,
-  target: EmbeddingTarget = defaultEmbeddingTarget(runtimeConfig),
-): Promise<DependencyHealth> {
-  const startedAt = Date.now();
-
-  try {
-    const embeddings = getEmbeddings(runtimeConfig, target);
-    const vector = await withTimeout(
-      embeddings.embedQuery(runtimeConfig.readyEmbedProbeText),
-      runtimeConfig.readyTimeoutMs,
-      "Embedding smoke test",
-    );
-    const finiteValues = vector.length > 0 && vector.every((value) => Number.isFinite(value));
-
-    return {
-      ok: finiteValues,
-      latencyMs: Date.now() - startedAt,
-      details: {
-        probeText: runtimeConfig.readyEmbedProbeText,
-        vectorLength: vector.length,
-        finiteValues,
-      } satisfies EmbeddingHealthDetails,
-      error: finiteValues ? undefined : "Embedding smoke test returned an empty or non-finite vector.",
-    };
-  } catch (error) {
-    return {
-      ok: false,
-      latencyMs: Date.now() - startedAt,
-      error: errorMessage(error),
-      details: {
-        probeText: runtimeConfig.readyEmbedProbeText,
-      } satisfies EmbeddingHealthDetails,
-    };
-  }
-}
 
 export function createVectorStore(input: {
   collectionName: string;
@@ -406,7 +359,6 @@ export function resolveCollectionRuntimeSettings(
   return {
     embeddingProvider: overrides.embeddingProvider,
     embeddingModel: overrides.embeddingModel,
-    chatModel: runtimeConfig.chat.model,
     retrievalDistanceThreshold: overrides.retrievalDistanceThreshold ?? runtimeConfig.retrievalDistanceThreshold,
   };
 }
@@ -587,10 +539,10 @@ function toEmbeddingError(
   details: Record<string, unknown>,
   target?: EmbeddingTarget,
 ): unknown {
-  // The collection's own service, not only the one from config: its key is redacted and its URL named.
+  // The collection's own service: its key is redacted and its URL named.
   const connection = target ? connectionForTarget(runtimeConfig, target) : null;
-  const apiKey = connection?.apiKey ?? runtimeConfig.embedding.apiKey;
-  const baseUrl = connection?.baseUrl ?? runtimeConfig.embedding.baseUrl;
+  const apiKey = connection?.apiKey;
+  const baseUrl = connection?.baseUrl ?? "";
   if (error instanceof EmbeddingProviderNotConfiguredError) {
     return new RagQueryError("EMBEDDING_PROVIDER_NOT_CONFIGURED", error.message, 503, details);
   }
@@ -690,7 +642,7 @@ export async function retrieveSources(
     let queryVector: number[];
     try {
       const embeddings = getEmbeddings(runtimeConfig, queryTarget);
-      // limits.queueTimeoutMs bounds the wait in the model's queue (not a first model load); ragTimeoutMs bounds
+      // queueTimeoutMs (Settings > Load) bounds the wait in the model's queue (not a first model load); ragTimeoutMs bounds
       // the embedding. The scheduler queues and merges searches; there is no other limit in front of it.
       const queueTimeout = { startedAt: Date.now(), timeoutMs: runtimeConfig.queueTimeoutMs };
       if (options.abortSignal?.aborted) throw abortError("Request aborted before the query embedding.");
@@ -858,7 +810,7 @@ export async function answerQuestion(question: string, options: {
 }> {
   const runtimeConfig = options.runtimeConfig;
   const startedAt = options.requestStartedAt ?? Date.now();
-  const chatTarget = options.chatTarget ?? serverChatTarget(runtimeConfig);
+  const chatTarget = options.chatTarget ?? noChatTarget();
   if (!isChatTargetReady(chatTarget)) {
     throw new RagQueryError("CHAT_NOT_CONFIGURED", chatNotConfiguredMessage(chatTarget), 503);
   }

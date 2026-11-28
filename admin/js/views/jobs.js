@@ -135,7 +135,7 @@ export function updateJobSelectionControls(jobs = getJobViewRows()) {
         elements.jobsBulkRemove.disabled = selectedCount === 0 || state.isLoading.jobs || !canAdminAction("bulkDeleteJobs");
         elements.jobsBulkRemove.textContent = selectedCount === 0 ? "Select jobs to remove" : "Remove selected";
         if (!canAdminAction("bulkDeleteJobs")) {
-            elements.jobsBulkRemove.title = state.auth.enabled ? "Your role cannot remove jobs." : "";
+            elements.jobsBulkRemove.title = "Your role cannot remove jobs.";
         } else {
             elements.jobsBulkRemove.removeAttribute("title");
         }
@@ -460,7 +460,7 @@ export function renderJobs() {
         if (isTerminalJobStatus(job.status) && canDeleteJob) {
             actions.appendChild(createButton("Remove", "text-xs font-medium text-slate-500 hover:text-slate-700", () => deleteJob(job.id), { title: "Remove this finished job from the list" }));
         }
-        if (state.auth.enabled && !canCancelJob && !canDeleteJob) {
+        if (!canCancelJob && !canDeleteJob) {
             actions.appendChild(createEl("span", "text-xs text-slate-500", "Read-only role"));
         }
         // The actions stay in view when the table scrolls sideways on a narrow screen.

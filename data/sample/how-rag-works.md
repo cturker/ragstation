@@ -4,7 +4,7 @@ Retrieval-augmented generation answers questions from your own documents. It has
 
 ## Indexing
 
-1. Loading: every supported file in the collection's source folder is read and turned into plain text.
+1. Loading: every supported file uploaded to the collection is read and turned into plain text.
 2. Chunking: the text is split into chunks, small overlapping pieces of text. A chunk is the unit that is searched and returned. The chunk size (500 characters by default) and the overlap between neighbouring chunks (200 characters by default) are collection settings. Smaller chunks give more precise matches; larger chunks keep more context together.
 3. Embedding: an embedding model turns each chunk into a vector, a list of numbers that captures its meaning. Texts with similar meaning get vectors that are close to each other.
 4. Storing: the vectors and their chunks are stored in a vector database (Chroma).

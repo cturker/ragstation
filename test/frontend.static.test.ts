@@ -27,7 +27,13 @@ describe("frontend static file", () => {
     assert.ok(content.includes('id="invalid-button" class="danger action-button" disabled'));
     assert.ok(content.includes('id="collection-detail-button" class="secondary" disabled'));
     assert.ok(content.includes('No collections available'));
-    assert.ok(content.includes('Please create a collection via CLI or Admin API first.'));
+    assert.ok(content.includes("Create a collection and upload its documents in the admin panel (/admin) or with the admin API, then index it."));
+    // An optional collection access key is sent as a bearer token (needed when the server requires keys).
+    assert.ok(content.includes('id="access-key-input" type="password"'));
+    assert.ok(content.includes("requestHeaders.Authorization = `Bearer ${accessKey}`;"));
+    for (const gone of ["source.konu", "source.tarih", "source.sayi", "source.pageContent"]) {
+      assert.ok(!content.includes(gone), `${gone} is not a source field`);
+    }
     assert.ok(content.includes("state.readinessById"), "Query actions should depend on collection-ready output");
     assert.ok(content.includes("readiness.capabilities.query === true"), "Query button should use ready endpoint query capability");
     assert.ok(content.includes("readiness.capabilities.retrieve === true"), "Retrieve button should use ready endpoint retrieve capability");

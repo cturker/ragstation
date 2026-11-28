@@ -122,6 +122,7 @@ export function createOperationalHttpLogger(logEvent: OperationalLogSink): (req:
           path: req.path,
           statusCode,
           ...(res.locals.stageStream ? { stream: true } : {}),
+          ...(res.locals.auditDetails ?? {}),
         },
       });
     });
@@ -164,6 +165,34 @@ export function getHttpOperationTarget(req: Request): { operation: string; colle
       };
     }
 
+    if (/^\/v1\/admin\/collections$/.test(req.path)) {
+      return { operation: "collection_create" };
+    }
+
+    const accessKeyCreateMatch = /^\/v1\/admin\/collections\/([^/]+)\/access-keys$/.exec(req.path);
+    if (accessKeyCreateMatch) {
+      return {
+        collectionId: decodeURIComponent(accessKeyCreateMatch[1] ?? ""),
+        operation: "access_key_create",
+      };
+    }
+
+    const jobCancelMatch = /^\/v1\/admin\/jobs\/([^/]+)\/cancel$/.exec(req.path);
+    if (jobCancelMatch) {
+      return {
+        jobId: decodeURIComponent(jobCancelMatch[1] ?? ""),
+        operation: "job_cancel",
+      };
+    }
+
+    if (/^\/v1\/admin\/users$/.test(req.path)) {
+      return { operation: "user_create" };
+    }
+
+    if (/^\/v1\/admin\/setup$/.test(req.path)) {
+      return { operation: "admin_setup" };
+    }
+
     const jobDeleteMatch = /^\/v1\/admin\/jobs\/bulk-delete$/.exec(req.path);
     if (jobDeleteMatch) {
       return {
@@ -172,22 +201,19 @@ export function getHttpOperationTarget(req: Request): { operation: string; colle
     }
   }
 
-  if (req.method === "GET") {
-    const jobEventsMatch = /^\/v1\/admin\/jobs\/([^/]+)\/events$/.exec(req.path);
-    if (jobEventsMatch) {
+  if (req.method === "PATCH") {
+    const collectionMatch = /^\/v1\/admin\/collections\/([^/]+)$/.exec(req.path);
+    if (collectionMatch) {
       return {
-        jobId: decodeURIComponent(jobEventsMatch[1] ?? ""),
-        operation: "job_events",
+        collectionId: decodeURIComponent(collectionMatch[1] ?? ""),
+        operation: "collection_update",
       };
     }
+  }
 
-    const jobMatch = /^\/v1\/admin\/jobs\/([^/]+)$/.exec(req.path);
-    if (jobMatch) {
-      return {
-        jobId: decodeURIComponent(jobMatch[1] ?? ""),
-        operation: "job",
-      };
-    }
+  // The key's collection is set by the route (res.locals.collectionId), so the entry shows in its activity log.
+  if (req.method === "PATCH" && /^\/v1\/admin\/access-keys\/[^/]+$/.test(req.path)) {
+    return { operation: "access_key_update" };
   }
 
   if (req.method === "PATCH" && /^\/v1\/admin\/embedding-services\/[^/]+$/.test(req.path)) {
@@ -202,6 +228,18 @@ export function getHttpOperationTarget(req: Request): { operation: string; colle
     return { operation: "chat_settings_update" };
   }
 
+  if (req.method === "PATCH" && /^\/v1\/admin\/users\/[^/]+$/.test(req.path)) {
+    return { operation: "user_update" };
+  }
+
+  if (req.method === "PUT" && /^\/v1\/admin\/account\/password$/.test(req.path)) {
+    return { operation: "password_change" };
+  }
+
+  if (req.method === "PUT" && /^\/v1\/admin\/settings$/.test(req.path)) {
+    return { operation: "settings_update" };
+  }
+
   if (req.method === "DELETE") {
     if (/^\/v1\/admin\/embedding-services\/[^/]+$/.test(req.path)) {
       return { operation: "embedding_service_delete" };
@@ -213,6 +251,14 @@ export function getHttpOperationTarget(req: Request): { operation: string; colle
 
     if (/^\/v1\/admin\/chat-settings$/.test(req.path)) {
       return { operation: "chat_settings_reset" };
+    }
+
+    if (/^\/v1\/admin\/access-keys\/[^/]+$/.test(req.path)) {
+      return { operation: "access_key_delete" };
+    }
+
+    if (/^\/v1\/admin\/users\/[^/]+$/.test(req.path)) {
+      return { operation: "user_delete" };
     }
 
     const documentMatch = /^\/v1\/admin\/collections\/([^/]+)\/files\/([^/]+)$/.exec(req.path);

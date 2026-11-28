@@ -40,8 +40,11 @@ export function normalizeAuditCollectionValues(values = []) {
 
 /** Readable names for a few operation names that are unclear on their own; others are shown from the name. */
 const AUDIT_OPERATION_LABELS = {
+    collection_create: "Create collection",
+    collection_update: "Change collection settings",
     delete: "Delete collection",
     job: "Job detail",
+    job_cancel: "Cancel index job",
 };
 
 /** The operations in this tenant's log (GET /v1/admin/audit-log/operations), with readable labels. */

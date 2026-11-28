@@ -1,7 +1,5 @@
 import type { DistanceMetric } from "../config.js";
-import { isEmbeddingProvider, SERVER_EMBEDDING_SERVICE_ID, type EmbeddingProvider } from "../embeddings/models.js";
-
-export { SERVER_EMBEDDING_SERVICE_ID };
+import { isEmbeddingProvider, type EmbeddingProvider } from "../embeddings/models.js";
 import type { CollectionIndexSnapshot, CollectionIndexState, RagCollection } from "./types.js";
 
 const INDEX_SNAPSHOT_FIELDS = [
@@ -15,7 +13,7 @@ const INDEX_SNAPSHOT_FIELDS = [
 
 /**
  * One value per embedding connection: builtin has no service; an openai-compatible collection names its service
- * ("server" for the one from .env / config). A missing id stays null; it never defaults to "server".
+ * (one added in the admin panel). A missing id stays null.
  */
 export function normalizeEmbeddingServiceId(provider: EmbeddingProvider, serviceId: string | null | undefined): string | null {
   if (provider !== "openai-compatible") return null;
@@ -57,14 +55,11 @@ export function parseCollectionIndexSnapshot(input: unknown): CollectionIndexSna
     chunkOverlap: value.chunkOverlap,
     embeddingProvider: value.embeddingProvider,
     embeddingModel: value.embeddingModel,
-    // A stored index snapshot of an openai-compatible index without a service id was built on the "server" service
-    // (indexes from before embedding services existed). Reading it as "server" keeps such collections from showing a
-    // false reindex_required; collections themselves must always name their service.
+    // A snapshot without a service id names none (old indexes of the removed "server" service): such a collection
+    // shows re-index required once its embedding service is chosen.
     embeddingServiceId: normalizeEmbeddingServiceId(
       value.embeddingProvider,
-      typeof value.embeddingServiceId === "string" && value.embeddingServiceId
-        ? value.embeddingServiceId
-        : value.embeddingProvider === "openai-compatible" ? "server" : null,
+      typeof value.embeddingServiceId === "string" && value.embeddingServiceId ? value.embeddingServiceId : null,
     ),
     // Only indexes built since incremental re-index carry it (older ones are rebuilt fully once).
     ...(typeof value.formatVersion === "number" ? { formatVersion: value.formatVersion } : {}),

@@ -24,14 +24,14 @@
                 <img src="/admin/brand/icon-app-128.png" alt="" width="64" height="64" class="mb-4 rounded-2xl shadow-lg">
                 <p class="auth-shell__eyebrow">Admin access</p>
                 <h1 class="auth-shell__title">RAGStation Admin</h1>
-                <p class="auth-shell__copy">
+                <p id="authIntro" class="auth-shell__copy">
                     Sign in with your admin account to manage collections, documents and the services RAGStation uses.
                 </p>
             </div>
             <div id="authPanel" class="auth-panel">
                 <div class="flex items-start justify-between gap-4">
                     <div>
-                        <h2 class="text-xl font-semibold text-slate-900">Sign in</h2>
+                        <h2 id="authTitle" class="text-xl font-semibold text-slate-900">Sign in</h2>
                         <p id="authStatus" class="mt-1 text-sm text-slate-500">Authentication required</p>
                     </div>
                 </div>
@@ -47,6 +47,28 @@
                     </label>
                     <button id="authLoginButton" type="submit" class="inline-flex w-full items-center justify-center rounded-xl bg-slate-900 px-4 py-3 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-slate-800">
                         Sign in
+                    </button>
+                </form>
+                <!-- First start: no user yet. The setup code is in the server's log (docker compose logs backend). -->
+                <form id="authSetupForm" class="hidden mt-6 space-y-4">
+                    <label class="block">
+                        <span class="mb-1 block text-xs font-semibold uppercase tracking-wider text-slate-500">Setup code (from the server's log)</span>
+                        <input id="setupCode" type="text" autocomplete="off" spellcheck="false" class="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-slate-800 shadow-sm focus:border-indigo-500 focus:outline-none font-mono uppercase" placeholder="XXXX-XXXX-XXXX-XXXX-XXXX">
+                    </label>
+                    <label class="block">
+                        <span class="mb-1 block text-xs font-semibold uppercase tracking-wider text-slate-500">Username</span>
+                        <input id="setupUsername" type="text" autocomplete="username" class="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-slate-800 shadow-sm focus:border-indigo-500 focus:outline-none" placeholder="admin">
+                    </label>
+                    <label class="block">
+                        <span class="mb-1 block text-xs font-semibold uppercase tracking-wider text-slate-500">Password</span>
+                        <input id="setupPassword" type="password" autocomplete="new-password" class="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-slate-800 shadow-sm focus:border-indigo-500 focus:outline-none">
+                    </label>
+                    <label class="block">
+                        <span class="mb-1 block text-xs font-semibold uppercase tracking-wider text-slate-500">Password again</span>
+                        <input id="setupPasswordAgain" type="password" autocomplete="new-password" class="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-slate-800 shadow-sm focus:border-indigo-500 focus:outline-none">
+                    </label>
+                    <button id="setupButton" type="submit" class="inline-flex w-full items-center justify-center rounded-xl bg-slate-900 px-4 py-3 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-slate-800">
+                        Create the first admin
                     </button>
                 </form>
                 <p class="mt-6 text-xs leading-relaxed text-slate-500">
@@ -85,6 +107,14 @@
                 <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12h6m-6 4h6M9 8h6M5 4h14a2 2 0 012 2v12a2 2 0 01-2 2H5a2 2 0 01-2-2V6a2 2 0 012-2z"></path></svg>
                 Audit log
             </a>
+            <a href="#" id="navUsers" data-view="users" class="nav-item hidden flex items-center gap-3 px-3 py-2 rounded-md transition-colors hover:text-white hover:bg-slate-800">
+                <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 20h5v-2a3 3 0 00-5.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M7 20v-2c0-.656.126-1.283.356-1.857m0 0a5.002 5.002 0 019.288 0M15 7a3 3 0 11-6 0 3 3 0 016 0z"></path></svg>
+                Users
+            </a>
+            <a href="#" data-view="settings" class="nav-item flex items-center gap-3 px-3 py-2 rounded-md transition-colors hover:text-white hover:bg-slate-800">
+                <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z"></path><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"></path></svg>
+                Settings
+            </a>
             <a href="#" data-view="health" class="nav-item flex items-center gap-3 px-3 py-2 rounded-md transition-colors hover:text-white hover:bg-slate-800">
                 <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z"></path></svg>
                 System health
@@ -110,7 +140,10 @@
                         <span id="authSessionExpiry">-</span>
                     </div>
                 </div>
-                <span id="authBadge" class="auth-badge" title="Admin auth is off: anyone who can reach this server can use the panel.">Auth off</span>
+                <span id="authBadge" class="auth-badge">Signed out</span>
+                <button id="authPasswordButton" type="button" class="hidden rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm font-semibold text-slate-700 shadow-sm transition-colors hover:bg-slate-50">
+                    Change password
+                </button>
                 <button id="authLogoutButton" type="button" class="hidden rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm font-semibold text-slate-700 shadow-sm transition-colors hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50">
                     Sign out
                 </button>
@@ -453,6 +486,16 @@
             </div>
 
             <!-- Health View -->
+            <!-- Users (admins): who may sign in and what each role may do (GET /v1/admin/users). -->
+            <div id="view-users" class="view-container hidden space-y-6">
+                <div class="space-y-6" id="usersGrid"></div>
+            </div>
+
+            <!-- Settings: the server's settings (GET/PUT /v1/admin/settings); only the machine is in .env. -->
+            <div id="view-settings" class="view-container hidden space-y-6">
+                <div class="space-y-6" id="settingsGrid"></div>
+            </div>
+
             <div id="view-health" class="view-container hidden space-y-6">
                 <div class="space-y-6" id="healthGrid">
                     <!-- Health sections injected by JS -->
@@ -498,6 +541,7 @@
                 <button type="button" role="tab" aria-controls="tab-ready" aria-selected="true" data-tab="ready" class="tab-btn active px-4 py-2 text-sm font-medium border-b-2 border-indigo-600 text-indigo-600">Readiness</button>
                 <button type="button" role="tab" aria-controls="tab-files" aria-selected="false" data-tab="files" class="tab-btn px-4 py-2 text-sm font-medium border-b-2 border-transparent text-slate-500 hover:text-slate-700">Documents</button>
                 <button type="button" role="tab" aria-controls="tab-playground" aria-selected="false" data-tab="playground" class="tab-btn px-4 py-2 text-sm font-medium border-b-2 border-transparent text-slate-500 hover:text-slate-700">Playground</button>
+                <button type="button" role="tab" aria-controls="tab-use" aria-selected="false" data-tab="use" class="tab-btn px-4 py-2 text-sm font-medium border-b-2 border-transparent text-slate-500 hover:text-slate-700 whitespace-nowrap">Use in your app</button>
                 <button type="button" role="tab" aria-controls="tab-editor" aria-selected="false" data-tab="editor" class="tab-btn px-4 py-2 text-sm font-medium border-b-2 border-transparent text-slate-500 hover:text-slate-700">Settings</button>
             </div>
 
@@ -563,7 +607,7 @@
                     <div class="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
                         <div id="pgKField" class="w-full sm:w-36">
                             <label class="block text-xs font-bold text-slate-500 uppercase mb-1" for="pgK">Results (K)</label>
-                            <input type="number" min="1" step="1" id="pgK" class="w-full p-2 border border-slate-200 rounded-lg text-sm" placeholder="Default">
+                            <input type="number" min="1" max="50" step="1" id="pgK" class="w-full p-2 border border-slate-200 rounded-lg text-sm" placeholder="Default">
                         </div>
                         <button id="btnPgRun" type="button" class="bg-indigo-600 hover:bg-indigo-700 text-white px-6 py-2 rounded-lg text-sm font-bold transition-all shadow-sm">Run Test</button>
                     </div>
@@ -571,6 +615,65 @@
                         <span class="text-slate-500 italic">Results will appear here...</span>
                     </div>
                 </div>
+            </div>
+
+            <!-- Tab: Use in your app (access keys: /v1/admin/collections/:id/access-keys; code: .../snippets) -->
+            <div id="tab-use" role="tabpanel" aria-label="Use in your app" class="tab-content hidden space-y-8">
+                <p class="text-sm text-slate-600">Let an app or a website ask this collection through the RAG API: create an access key, then copy the code below.</p>
+
+                <!-- Every sentence about keys and code comes from the API (notes and warnings), written from the actual state. -->
+                <section id="useKeysSection" class="hidden space-y-3">
+                    <h4 class="text-xs font-bold text-indigo-600 uppercase tracking-wider">Access keys</h4>
+                    <ul id="useKeysWarnings" class="hidden space-y-1 rounded-lg border border-amber-200 bg-amber-50 p-3 pl-6 text-xs text-amber-800 list-disc"></ul>
+                    <div id="useKeysList" class="space-y-2"></div>
+                    <button type="button" id="btnUseKeyNew" class="hidden bg-white border border-slate-200 text-slate-700 hover:bg-slate-100 px-4 py-2 rounded-lg text-sm font-bold transition-all shadow-sm">New access key</button>
+                    <form id="useKeyForm" class="hidden space-y-4 rounded-xl border border-slate-200 bg-slate-50 p-4">
+                        <input type="hidden" id="useKeyEditId">
+                        <div>
+                            <label class="block text-xs font-medium text-slate-500 mb-1" for="useKeyName">Name</label>
+                            <input type="text" id="useKeyName" maxlength="80" required class="w-full p-2 border border-slate-200 rounded-lg text-sm" placeholder="e.g. Company website">
+                        </div>
+                        <div>
+                            <label class="block text-xs font-medium text-slate-500 mb-1" for="useKeyOrigins">Websites that may use it (one per line)</label>
+                            <textarea id="useKeyOrigins" rows="3" class="w-full p-2 border border-slate-200 rounded-lg text-sm font-mono" placeholder="https://www.example.com"></textarea>
+                            <p class="mt-1 text-xs text-slate-500">The address of the site, like https://www.example.com (no path). Leave empty if only server-side apps (Python, curl) use the key; * allows every website.</p>
+                        </div>
+                        <div class="sm:w-64">
+                            <label class="block text-xs font-medium text-slate-500 mb-1" for="useKeyLimit">Requests per minute (all users together)</label>
+                            <input type="number" id="useKeyLimit" min="0" max="10000" step="1" class="w-full p-2 border border-slate-200 rounded-lg text-sm">
+                        </div>
+                        <div class="flex justify-end gap-3">
+                            <button type="button" id="btnUseKeyCancel" class="px-4 py-2 text-slate-600 hover:bg-slate-200 rounded-lg text-sm font-bold">Cancel</button>
+                            <button type="submit" id="btnUseKeySave" class="bg-indigo-600 hover:bg-indigo-700 text-white px-4 py-2 rounded-lg text-sm font-bold shadow-sm">Create key</button>
+                        </div>
+                    </form>
+                </section>
+
+                <section class="space-y-3">
+                    <h4 class="text-xs font-bold text-indigo-600 uppercase tracking-wider">Code</h4>
+                    <div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                        <div>
+                            <label class="block text-xs font-medium text-slate-500 mb-1" for="useCodeKey">Access key in the code</label>
+                            <select id="useCodeKey" class="w-full p-2 border border-slate-200 rounded-lg text-sm bg-white"></select>
+                        </div>
+                        <div>
+                            <label class="block text-xs font-medium text-slate-500 mb-1" for="useCodeKind">Code</label>
+                            <select id="useCodeKind" class="w-full p-2 border border-slate-200 rounded-lg text-sm bg-white"></select>
+                        </div>
+                        <div>
+                            <label class="block text-xs font-medium text-slate-500 mb-1" for="useCodeMode">The app shows</label>
+                            <select id="useCodeMode" class="w-full p-2 border border-slate-200 rounded-lg text-sm bg-white"></select>
+                        </div>
+                    </div>
+                    <p id="useCodeDescription" class="text-xs text-slate-600"></p>
+                    <ul id="useCodeWarnings" class="hidden space-y-1 rounded-lg border border-amber-200 bg-amber-50 p-3 pl-6 text-xs text-amber-800 list-disc"></ul>
+                    <pre id="useCodeBlock" class="max-h-96 overflow-auto rounded-xl bg-slate-900 p-4 font-mono text-xs leading-relaxed text-slate-100 whitespace-pre"></pre>
+                    <div class="flex flex-wrap items-center gap-3">
+                        <button type="button" id="btnUseCodeCopy" class="bg-indigo-600 hover:bg-indigo-700 text-white px-4 py-2 rounded-lg text-sm font-bold shadow-sm">Copy code</button>
+                        <button type="button" id="btnUseCodeDownload" class="hidden bg-white border border-slate-200 text-slate-700 hover:bg-slate-100 px-4 py-2 rounded-lg text-sm font-bold shadow-sm">Download</button>
+                        <p class="text-xs text-slate-500">To try a question without code, use the Playground tab.</p>
+                    </div>
+                </section>
             </div>
 
             <!-- Tab: Editor -->
@@ -657,7 +760,7 @@
                             </div>
                             <div>
                                 <label class="block text-xs font-medium text-slate-500 mb-1" for="editRetrievalK">Results per search (K)</label>
-                                <input type="number" id="editRetrievalK" class="w-full p-2 border border-slate-200 rounded-lg text-sm">
+                                <input type="number" min="1" max="50" step="1" id="editRetrievalK" class="w-full p-2 border border-slate-200 rounded-lg text-sm">
                                 <p class="mt-1 text-xs text-slate-500" data-default-for="retrievalK"></p>
                             </div>
                             <div>
@@ -678,7 +781,9 @@
 
                     <p id="embeddingReindexNote" class="hidden rounded-lg border border-amber-200 bg-amber-50 p-2 text-xs text-amber-800"></p>
                     <p id="editReadonlyNote" class="hidden text-xs text-slate-500">Your role can view these settings but not change them.</p>
-                    <div class="flex justify-end gap-3">
+                    <!-- Stays at the bottom of the scrolling panel, so Save and Cancel are in reach anywhere in a long form. -->
+                    <div id="editActions" class="sticky -bottom-6 z-10 -mx-6 -mb-6 flex items-center justify-end gap-3 border-t border-slate-200 bg-white px-6 py-3">
+                        <span id="editUnsavedNote" role="status" class="hidden mr-auto inline-flex items-center gap-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-sm font-bold text-amber-800"><span class="h-2 w-2 rounded-full bg-amber-500" aria-hidden="true"></span>Unsaved changes</span>
                         <button type="button" id="btnCancelEdit" class="px-4 py-2 text-slate-500 hover:text-slate-700 text-sm font-medium transition-colors">Cancel</button>
                         <button type="submit" id="btnSave" class="bg-indigo-600 hover:bg-indigo-700 text-white px-6 py-2 rounded-lg text-sm font-bold transition-all shadow-sm">Save changes</button>
                     </div>
@@ -688,8 +793,8 @@
 
         <p id="inspectorRoleNote" class="hidden border-t border-slate-200 bg-slate-50 px-6 pt-3 text-xs text-slate-500"></p>
         <div id="inspectorFooter" class="p-6 border-t border-slate-200 bg-slate-50 flex justify-between items-center">
-            <button id="btnViewHistory" type="button" class="hidden px-4 py-2 text-slate-700 hover:bg-slate-100 rounded-lg text-sm font-bold transition-all flex items-center gap-2">
-                View history
+            <button id="btnViewHistory" type="button" class="hidden px-4 py-2 text-slate-700 hover:bg-slate-100 rounded-lg text-sm font-bold transition-all flex items-center gap-2" title="The audit log of this collection: creation, settings changes, documents, index jobs and searches">
+                Activity log
             </button>
             <button id="btnReindex" type="button" class="bg-white border border-slate-200 text-slate-700 hover:bg-slate-100 px-4 py-2 rounded-lg text-sm font-bold transition-all flex items-center gap-2 shadow-sm" title="Start re-index for this collection">
                 <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11V5a8 8 0 00-16 0v12a8 8 0 008 8 8 8 0 008-8z"></path></svg>
@@ -697,7 +802,7 @@
             </button>
             <button id="btnDeleteCol" type="button" class="text-red-500 hover:text-red-700 text-sm font-bold transition-colors flex items-center gap-1" title="Delete this collection">
                 <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.998-1.858L5 7m5 0v6m0-6V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"></path></svg>
-                Delete
+                Delete collection
             </button>
         </div>
     </div>

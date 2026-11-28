@@ -20,18 +20,15 @@ import {
 mock.method(BuiltinEmbeddings.prototype, "embedQuery", async () => [0.1, 0.2, 0.3]);
 const EMBEDDING = { embeddingProvider: "builtin" as const, embeddingModel: "onnx-community/embeddinggemma-2-ONNX" };
 
-const chatEnabledConfig: ResolvedConfig = {
-  ...config,
-  chat: {
-    enabled: true,
-    baseUrl: "http://chat.test/v1",
+const chatEnabledConfig: ResolvedConfig = config;
+
+/** The tenant's chat choice (admin panel: Chat services): a chat service and a model. */
+const CHAT = {
+  chatTarget: {
+    source: "tenant" as const,
+    serviceId: "llm-1",
     model: "test-model",
-    apiKey: "secret-key-123",
-    apiKeySource: "env",
-    maxParallelRequests: 1,
-    temperature: undefined,
-    maxTokens: undefined,
-    maxContextTokens: undefined,
+    connection: { serviceId: "llm-1", baseUrl: "http://chat.test/v1", apiKey: "secret-key-123", version: "v1" },
   },
 };
 
@@ -63,7 +60,7 @@ describe("rag core", () => {
 
     await assert.rejects(
       answerQuestion("thresholded question", {
-        collectionName: "test-core-collection", ...EMBEDDING,
+        collectionName: "test-core-collection", ...EMBEDDING, ...CHAT,
         runtimeConfig,
         retrievalK: 2,
       }),
@@ -127,7 +124,7 @@ describe("answer generation with the optional chat LLM", () => {
 
   it("rejects /query with CHAT_NOT_CONFIGURED when no chat LLM is configured", async () => {
     await assert.rejects(
-      answerQuestion("q", { collectionName: "c", ...EMBEDDING, runtimeConfig: { ...config, chat: { ...chatEnabledConfig.chat, enabled: false } } }),
+      answerQuestion("q", { collectionName: "c", ...EMBEDDING, runtimeConfig: config }),
       (error) => {
         assert.ok(error instanceof RagQueryError);
         assert.equal(error.code, "CHAT_NOT_CONFIGURED");
@@ -141,7 +138,7 @@ describe("answer generation with the optional chat LLM", () => {
     mockRetrieval(t);
     t.mock.method(ChatOpenAICompletions.prototype, "invoke", async () => ({ content: "He is a professor." }) as any);
 
-    const result = await answerQuestion("Who is Murat Karakaya?", { collectionName: "c", ...EMBEDDING, runtimeConfig: chatEnabledConfig });
+    const result = await answerQuestion("Who is Murat Karakaya?", { collectionName: "c", ...EMBEDDING, ...CHAT, runtimeConfig: chatEnabledConfig });
     assert.equal(result.answer, "He is a professor.");
     assert.equal(result.chatModel, "test-model");
     assert.equal(result.sources.length, 1);
@@ -153,7 +150,7 @@ describe("answer generation with the optional chat LLM", () => {
       throw Object.assign(new Error("Incorrect API key provided: secret-key-123"), { status: 401 });
     });
 
-    await assert.rejects(answerQuestion("q", { collectionName: "c", ...EMBEDDING, runtimeConfig: chatEnabledConfig }), (error) => {
+    await assert.rejects(answerQuestion("q", { collectionName: "c", ...EMBEDDING, ...CHAT, runtimeConfig: chatEnabledConfig }), (error) => {
       assert.ok(error instanceof RagQueryError);
       assert.equal(error.code, "CHAT_PROVIDER_ERROR");
       assert.equal(error.statusCode, 502);
@@ -165,7 +162,7 @@ describe("answer generation with the optional chat LLM", () => {
     invoke.mock.mockImplementation(async () => {
       throw Object.assign(new Error("Connection error."), { name: "APIConnectionError" });
     });
-    await assert.rejects(answerQuestion("q", { collectionName: "c", ...EMBEDDING, runtimeConfig: chatEnabledConfig }), (error) => {
+    await assert.rejects(answerQuestion("q", { collectionName: "c", ...EMBEDDING, ...CHAT, runtimeConfig: chatEnabledConfig }), (error) => {
       assert.ok(error instanceof RagQueryError);
       assert.equal(error.code, "CHAT_PROVIDER_UNREACHABLE");
       assert.equal(error.statusCode, 503);

@@ -63,7 +63,7 @@ export const SERVICE_VIEWS = {
         afterChange: () => Promise.all([loadModelDiscovery(), loadChatSettings()]),
         inUseMessage(error, service) {
             return error?.code === "CHAT_SERVICE_IN_USE"
-                ? `${service.name} answers Query. Choose another chat service under Answer generation, or use the server default, first.`
+                ? `${service.name} answers Query. Choose another chat service under Answer generation, or turn answers off, first.`
                 : null;
         },
     },
@@ -131,15 +131,14 @@ export function renderServices(view) {
         const builtinModels = Array.isArray(service.models) ? service.models : [];
         const urlText = isBuiltin
             ? `No URL: runs inside the backend. Model${builtinModels.length === 1 ? "" : "s"}: ${builtinModels.join(", ") || "-"}`
-            : service.configured === false ? "Not configured in the server settings" : service.baseUrl || "-";
+            : service.baseUrl || "-";
         row.appendChild(createEl("td", "px-4 py-3 text-slate-600 break-all", urlText));
         row.appendChild(createEl("td", "px-4 py-3 text-slate-600", isBuiltin ? "Not needed" : service.apiKeyConfigured ? "Set" : "Not set"));
-        const sourceText = { builtin: "Built-in (read-only)", server: ".env / config (read-only)" }[service.source] || "Admin panel / API";
+        const sourceText = service.source === "builtin" ? "Built-in (read-only)" : "Admin panel / API";
         row.appendChild(createEl("td", "px-4 py-3 text-slate-500", sourceText));
         // The service's maxParallelRequests as the server reports it (the built-in model: one call at a time).
         const atOnce = isBuiltin ? "1 (one call at a time)" : service.maxParallelRequests ?? "-";
         const atOnceCell = createEl("td", "px-4 py-3 text-slate-600", String(atOnce));
-        if (service.maxParallelRequestsEnv) atOnceCell.title = `Set with ${service.maxParallelRequestsEnv} in .env`;
         row.appendChild(atOnceCell);
         row.appendChild(createEl("td", "px-4 py-3 text-slate-600", view.usageText(service)));
         const actions = createEl("td", "px-4 py-3 text-right whitespace-nowrap space-x-3");

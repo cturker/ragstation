@@ -14,9 +14,6 @@ export type EmbeddingProvider = (typeof EMBEDDING_PROVIDERS)[number];
 export const BUILTIN_EMBEDDING_BATCH_SIZE = 4;
 export const OPENAI_COMPATIBLE_EMBEDDING_BATCH_SIZE = 64;
 
-/** The openai-compatible embedding service configured in .env / config (embedding.baseUrl). */
-export const SERVER_EMBEDDING_SERVICE_ID = "server";
-
 /**
  * The built-in model, listed read-only among the embedding services so its models and users are visible.
  * Not a connection: collections pick it with embeddingProvider "builtin", never with embeddingServiceId.

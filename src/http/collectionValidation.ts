@@ -48,7 +48,7 @@ export type CollectionValidationDraft = {
   description?: string;
   embeddingProvider: EmbeddingProvider;
   embeddingModel: string;
-  /** openai-compatible: the embedding service (null/undefined = "server"). */
+  /** openai-compatible: the embedding service (null/undefined = none chosen). */
   embeddingServiceId?: string | null;
   chunkSize: number;
   chunkOverlap: number;
@@ -173,24 +173,20 @@ export function buildCreateCollectionInput(
     retrievalK: input.retrievalK ?? runtimeConfig.collectionDefaults.retrievalK,
     retrievalDistanceThreshold:
       input.retrievalDistanceThreshold ?? runtimeConfig.collectionDefaults.retrievalDistanceThreshold,
-    ...defaultEmbeddingForCreate(input, runtimeConfig),
+    ...defaultEmbeddingForCreate(input),
   };
 }
 
 /**
- * The configured embedding default applies to NEW collections only. A request may pick another provider;
- * then the model defaults to that provider's default (builtin) or must be given (openai-compatible).
+ * A new collection that names no provider uses the built-in model. With openai-compatible the model must be given
+ * (it depends on the chosen embedding service).
  */
 function defaultEmbeddingForCreate(
   input: Partial<CreateCollectionInput>,
-  runtimeConfig: ResolvedConfig,
 ): { embeddingProvider: EmbeddingProvider; embeddingModel: string } {
-  const provider = input.embeddingProvider ?? runtimeConfig.embedding.provider;
+  const provider = input.embeddingProvider ?? "builtin";
   if (input.embeddingModel) {
     return { embeddingProvider: provider, embeddingModel: input.embeddingModel };
-  }
-  if (provider === runtimeConfig.embedding.provider) {
-    return { embeddingProvider: provider, embeddingModel: runtimeConfig.embedding.model };
   }
   return { embeddingProvider: provider, embeddingModel: provider === "builtin" ? DEFAULT_BUILTIN_EMBEDDING_MODEL : "" };
 }
@@ -275,12 +271,19 @@ export function buildUpdateValidationDraft(
 const UPLOAD_DOCUMENTS_ACTION =
   "Upload documents to this collection (the Documents tab in the admin panel, or POST /v1/admin/collections/<id>/files), then re-index.";
 
+/**
+ * Whether the collection has documents to index. Before a re-index (no changes) a missing document blocks; when
+ * settings are saved it is only a warning, because settings may be set before documents are uploaded.
+ */
 async function analyzeSourcePath(
   draft: CollectionValidationDraft,
   runtimeConfig: ResolvedConfig,
+  settingsChange: boolean,
 ): Promise<{ blockers: CollectionValidationIssue[]; warnings: CollectionValidationIssue[] }> {
   // A new collection has no documents yet; they are uploaded after it is created.
   if (draft.mode === "create" || !draft.id) return { blockers: [], warnings: [] };
+  const issues = (issue: CollectionValidationIssue) =>
+    settingsChange ? { blockers: [], warnings: [issue] } : { blockers: [issue], warnings: [] };
 
   const noDocuments = (): CollectionValidationIssue =>
     makeIssue("NO_INDEXABLE_DOCUMENTS", "This collection has no documents.", runtimeConfig, UPLOAD_DOCUMENTS_ACTION);
@@ -289,15 +292,12 @@ async function analyzeSourcePath(
     // Only whether a supported file is there: reading (and parsing) them is the index job's work, in the parsing
     // worker. A missing folder (nothing uploaded yet) lists no files. A file without text still fails the job.
     const files = await listCollectionFiles(collectionFolder(runtimeConfig, draft.id));
-    return { blockers: files.some((file) => file.supported) ? [] : [noDocuments()], warnings: [] };
+    return files.some((file) => file.supported) ? { blockers: [], warnings: [] } : issues(noDocuments());
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    return {
-      blockers: [
-        makeIssue("INDEXING_SOURCE_UNREADABLE", `The documents of this collection cannot be read. ${message}`.trim(), runtimeConfig),
-      ],
-      warnings: [],
-    };
+    return issues(
+      makeIssue("INDEXING_SOURCE_UNREADABLE", `The documents of this collection cannot be read. ${message}`.trim(), runtimeConfig),
+    );
   }
 }
 
@@ -325,7 +325,7 @@ export async function validateCollectionDraft(
 
   const [sourceResult, embeddingResult, chromaResult, activePhysicalResult, activeJob] = await Promise.all([
     requiresReindexChecks
-      ? analyzeSourcePath(draft, runtimeConfig)
+      ? analyzeSourcePath(draft, runtimeConfig, hasAnyChanges)
       : Promise.resolve({ blockers: [], warnings: [] }),
     requiresEmbeddingChecks && draft.embeddingModel
       ? resolveEmbeddingTarget({

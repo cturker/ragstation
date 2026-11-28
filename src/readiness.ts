@@ -15,7 +15,7 @@ export type ReadinessIssue = {
 export function recommendedActionFor(code: string, runtimeConfig: ResolvedConfig): string | undefined {
   switch (code) {
     case "CHROMA_UNREACHABLE":
-      return "Start Chroma and verify config/rag.config.yaml chroma.url is correct.";
+      return "Start Chroma and check its address (RAG_CHROMA_URL in .env; with Docker it is http://chroma:8000).";
     case "COLLECTION_MISSING":
     case "COLLECTION_EMPTY":
       return "Run npm run index to create or populate the Chroma collection before sending RAG queries.";
@@ -24,13 +24,13 @@ export function recommendedActionFor(code: string, runtimeConfig: ResolvedConfig
     case "REGISTRY_UNREACHABLE":
       return "Verify SQLite registry database file path is accessible and not corrupted.";
     case "CHAT_NOT_CONFIGURED":
-      return "Optional: to enable /query, choose a chat service and model with PUT /v1/admin/chat-settings (admin panel: Chat services), or run npm run onboard / set RAG_CHAT_BASE_URL and RAG_CHAT_MODEL (plus RAG_CHAT_API_KEY if the provider needs one).";
+      return "Optional: to enable /query, add a chat service and choose it with a model in the admin panel (Chat services), or with POST /v1/admin/chat-services and PUT /v1/admin/chat-settings.";
     case "CHAT_SERVICE_NOT_FOUND":
-      return "Choose an existing chat service and model with PUT /v1/admin/chat-settings, or go back to the server's chat LLM with DELETE /v1/admin/chat-settings.";
+      return "Choose an existing chat service and model with PUT /v1/admin/chat-settings, or turn answers off with DELETE /v1/admin/chat-settings.";
     case "CHAT_PROVIDER_UNREACHABLE":
-      return "Check that the chat LLM is running and that its base URL (details.baseUrl) is correct; it must point to an OpenAI-compatible API such as http://localhost:11434/v1. Change it with PATCH /v1/admin/chat-services/<id>, or chat.baseUrl / RAG_CHAT_BASE_URL for the server service.";
+      return "Check that the chat LLM is running and that its base URL (details.baseUrl) is correct; it must point to an OpenAI-compatible API such as http://localhost:11434/v1. Change it with PATCH /v1/admin/chat-services/<id> (admin panel: Chat services).";
     case "CHAT_PROVIDER_AUTH_FAILED":
-      return "Check the chat API key: PATCH /v1/admin/chat-services/<id> with a new apiKey, or for the server service set RAG_CHAT_API_KEY or rerun npm run onboard.";
+      return "Check the chat API key: PATCH /v1/admin/chat-services/<id> with a new apiKey (admin panel: Chat services).";
     case "CHAT_MODEL_MISSING":
       return "Use a model offered by the chat service (see details.availableModels) with PUT /v1/admin/chat-settings, or pull it there (for Ollama: ollama pull <model>).";
     case "CHAT_MODEL_UNVERIFIED":
@@ -40,11 +40,11 @@ export function recommendedActionFor(code: string, runtimeConfig: ResolvedConfig
     case "EMBEDDING_MODEL_UNSUPPORTED":
       return "Choose a supported built-in embedding model (see GET /v1/admin/models) and re-index the collection.";
     case "EMBEDDING_PROVIDER_NOT_CONFIGURED":
-      return "Set embedding.baseUrl to an OpenAI-compatible API (npm run onboard or RAG_EMBEDDING_BASE_URL), or switch the collection to the builtin provider and re-index.";
+      return "Add an embedding service in the admin panel (Embedding services) and choose it for the collection, or switch the collection to the builtin provider and re-index.";
     case "EMBEDDING_PROVIDER_UNREACHABLE":
-      return `Check that the embedding service is running and that embedding.baseUrl (${runtimeConfig.embedding.baseUrl}) is correct; for Ollama it is http://localhost:11434/v1.`;
+      return "Check that the embedding service is running and that its base URL is correct (admin panel: Embedding services); for Ollama it is http://localhost:11434/v1.";
     case "EMBEDDING_PROVIDER_AUTH_FAILED":
-      return "Check the embedding API key: set RAG_EMBEDDING_API_KEY or rerun npm run onboard to store it in .local/rag_embedding_api_key.secret.";
+      return "Check the embedding service's API key (admin panel: Embedding services, or PATCH /v1/admin/embedding-services/<id>).";
     case "EMBEDDING_MODEL_MISSING":
       return "Use a model offered by the embedding service (see details.availableModels), or pull it there (for Ollama: ollama pull <model>).";
     case "EMBEDDING_MODEL_UNVERIFIED":

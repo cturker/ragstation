@@ -3,9 +3,9 @@ import type { Request, Response, NextFunction } from "express";
 import { z } from "zod";
 import type { AppDependencies } from "../app.js";
 import { HttpError } from "./errors.js";
-import { config, type ResolvedConfig } from "../config.js";
+import { config, MAX_RETRIEVAL_K, type ResolvedConfig } from "../config.js";
 import type { RequestContext } from "./requestContext.js";
-import { resolveReadableCollection } from "../collections/resolveReadableCollection.js";
+import { requireVisibleRagCollection, resolveReadableCollection } from "../collections/resolveReadableCollection.js";
 import { retrieveSources, answerQuestion } from "../rag.js";
 import { activeEmbeddingTarget } from "../embeddings/index.js";
 import { resolveEmbeddingTarget } from "../embeddings/services.js";
@@ -45,6 +45,20 @@ function createRequestAbortSignal(req: Request, res: Response): AbortSignal {
   return controller.signal;
 }
 
+/**
+ * Fields a request with an access key does not get: which services and models serve the collection, and its index
+ * version. A key is publishable (anyone who opens a page that uses it can read these answers) and apps do not need
+ * them; the tenant's own clients (admin panel, sessions, header requests) still get them.
+ */
+const SERVICE_DETAIL_FIELDS = ["activeVersion", "chatModel", "chatServiceId", "embeddingProvider", "embeddingModel", "embeddingServiceId"] as const;
+
+function forCaller(context: RequestContext, body: Record<string, unknown>): Record<string, unknown> {
+  if (!context.accessKey) return body;
+  const trimmed = { ...body };
+  for (const field of SERVICE_DETAIL_FIELDS) delete trimmed[field];
+  return trimmed;
+}
+
 /** The same body as JSON, or as the stream's final `result` event. */
 function sendResult(res: Response, stream: StageStream | null, body: unknown): void {
   if (stream) stream.result(body);
@@ -52,7 +66,7 @@ function sendResult(res: Response, stream: StageStream | null, body: unknown): v
 }
 
 export function createRagRouter(deps: AppDependencies, runtimeConfig: ResolvedConfig = deps.runtimeConfig ?? config) {
-  const router = express.Router();
+  const router = express.Router({ caseSensitive: true });
   const retrieve = deps.ragHandlers?.retrieveSources ?? retrieveSources;
   const answer = deps.ragHandlers?.answerQuestion ?? answerQuestion;
   const resolveCollection = deps.ragHandlers?.resolveReadableCollection ?? resolveReadableCollection;
@@ -68,8 +82,12 @@ export function createRagRouter(deps: AppDependencies, runtimeConfig: ResolvedCo
   router.get("/collections", requireRegistry, async (req, res, next) => {
     try {
       const context = res.locals.requestContext as RequestContext;
-      const collections = await deps.registry!.listVisibleCollections(context);
-      
+      const visible = await deps.registry!.listVisibleCollections(context);
+      // An access key sees only its own collection.
+      const collections = context.accessKey
+        ? visible.filter((collection) => collection.id === context.accessKey!.collectionId)
+        : visible;
+
       const mapped = collections.map(mapToPublicCollectionDTO);
 
       res.json({ collections: mapped });
@@ -82,14 +100,7 @@ export function createRagRouter(deps: AppDependencies, runtimeConfig: ResolvedCo
     try {
       const context = res.locals.requestContext as RequestContext;
       const collectionId = req.params.collectionId as string;
-      const collection = await deps.registry!.getVisibleCollection(context, collectionId);
-      if (!collection) {
-        const exists = await deps.registry!.collectionExists(collectionId);
-        if (exists) {
-          throw new HttpError(403, "COLLECTION_FORBIDDEN", "Collection access forbidden");
-        }
-        throw new HttpError(404, "COLLECTION_NOT_FOUND", "Collection not found");
-      }
+      const collection = await requireVisibleRagCollection(deps.registry!, context, collectionId);
       res.json({ collection: mapToPublicCollectionDTO(collection) });
     } catch (error) {
       next(error);
@@ -100,14 +111,7 @@ export function createRagRouter(deps: AppDependencies, runtimeConfig: ResolvedCo
     try {
       const context = res.locals.requestContext as RequestContext;
       const collectionId = req.params.collectionId as string;
-      const collection = await deps.registry!.getVisibleCollection(context, collectionId);
-      if (!collection) {
-        const exists = await deps.registry!.collectionExists(collectionId);
-        if (exists) {
-          throw new HttpError(403, "COLLECTION_FORBIDDEN", "Collection access forbidden");
-        }
-        throw new HttpError(404, "COLLECTION_NOT_FOUND", "Collection not found");
-      }
+      const collection = await requireVisibleRagCollection(deps.registry!, context, collectionId);
       const readiness = await buildCollectionReadinessPayload(
         deps.registry!,
         context,
@@ -116,6 +120,17 @@ export function createRagRouter(deps: AppDependencies, runtimeConfig: ResolvedCo
         deps.healthChecks,
       );
 
+      // An app with an access key gets what it needs to enable its buttons; the full report (models, service
+      // addresses in messages, blockers) is for the tenant's own tools.
+      if (context.accessKey) {
+        res.json({
+          id: readiness.id,
+          status: readiness.status,
+          activeVersion: readiness.activeVersion,
+          capabilities: readiness.capabilities,
+        });
+        return;
+      }
       res.json(readiness);
     } catch (error) {
       next(error);
@@ -124,7 +139,7 @@ export function createRagRouter(deps: AppDependencies, runtimeConfig: ResolvedCo
 
   const retrieveSchema = z.object({
     question: z.string().trim().min(1),
-    k: z.number().int().positive().optional(),
+    k: z.number().int().positive().max(MAX_RETRIEVAL_K).optional(),
   }).strict();
 
   // With `Accept: text/event-stream` the work is streamed: stage events, then one result or error event.
@@ -178,7 +193,7 @@ export function createRagRouter(deps: AppDependencies, runtimeConfig: ResolvedCo
       });
       const publicResult = result;
 
-      sendResult(res, stream, {
+      sendResult(res, stream, forCaller(context, {
         question: parsed.data.question,
         k: parsed.data.k ?? collection.retrievalK,
         sourceCount: publicResult.sources.length,
@@ -189,7 +204,7 @@ export function createRagRouter(deps: AppDependencies, runtimeConfig: ResolvedCo
         embeddingProvider: embedding.provider,
         embeddingModel: embedding.model,
         ...(embedding.serviceId ? { embeddingServiceId: embedding.serviceId } : {}),
-      });
+      }));
     } catch (error) {
       if (stream) stream.fail(error);
       else next(error);
@@ -205,14 +220,6 @@ export function createRagRouter(deps: AppDependencies, runtimeConfig: ResolvedCo
     let stream: StageStream | null = null;
     try {
       const context = res.locals.requestContext as RequestContext;
-      // Answer generation is optional; without a chat LLM the API is retrieve-only. The chat LLM is the
-      // tenant's choice (PUT /v1/admin/chat-settings), else the server's (.env / config).
-      // No Retry-After: this is a configuration state, not a transient overload.
-      const chatTarget = await resolveChatTarget({ registry: deps.registry, runtimeConfig, context });
-      if (!isChatTargetReady(chatTarget)) {
-        throw new HttpError(503, "CHAT_NOT_CONFIGURED", chatNotConfiguredMessage(chatTarget));
-      }
-
       const parsed = querySchema.safeParse(req.body);
       if (!parsed.success) {
         throw new HttpError(400, "INVALID_REQUEST_BODY", "Invalid query payload", { issues: parsed.error.issues });
@@ -228,6 +235,13 @@ export function createRagRouter(deps: AppDependencies, runtimeConfig: ResolvedCo
       });
       res.locals.collectionId = collection.id;
       res.locals.physicalCollection = collection.activePhysicalCollection;
+      // Answer generation is optional; without a chat LLM the API is retrieve-only. The chat LLM is the tenant's
+      // choice (admin panel: Chat services). Checked after the collection, so another tenant's collection is
+      // always 403/404. No Retry-After: this is a configuration state, not a transient overload.
+      const chatTarget = await resolveChatTarget({ registry: deps.registry, runtimeConfig, context });
+      if (!isChatTargetReady(chatTarget)) {
+        throw new HttpError(503, "CHAT_NOT_CONFIGURED", chatNotConfiguredMessage(chatTarget));
+      }
       const embedding = await resolveEmbeddingTarget({
         registry: deps.registry,
         runtimeConfig,
@@ -256,7 +270,7 @@ export function createRagRouter(deps: AppDependencies, runtimeConfig: ResolvedCo
       });
       const { chatModel, chatServiceId, embeddingProvider, embeddingModel, ...publicResult } = result;
 
-      sendResult(res, stream, {
+      sendResult(res, stream, forCaller(context, {
         ...publicResult,
         collectionId: collection.id,
         collectionDisplayName: collection.displayName,
@@ -266,7 +280,7 @@ export function createRagRouter(deps: AppDependencies, runtimeConfig: ResolvedCo
         embeddingProvider,
         embeddingModel,
         ...(embedding.serviceId ? { embeddingServiceId: embedding.serviceId } : {}),
-      });
+      }));
     } catch (error) {
       if (stream) stream.fail(error);
       else next(error);

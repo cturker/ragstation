@@ -5,7 +5,7 @@ This file provides end-to-end request examples for the most important backend wo
 Set these environment variables first:
 
 ```powershell
-$BASE_URL = "http://localhost:3000"
+$BASE_URL = "http://localhost:3010"
 $TENANT_ID = "default"
 $USER_ID = "frontend-user"
 $REQUEST_ID = [guid]::NewGuid().ToString()
@@ -34,11 +34,13 @@ curl.exe -i "$BASE_URL/ready?details=true&strict=true"
 
 Use `/ready` for environment or deployment diagnostics. For collection-specific UI behavior, use `GET /v1/rag/collections/:collectionId/ready`.
 
-Answer generation is optional. Without a chat LLM (the shipped default) the summary reports `queryEnabled: false`, `queryReady: false`, `systemReadyFor: "retrieve-and-index"`, and still `ready: true`; `/retrieve` and indexing work, `/query` returns `503 CHAT_NOT_CONFIGURED`. With a chat LLM configured, `dependencies.chat` in `?details=true` shows the result of a cached `GET {chat.baseUrl}/models` check (never a generation).
+Answer generation is optional. Without a chat LLM (the shipped default) the summary reports `queryEnabled: false`, `queryReady: false`, `systemReadyFor: "retrieve-and-index"`, and still `ready: true`; `/retrieve` and indexing work, `/query` returns `503 CHAT_NOT_CONFIGURED`. With a chat LLM chosen (Chat services in the admin panel; `chatSource` is `tenant`, else `none`), `dependencies.chat` in `?details=true` shows the result of a cached `GET {baseUrl}/models` check of its service (never a generation).
 
-`dependencies.embedding` in `?details=true` checks the configured default embedding for new collections, without running an embedding. With the default `builtin` provider, `EMBEDDING_MODEL_NOT_DOWNLOADED` is a non-blocking warning until the first indexing downloads the model (about 346 MB, one time, into `embedding.cacheDir`). With `openai-compatible`, it is a cached `GET {embedding.baseUrl}/models` check; `EMBEDDING_PROVIDER_NOT_CONFIGURED`, `EMBEDDING_PROVIDER_UNREACHABLE`, `EMBEDDING_PROVIDER_AUTH_FAILED`, and `EMBEDDING_MODEL_MISSING` block `index` only (new collections); existing collections keep their own embedding and are checked by their collection `/ready`.
+`GET /ready` has no check of a default embedding: every collection has its own embedding, checked by its collection `/ready` (`modelAvailability`). With the `builtin` provider, `EMBEDDING_MODEL_NOT_DOWNLOADED` is a non-blocking warning until the first indexing downloads the model (about 346 MB, one time, into the `RAG_EMBEDDING_CACHE_DIR` folder). With an embedding service, it is a cached `GET {baseUrl}/models` check; `EMBEDDING_PROVIDER_UNREACHABLE`, `EMBEDDING_PROVIDER_AUTH_FAILED` and `EMBEDDING_MODEL_MISSING` block `index` for that collection.
 
 ## 1. Public RAG Flow
+
+The examples send `x-tenant-id` (no access key). An app with a collection access key sends `-H "Authorization: Bearer $ACCESS_KEY"` instead; the key then decides the tenant and allows only its collection. A server with *Public API needs an access key* on (Settings > Apps & websites; the default) answers only requests with a key (or an admin session), so the `x-tenant-id` examples only work after an admin turned it off. Ready-to-use code for a collection: `GET /v1/admin/collections/:collectionId/snippets` (admin panel: **Use in your app**).
 
 ### List visible collections
 
@@ -129,7 +131,7 @@ curl.exe -s "$BASE_URL/v1/admin/runtime"
 
 Embedding-specific failures (also possible on `/query`):
 
-- `503 EMBEDDING_PROVIDER_NOT_CONFIGURED`: the collection uses the `openai-compatible` provider but no `embedding.baseUrl` is configured.
+- `503 EMBEDDING_PROVIDER_NOT_CONFIGURED`: the collection uses the `openai-compatible` provider but its embedding service no longer exists (add one in the admin panel, Embedding services).
 - `503 EMBEDDING_PROVIDER_UNREACHABLE`: the embedding service cannot be reached, or the built-in model could not be downloaded or loaded.
 - `502 EMBEDDING_PROVIDER_ERROR`: the embedding service returned an HTTP error; see `details.upstreamStatus` and `details.providerMessage`.
 - `409 EMBEDDING_DIMENSION_MISMATCH`: the query vector size differs from the index (`details.expectedDimensions`, `details.gotDimensions`); reindex the collection.
@@ -149,7 +151,7 @@ curl.exe -s `
 
 The response JSON includes the effective `embeddingProvider` / `embeddingModel` used for retrieval and the `chatModel` / `chatServiceId` that generated the answer.
 
-This endpoint needs the optional chat LLM (any OpenAI-compatible chat completions API): the tenant's choice ([Choose the chat LLM for /query](#choose-the-chat-llm-for-query)), else the one from `RAG_CHAT_BASE_URL` / `RAG_CHAT_MODEL` (plus `RAG_CHAT_API_KEY` if the provider needs a key; or `npm run onboard`). Chat-specific failures:
+This endpoint needs the optional chat LLM (any OpenAI-compatible chat completions API): the tenant's choice ([Choose the chat LLM for /query](#choose-the-chat-llm-for-query)); without one it returns `503 CHAT_NOT_CONFIGURED`. Chat-specific failures:
 
 - `503 CHAT_NOT_CONFIGURED`: the tenant has no chat LLM (retrieve-only), or the chat service it chose no longer exists. Returned before body validation and collection lookup, without `Retry-After`. Use `/retrieve` instead.
 - `503 CHAT_PROVIDER_UNREACHABLE`: the chat API cannot be reached.
@@ -157,9 +159,26 @@ This endpoint needs the optional chat LLM (any OpenAI-compatible chat completion
 
 ## 2. Admin Auth Flow
 
-When `adminAuth.enabled=false`, the legacy header-based admin flow continues to work for local development. When `adminAuth.enabled=true`, the admin shell and `/v1/admin/**` routes require a session cookie, and protected mutations also require `x-admin-action-token`.
+Sign-in is always on: the admin shell and `/v1/admin/**` routes require a session cookie, and protected mutations also require `x-admin-action-token`. There is no header-based fallback.
 
-The admin examples below keep `x-tenant-id` and `x-user-id` visible because the same snippets also work in local fallback mode. When admin auth is enabled, `/v1/admin/**` ignores caller-supplied tenant/user headers and derives both values from the authenticated session.
+The admin examples below keep `x-tenant-id` and `x-user-id` visible out of habit; `/v1/admin/**` ignores caller-supplied tenant/user headers and derives both values from the session.
+
+### Create the first admin (new server)
+
+While the server has no user it prints a one-time setup code to its log (`docker compose logs backend`).
+
+```powershell
+curl.exe -s "$BASE_URL/v1/admin/setup"        # {"required":true}
+
+curl.exe -i `
+  -c "$COOKIE_JAR" `
+  -X POST `
+  -H "content-type: application/json" `
+  -d '{"setupCode":"<code from the log>","username":"owner","password":"a password of 12 or more characters"}' `
+  "$BASE_URL/v1/admin/setup"
+```
+
+`201` signs the new admin in (cookie saved in `$COOKIE_JAR`). `403 SETUP_CODE_INVALID` for a wrong code, `409 SETUP_DONE` once a user exists. Later users are added by admins with `POST /v1/admin/users`, see [admin_api_endpoints.md](./admin_api_endpoints.md#first-admin-and-users).
 
 ### Log in
 
@@ -168,7 +187,7 @@ curl.exe -i `
   -c "$COOKIE_JAR" `
   -X POST `
   -H "content-type: application/json" `
-  -d '{"username":"admin","password":"secret"}' `
+  -d '{"username":"owner","password":"your-password"}' `
   "$BASE_URL/v1/admin/auth/login"
 ```
 
@@ -200,6 +219,31 @@ curl.exe -i `
   "$BASE_URL/v1/admin/auth/logout"
 ```
 
+### Read and change server settings
+
+Everyone signed in reads the settings; admins change them (capability `manageSettings`, action token). Send only what changed; `null` goes back to the default.
+
+```powershell
+curl.exe -s -b "$COOKIE_JAR" "$BASE_URL/v1/admin/settings"
+
+$ACTION_TOKEN = ((curl.exe -s `
+  -b "$COOKIE_JAR" `
+  -X POST `
+  -H "content-type: application/json" `
+  -d '{"method":"PUT","path":"/v1/admin/settings"}' `
+  "$BASE_URL/v1/admin/auth/action-token" | ConvertFrom-Json).actionToken)
+
+curl.exe -s `
+  -b "$COOKIE_JAR" `
+  -X PUT `
+  -H "content-type: application/json" `
+  -H "x-admin-action-token: $ACTION_TOKEN" `
+  -d '{"values":{"rateLimitPerMinute":120,"publicBaseUrl":"https://rag.example.com"}}' `
+  "$BASE_URL/v1/admin/settings"
+```
+
+The change applies at once. `400 INVALID_REQUEST_BODY` with `details.issues` (`{ key, message }`) when a value is out of range or the chunk overlap is not smaller than the chunk size; nothing is saved then.
+
 ## 3. Admin Collection Creation Flow
 
 ### Inspect backend defaults for the create form
@@ -213,7 +257,7 @@ curl.exe -s `
   "$BASE_URL/v1/admin/config/defaults"
 ```
 
-Use this response to show the backend defaults in the create form before the user saves anything. Its `chat` object (`enabled`, `baseUrl`, `model`, `apiKeyConfigured`) describes the optional server chat LLM from .env / config (each tenant can choose its own with `PUT /v1/admin/chat-settings`); it is read-only and not part of the collection form.
+Use this response to show the backend defaults in the create form before the user saves anything. It has no chat block: each tenant chooses its chat LLM with `PUT /v1/admin/chat-settings`, which is not part of the collection form. The values are the *New collections* settings (`GET /v1/admin/settings`).
 
 ### Inspect model discovery for the create form
 
@@ -252,7 +296,7 @@ curl.exe -s `
 
 The collection gets its own folder, and you add its documents with the files endpoints (see "Upload documents to a collection" below). A request cannot give a folder: `sourcePath` returns `400 INVALID_REQUEST_BODY`.
 
-Omitted `embeddingProvider` / `embeddingModel` come from the configured default (`modelDefaults` in `GET /v1/admin/config/defaults`). To use another provider, send for example `"embeddingProvider":"openai-compatible","embeddingModel":"bge-m3"` (an `openai-compatible` collection needs an explicit model). The create preflight never downloads or embeds; it can fail with `422 UNAVAILABLE_MODEL`, `422 EMBEDDING_PROVIDER_NOT_CONFIGURED`, or `503 EMBEDDING_PROVIDER_UNREACHABLE`, and then creates nothing.
+Omitted `embeddingProvider` / `embeddingModel` mean the built-in model (`modelDefaults` in `GET /v1/admin/config/defaults`). To use another provider, send for example `"embeddingProvider":"openai-compatible","embeddingModel":"bge-m3"` (an `openai-compatible` collection needs an explicit model). The create preflight never downloads or embeds; it can fail with `422 UNAVAILABLE_MODEL`, `422 EMBEDDING_PROVIDER_NOT_CONFIGURED`, or `503 EMBEDDING_PROVIDER_UNREACHABLE`, and then creates nothing.
 
 ### Validate before saving or reindexing
 
@@ -333,9 +377,8 @@ curl.exe -s `
 
 Notes:
 
-- Without admin auth (the default), skip the cookie and the action token: `curl.exe -F "files=@handbook.pdf" "$BASE_URL$UPLOAD_PATH"`.
 - Success is `201 Created` with `uploaded`, `rejected` (unsupported type or invalid name, per file) and the collection's `indexState` (`documentsChanged: true`).
-- `409 COLLECTION_INDEX_ALREADY_RUNNING`: wait for the running job. `413 FILE_TOO_LARGE`: the file is above `uploads.maxFileSizeMb`.
+- `409 COLLECTION_INDEX_ALREADY_RUNNING`: wait for the running job. `413 FILE_TOO_LARGE`: the file is above the *Largest file* setting (50 MB by default).
 - Then trigger a reindex (section 4); searches use the new documents once the job succeeds. (Deletes, below, need no reindex.)
 
 ### List documents
@@ -375,7 +418,7 @@ Success is `204 No Content`; an unknown name returns `404 DOCUMENT_NOT_FOUND`. T
 
 ### Add an embedding service and use it in a collection
 
-Embedding services are connections to OpenAI-compatible embedding APIs (Ollama, OpenAI, LM Studio...). Adding one takes effect immediately, without a restart. Managing them needs the admin role when admin auth is on.
+Embedding services are connections to OpenAI-compatible embedding APIs (Ollama, OpenAI, LM Studio...). Adding one takes effect immediately, without a restart. Managing them needs the admin role.
 
 ```powershell
 $ACTION_TOKEN = ((curl.exe -s `
@@ -396,13 +439,12 @@ curl.exe -s `
 
 Notes:
 
-- Without admin auth (the default), skip the cookie and the action token. The response then carries a `warnings` entry about it.
 - Check a service before using it: `POST /v1/admin/embedding-services/test` with `{"serviceId":"<service-id>"}` (or `{"baseUrl":"...","apiKey":"..."}` before saving) lists its models with a free `GET /models`; it needs no action token.
 - Create a collection with `"embeddingProvider":"openai-compatible","embeddingServiceId":"<service-id>","embeddingModel":"bge-m3"`. Change a service's URL or key with `PATCH /v1/admin/embedding-services/<service-id>`; collections use it at once. `DELETE` refuses a service that collections still use (`409 EMBEDDING_SERVICE_IN_USE`).
 
 ### Choose the chat LLM for /query
 
-`/query` needs a chat LLM. Add a chat service, look at its models, then choose the service and model for the tenant. Every step takes effect at once, without a restart. Without admin auth (the default), skip the cookie and the action tokens. With admin auth on, mint a token for each mutating call as above (`{"method":"POST","path":"/v1/admin/chat-services"}`, `{"method":"PUT","path":"/v1/admin/chat-settings"}`) and send it as `x-admin-action-token`; only the admin role may do this.
+`/query` needs a chat LLM. Add a chat service, look at its models, then choose the service and model for the tenant. Every step takes effect at once, without a restart. Mint a token for each mutating call as above (`{"method":"POST","path":"/v1/admin/chat-services"}`, `{"method":"PUT","path":"/v1/admin/chat-settings"}`) and send it as `x-admin-action-token`; only the admin role may do this.
 
 ```powershell
 # 1. Add the chat service (an Ollama on the Docker host here; add "apiKey" for cloud APIs).
@@ -433,8 +475,7 @@ curl.exe -s "$BASE_URL/v1/admin/chat-settings"
 Notes:
 
 - `PUT /v1/admin/chat-settings` refuses a model the service does not list (`422 CHAT_MODEL_MISSING`, `details.availableModels`). If the service is down, the choice is still saved and `warnings` says why it cannot be used yet.
-- `{"serviceId":"server","model":"..."}` uses the chat LLM from `.env` / config (`RAG_CHAT_BASE_URL`) with another model.
-- `DELETE /v1/admin/chat-settings` removes the choice: the tenant goes back to the `.env` / config chat LLM, or to retrieve-only.
+- `DELETE /v1/admin/chat-settings` removes the choice: answers are off again (retrieve-only; `/query` returns `503 CHAT_NOT_CONFIGURED`).
 - `DELETE /v1/admin/chat-services/<id>` refuses the chosen service (`409 CHAT_SERVICE_IN_USE`).
 - Public clients see the result without the admin API: `GET /ready` (`queryEnabled`, `config.chatServiceId`) and `capabilities.query` in collection readiness, per tenant (`x-tenant-id`).
 
@@ -577,11 +618,11 @@ Notes:
 - `nextCursor` is opaque; pass it back unchanged if you paginate.
 - If any selected collection is outside the current tenant, expect `403 COLLECTION_FORBIDDEN`.
 - If any selected collection does not exist, expect `404 COLLECTION_NOT_FOUND`.
-- Use this endpoint for persisted operator history such as reindex, delete, document uploads and deletes (`document_upload`, `document_delete`), query, retrieve, and related failures.
+- Use this endpoint for persisted operator history such as collection creation and settings changes (`collection_create`, `collection_update`), reindex, job cancels (`job_cancel`), delete, document uploads and deletes (`document_upload`, `document_delete`), query, retrieve, and related failures.
 
 ## 6. Job Cancel And Delete Flow
 
-When `adminAuth.enabled=true`, these mutations require the session cookie **and** a freshly minted `x-admin-action-token` (bound to the exact method + path), exactly like the reindex flow. The snippets below mint the token just in time.
+These mutations require the session cookie **and** a freshly minted `x-admin-action-token` (bound to the exact method + path), exactly like the reindex flow. The snippets below mint the token just in time.
 
 ### Cancel a queued or running job
 

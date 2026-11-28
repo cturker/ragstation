@@ -24,6 +24,8 @@ import os from "node:os";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
 import { fileURLToPath } from "node:url";
+import { hashPassword } from "../src/admin/passwordHash.js";
+import { createSqliteCollectionRegistry } from "../src/collections/sqliteRegistry.js";
 
 // ---------------------------------------------------------------------------------------------------------------
 // Configuration
@@ -319,10 +321,45 @@ function latencyStats(recs: Rec[]): LatencyStats {
 
 interface ApiResult { status: number; ms: number; body: any; headers: Headers; error?: string }
 
+/** The admin user of each tenant (created in the registry before the backend starts) and its session cookie. */
+const ADMIN_PASSWORD = "load-test-password-not-real";
+const TENANT_USERS: Record<string, string> = { default: "loadtest", "tenant-2": "loadtest-t2" };
+const sessionCookies = new Map<string, string>();
+
+/** Signs in as each tenant's admin (sign-in is always on). */
+async function signInTenants(): Promise<void> {
+  for (const [tenant, username] of Object.entries(TENANT_USERS)) {
+    const res = await fetch(`${BASE}/v1/admin/auth/login`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ username, password: ADMIN_PASSWORD }),
+    });
+    if (!res.ok) throw new Error(`sign-in as ${username} failed: ${res.status} ${await res.text()}`);
+    sessionCookies.set(tenant, (res.headers.get("set-cookie") ?? "").split(";")[0]);
+  }
+}
+
+/**
+ * Admin requests carry the tenant's session cookie and, when they change something, a fresh action token (fetched
+ * before the timed request). /v1/rag requests name the tenant with x-tenant-id (the key requirement is off here).
+ */
 async function api(method: string, urlPath: string, opts: { body?: unknown; form?: FormData; tenant?: string; user?: string; signal?: AbortSignal; headers?: Record<string, string> } = {}): Promise<ApiResult> {
   const headers: Record<string, string> = { ...(opts.headers ?? {}) };
-  if (opts.tenant) headers["x-tenant-id"] = opts.tenant;
-  if (opts.user) headers["x-user-id"] = opts.user;
+  if (urlPath.startsWith("/v1/admin/")) {
+    const cookie = sessionCookies.get(opts.tenant ?? "default");
+    if (cookie) headers.cookie = cookie;
+    if (cookie && method !== "GET" && !urlPath.startsWith("/v1/admin/auth/")) {
+      const token = await fetch(`${BASE}/v1/admin/auth/action-token`, {
+        method: "POST",
+        headers: { "content-type": "application/json", cookie },
+        body: JSON.stringify({ method, path: urlPath.split("?")[0] }),
+      }).then((res) => res.json() as Promise<{ actionToken?: string }>).catch(() => ({ actionToken: undefined }));
+      if (token.actionToken) headers["x-admin-action-token"] = token.actionToken;
+    }
+  } else {
+    if (opts.tenant) headers["x-tenant-id"] = opts.tenant;
+    if (opts.user) headers["x-user-id"] = opts.user;
+  }
   let body: string | FormData | undefined;
   if (opts.form) body = opts.form;
   else if (opts.body !== undefined) { headers["content-type"] = "application/json"; body = JSON.stringify(opts.body); }
@@ -521,18 +558,21 @@ async function setupEnvironment(): Promise<void> {
   await assertPortsFree();
   fs.rmSync(ENV_DIR, { recursive: true, force: true });
   fs.mkdirSync(ENV_DIR, { recursive: true });
-  fs.writeFileSync(path.join(ENV_DIR, "rag.config.yaml"), [
-    "server:", `  port: ${BACKEND_PORT}`,
-    "registry:", "  path: ./registry.sqlite",
-    "chroma:", `  url: http://localhost:${CHROMA_PORT}`,
-    "embedding:", "  provider: builtin", `  cacheDir: ${MODEL_CACHE_DIR}`,
-    "collectionDefaults:", `  chunkSize: ${CHUNK_SIZE}`, `  chunkOverlap: ${CHUNK_OVERLAP}`,
-    "cleanup:", "  retentionMs: 300000",
-    "rateLimit:", "  maxRequestsPerMinute: 0",
-    "adminAuth:", "  enabled: false",
-    "sampleCollection:", "  enabled: false",
-    "",
-  ].join("\n"));
+  // Users and settings live in the registry: an admin per tenant, and the settings an admin would set in the panel.
+  const seed = createSqliteCollectionRegistry({ dbPath: path.join(ENV_DIR, "registry.sqlite") });
+  const passwordHash = await hashPassword(ADMIN_PASSWORD);
+  for (const [tenantId, username] of Object.entries(TENANT_USERS)) {
+    await seed.createAdminUser({ username, passwordHash, role: "admin", tenantId, createdBy: "load-test" });
+  }
+  await seed.saveServerSettings([
+    { key: "chunkSize", value: CHUNK_SIZE },
+    { key: "chunkOverlap", value: CHUNK_OVERLAP },
+    { key: "retiredIndexRetentionMinutes", value: 5 },
+    { key: "rateLimitPerMinute", value: 0 },
+    // The load test names tenants with x-tenant-id on /v1/rag.
+    { key: "requireAccessKey", value: false },
+  ], "load-test");
+  seed.close?.();
 
   run("docker", ["rm", "-f", CHROMA_CONTAINER], { ignoreError: true });
   run("docker", ["run", "-d", "--name", CHROMA_CONTAINER, "-p", `${CHROMA_PORT}:8000`, CHROMA_IMAGE]);
@@ -551,8 +591,7 @@ async function setupEnvironment(): Promise<void> {
       RAG_REGISTRY_PATH: "./registry.sqlite",
       RAG_CHROMA_URL: `http://localhost:${CHROMA_PORT}`,
       RAG_EMBEDDING_CACHE_DIR: MODEL_CACHE_DIR,
-      RAG_CONFIG_PATH: "./rag.config.yaml",
-      RAG_ADMIN_SESSION_SECRET: "e2e-only-secret-not-real",
+      RAG_SAMPLE_COLLECTION: "false",
     },
     stdio: ["ignore", logFd, logFd],
     windowsHide: true,
@@ -567,6 +606,7 @@ async function setupEnvironment(): Promise<void> {
     if (backendExit !== undefined) throw new BackendExitedError(`The test backend exited during startup (code ${backendExit}); see ${path.join(ENV_DIR, "server.log")}.`);
     return (await fetch(`${BASE}/health`)).ok;
   }, 90_000, "the backend /health");
+  await signInTenants();
   log("setup: backend is up");
 }
 
@@ -1295,12 +1335,13 @@ async function waitForGenerationIdle(timeoutMs: number): Promise<boolean> {
  * Phase A: query clients keep the service busy for a while, readers retrieve meanwhile. RAGStation must send at most
  * 2 answers at once, report the wait (`generation_queued`, `generationQueueMs`), and retrieve must not wait for it.
  * Phase B: the fake LLM slows down to 12 s per answer and 8 queries arrive at once: the ones that cannot get a slot
- * within `limits.queueTimeoutMs` (30 s) get 503 MODEL_BACKPRESSURE with Retry-After and never reach the LLM.
+ * within the queue timeout (Settings > Load, 30 s) get 503 MODEL_BACKPRESSURE with Retry-After and never reach the LLM.
  */
 async function scenario7(ctx: Ctx, shared: Shared) {
   const limit = 2;
-  const info = await api("GET", "/v1/admin/server-info");
-  const queueTimeoutMs: number = info.body?.limits?.queueTimeoutMs?.value ?? 30_000;
+  const settings = await api("GET", "/v1/admin/settings");
+  const queueTimeoutMs: number = settings.body?.groups?.flatMap((group: any) => group.settings)
+    .find((entry: any) => entry.key === "queueTimeoutMs")?.value ?? 30_000;
   const created = await mustApi("POST", "/v1/admin/chat-services", { body: { name: `fake-chat-${Date.now()}`, baseUrl: `http://localhost:${FAKE_PORT}/v1`, maxParallelRequests: limit } }, [201], "register fake chat service");
   const chatServiceId: string = created.body.service.id;
   await mustApi("PUT", "/v1/admin/chat-settings", { body: { serviceId: chatServiceId, model: "fake-chat" } }, [200, 201, 204], "choose the fake chat service");
@@ -1371,7 +1412,7 @@ async function scenario7(ctx: Ctx, shared: Shared) {
     };
     ctx.checks.push({
       id: "generation-queue-timeout",
-      label: `Answers that cannot start within limits.queueTimeoutMs (${queueTimeoutMs} ms) get 503 MODEL_BACKPRESSURE (stage generation_queued, Retry-After) and never reach the LLM`,
+      label: `Answers that cannot start within the queue timeout (${queueTimeoutMs} ms) get 503 MODEL_BACKPRESSURE (stage generation_queued, Retry-After) and never reach the LLM`,
       pass: timedOut.length > 0
         && answered.length + timedOut.length === burst.length
         && timedOut.every((b) => b.stage === "generation_queued" && b.retryAfter !== null)

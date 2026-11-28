@@ -46,7 +46,7 @@ describe("document management model", () => {
       projectRoot,
       registryPath: path.join(projectRoot, "data", "registry.sqlite"),
       uploadsDir: path.join(projectRoot, "data", "collections"),
-      embedding: { ...config.embedding, provider: "builtin", model: DEFAULT_BUILTIN_EMBEDDING_MODEL, baseUrl: "" },
+      embedding: { ...config.embedding },
     };
     registry = createSqliteCollectionRegistry({ dbPath: ":memory:" });
   });
@@ -153,5 +153,19 @@ describe("document management model", () => {
     await writeCollectionFiles(runtimeConfig, collection.id, { "guide.md": "# Guide\nSome text." });
     const ready = await validateReindex();
     assert.deepEqual(ready.blockers, []);
+  });
+
+  it("lets index settings be saved before documents are uploaded, with a warning", async () => {
+    const collection = await createCollection();
+    const result = await validateCollectionDraft(
+      buildUpdateValidationDraft(collection, { chunkSize: 800 }),
+      runtimeConfig,
+      registry,
+      context,
+      healthChecks,
+    );
+    assert.deepEqual(result.blockers, []);
+    assert.deepEqual(result.warnings.map((issue) => issue.code), ["NO_INDEXABLE_DOCUMENTS"]);
+    assert.equal(result.impact.reindexRequired, true);
   });
 });

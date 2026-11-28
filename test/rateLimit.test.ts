@@ -1,8 +1,25 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { createInMemoryRequestRateLimiter, createRateLimitKey } from "../src/http/rateLimit.js";
+import { config } from "../src/config.js";
+import { createInMemoryRequestRateLimiter, createRateLimitKey, rateLimitSettingsOf } from "../src/http/rateLimit.js";
 
 describe("rate limit key collision and hardening", () => {
+  it("reads the server's limit on every check, so a changed setting applies at once", () => {
+    const runtimeConfig = { ...config, rateLimitEnabled: true, rateLimitMaxRequestsPerWindow: 1 };
+    const limiter = createInMemoryRequestRateLimiter(rateLimitSettingsOf(runtimeConfig));
+    const request = { tenantId: "t", userId: "u", collectionId: "c", operation: "query" as const, nowMs: 1000 };
+    assert.equal(limiter.check(request).allowed, true);
+    assert.equal(limiter.check(request).allowed, false, "limit 1 reached");
+
+    runtimeConfig.rateLimitMaxRequestsPerWindow = 3;
+    const raised = limiter.check(request);
+    assert.equal(raised.allowed, true, "raised to 3 without a restart");
+    assert.equal(raised.limit, 3);
+
+    runtimeConfig.rateLimitEnabled = false;
+    for (let i = 0; i < 5; i += 1) assert.equal(limiter.check(request).allowed, true, "turned off");
+  });
+
   it("prevents collisions when fields contain separator characters", () => {
     const limiter = createInMemoryRequestRateLimiter({
       enabled: true,

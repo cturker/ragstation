@@ -14,25 +14,15 @@ import { EmbeddingScheduler } from "../../src/embeddings/scheduler.js";
 import { HttpError } from "../../src/http/errors.js";
 import type { OperationalLogEvent } from "../../src/observability/logger.js";
 import { answerQuestion, retrieveSources } from "../../src/rag.js";
+import { chooseTestChat } from "../helpers/chatChoice.js";
+import { openTestAdminAuth } from "../helpers/testAdminAuth.js";
 
 // The real retrieveSources / answerQuestion run here; only the edges are stubbed: Chroma, the built-in query
 // embedding and the chat LLM. Nothing touches the network or downloads a model.
 const MODEL = "onnx-community/embeddinggemma-2-ONNX";
 const baseConfig: ResolvedConfig = {
   ...loadedConfig,
-  chat: {
-    enabled: true,
-    baseUrl: "http://chat.test/v1",
-    model: "test-chat-model",
-    apiKey: "test-key",
-    apiKeySource: "env",
-    maxParallelRequests: 1,
-    temperature: undefined,
-    maxTokens: undefined,
-    maxContextTokens: undefined,
-  },
   rateLimitEnabled: false,
-  adminAuth: { ...loadedConfig.adminAuth, enabled: false },
 };
 
 const collection = {
@@ -73,6 +63,7 @@ async function startApp(overrides: Partial<ResolvedConfig> = {}, deps: Partial<A
   const app = createApp({
     runtimeConfig: { ...baseConfig, ...overrides },
     registry,
+    adminAuth: openTestAdminAuth(),
     logEvent: (event) => { operationalLogs.push(event); },
     ragHandlers: {
       resolveReadableCollection: async (req) => {
@@ -91,6 +82,8 @@ let main: { server: Server; baseUrl: string };
 
 before(async () => {
   registry = createSqliteCollectionRegistry({ dbPath: ":memory:" });
+  // The tenant's chat choice (admin panel: Chat services); one answer at a time.
+  await chooseTestChat(registry, { model: "test-chat-model", apiKey: "test-key", maxParallelRequests: 1 });
   main = await startApp();
 });
 
@@ -215,6 +208,8 @@ describe("retrieve and query report their stages and timings", () => {
     const events = await readEvents(streamResponse);
     const last = events.at(-1)!;
     assert.equal(last.event, "error");
+    // A stream also names its request id in the header, the same one as in its error event.
+    assert.equal(streamResponse.headers.get("x-request-id"), last.data.requestId);
     assert.deepEqual({ ...last.data, requestId: undefined }, { ...jsonBody, requestId: undefined });
 
     const log = operationalLogs.filter((event) => event.operation === "retrieve" && event.details?.stream).at(-1);
@@ -382,7 +377,7 @@ describe("waiting for the chat LLM", () => {
         return { content: "Alpha." };
       };
     });
-    // The chat service's maxParallelRequests is 1 (baseConfig.chat), so the second answer waits in RAGStation's queue.
+    // The chat service's maxParallelRequests is 1 (chooseTestChat), so the second answer waits in RAGStation's queue.
     const busy = await startApp({ queueTimeoutMs: 100 });
     try {
       const first = post(busy.baseUrl, "/v1/rag/collections/docs/query", { question: "holds the chat slot" });

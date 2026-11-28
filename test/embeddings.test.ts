@@ -20,6 +20,8 @@ import {
   clearEmbeddingInstances,
   DEFAULT_BUILTIN_EMBEDDING_MODEL,
   getEmbeddings,
+  type EmbeddingConnection,
+  type EmbeddingTarget,
 } from "../src/embeddings/index.js";
 import { getBuiltinEmbeddingModelSpec } from "../src/embeddings/models.js";
 import { clearProviderStatusCache } from "../src/providers/openaiCompatible.js";
@@ -27,20 +29,21 @@ import { RagQueryError, retrieveSources } from "../src/rag.js";
 
 const BUILTIN = DEFAULT_BUILTIN_EMBEDDING_MODEL;
 
-function externalConfig(overrides: Partial<ResolvedConfig["embedding"]> = {}): ResolvedConfig {
-  return {
-    ...config,
-    embedding: {
-      ...config.embedding,
-      provider: "openai-compatible",
-      model: "nomic-embed-text",
-      baseUrl: "http://embed.test/v1",
-      apiKey: "secret-embed-key",
-      apiKeySource: "env",
-      ...overrides,
-    },
-  };
+function externalConfig(): ResolvedConfig {
+  return config;
 }
+
+/** An openai-compatible target with the connection of an embedding service added in the admin panel. */
+function externalTarget(model: string, connection: EmbeddingConnection | null = EMBED_SERVICE): EmbeddingTarget {
+  return { provider: "openai-compatible", model, serviceId: "embed-1", connection };
+}
+
+const EMBED_SERVICE: EmbeddingConnection = {
+  serviceId: "embed-1",
+  baseUrl: "http://embed.test/v1",
+  apiKey: "secret-embed-key",
+  version: "v1",
+};
 
 afterEach(() => {
   clearLoadedBuiltinModels();
@@ -226,7 +229,7 @@ describe("openai-compatible embeddings", () => {
       }), { status: 200, headers: { "content-type": "application/json" } });
     }) as typeof fetch;
 
-    const embeddings = getEmbeddings(externalConfig(), { provider: "openai-compatible", model: "nomic-embed-text", serviceId: "server" }, { fetch: fakeFetch });
+    const embeddings = getEmbeddings(externalConfig(), externalTarget("nomic-embed-text"), { fetch: fakeFetch });
     assert.deepEqual(await embeddings.embedQuery("hello"), [0.1, 0.2]);
     assert.equal(requests[0].url, "http://embed.test/v1/embeddings");
     assert.equal(requests[0].auth, "Bearer secret-embed-key");
@@ -235,12 +238,12 @@ describe("openai-compatible embeddings", () => {
   });
 
   it("reports an unconfigured service and a missing model without sending an embedding", async () => {
-    const notConfigured = await checkEmbeddingTarget(externalConfig({ baseUrl: "" }), { provider: "openai-compatible", model: "m", serviceId: "server" });
+    const notConfigured = await checkEmbeddingTarget(externalConfig(), externalTarget("m", null));
     assert.equal(notConfigured.configured, false);
     assert.equal(notConfigured.ok, false);
 
     const listing = (async () => new Response(JSON.stringify({ data: [{ id: "other" }] }), { status: 200 })) as unknown as typeof fetch;
-    const missing = await checkEmbeddingTarget(externalConfig(), { provider: "openai-compatible", model: "nomic-embed-text", serviceId: "server" }, { fetch: listing });
+    const missing = await checkEmbeddingTarget(externalConfig(), externalTarget("nomic-embed-text"), { fetch: listing });
     assert.equal(missing.modelListed, false);
     assert.deepEqual(missing.availableModels, ["other"]);
 
@@ -278,13 +281,13 @@ describe("retrieval error mapping", () => {
   it("maps embedding service failures and a missing service without leaking the API key", async (t) => {
     mockStoredCollection(t);
     const runtimeConfig = externalConfig();
-    const embeddings = getEmbeddings(runtimeConfig, { provider: "openai-compatible", model: "nomic-embed-text", serviceId: "server" });
+    const embeddings = getEmbeddings(runtimeConfig, externalTarget("nomic-embed-text"));
     const embedQuery = t.mock.method(embeddings, "embedQuery", async () => {
       throw Object.assign(new Error("Incorrect API key provided: secret-embed-key"), { status: 401 });
     });
 
     await assert.rejects(
-      retrieveSources("q", { collectionName: "c", runtimeConfig, embeddingProvider: "openai-compatible", embeddingModel: "nomic-embed-text", embeddingTarget: { provider: "openai-compatible", model: "nomic-embed-text", serviceId: "server" } }),
+      retrieveSources("q", { collectionName: "c", runtimeConfig, embeddingProvider: "openai-compatible", embeddingModel: "nomic-embed-text", embeddingTarget: externalTarget("nomic-embed-text") }),
       (error) => {
         assert.ok(error instanceof RagQueryError);
         assert.equal(error.code, "EMBEDDING_PROVIDER_ERROR");
@@ -298,17 +301,18 @@ describe("retrieval error mapping", () => {
       throw Object.assign(new Error("Connection error."), { name: "APIConnectionError" });
     });
     await assert.rejects(
-      retrieveSources("q", { collectionName: "c", runtimeConfig, embeddingProvider: "openai-compatible", embeddingModel: "nomic-embed-text", embeddingTarget: { provider: "openai-compatible", model: "nomic-embed-text", serviceId: "server" } }),
+      retrieveSources("q", { collectionName: "c", runtimeConfig, embeddingProvider: "openai-compatible", embeddingModel: "nomic-embed-text", embeddingTarget: externalTarget("nomic-embed-text") }),
       (error) => error instanceof RagQueryError && error.code === "EMBEDDING_PROVIDER_UNREACHABLE" && error.statusCode === 503,
     );
 
     await assert.rejects(
       retrieveSources("q", {
         collectionName: "c",
-        runtimeConfig: externalConfig({ baseUrl: "" }),
+        runtimeConfig: externalConfig(),
         embeddingProvider: "openai-compatible",
         embeddingModel: "nomic-embed-text",
-        embeddingTarget: { provider: "openai-compatible", model: "nomic-embed-text", serviceId: "server" },
+        // A deleted embedding service: no connection, never a fallback.
+        embeddingTarget: externalTarget("nomic-embed-text", null),
       }),
       (error) => error instanceof RagQueryError && error.code === "EMBEDDING_PROVIDER_NOT_CONFIGURED",
     );

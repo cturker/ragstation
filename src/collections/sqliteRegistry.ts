@@ -1,6 +1,6 @@
 ﻿import { mkdirSync } from "node:fs";
 import path from "node:path";
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import Database from "better-sqlite3";
 import type { DistanceMetric } from "../config.js";
 import type { EmbeddingProvider } from "../embeddings/models.js";
@@ -10,12 +10,16 @@ import {
   buildCollectionIndexState,
   normalizeEmbeddingServiceId,
   parseCollectionIndexSnapshot,
-  SERVER_EMBEDDING_SERVICE_ID,
 } from "./indexState.js";
 import { BUILTIN_EMBEDDING_SERVICE_ID } from "../embeddings/models.js";
 import type { OperationalLogEvent } from "../observability/logger.js";
+import { AdminUserError, type AdminRole, type AdminUser, type AdminUserStore } from "../admin/users.js";
+import type { ServerSettingsStore, StoredSetting } from "../settings.js";
 import type {
+  AccessKey,
   AuditLogRecord,
+  CreateAccessKeyInput,
+  UpdateAccessKeyPatch,
   BeginIndexJobInput,
   CollectionRegistry,
   CollectionStatus,
@@ -130,8 +134,33 @@ type ServiceConnectionRow = {
   updated_at: string;
 };
 
+type AccessKeyRow = {
+  id: string;
+  tenant_id: string;
+  collection_id: string;
+  name: string;
+  key: string;
+  allowed_origins: string;
+  max_requests_per_minute: number;
+  created_by: string;
+  created_at: string;
+  updated_at: string;
+  last_used_at: string | null;
+};
+
 /** Tables of service connections; the name is never taken from input. */
 type ServiceConnectionTable = "embedding_services" | "chat_services";
+
+type AdminUserRow = {
+  username: string;
+  password_hash: string;
+  role: string;
+  tenant_id: string;
+  credential_epoch: number;
+  created_at: string;
+  created_by: string;
+  updated_at: string;
+};
 
 type ChatSettingsRow = {
   tenant_id: string;
@@ -200,7 +229,10 @@ type OperationalLogRow = {
 
 type SqliteDatabase = Database.Database;
 
-export function createSqliteCollectionRegistry(options: SqliteRegistryOptions): CollectionRegistry {
+/** The SQLite registry: collections, jobs, services, the admin users and the server settings. */
+export type SqliteRegistry = CollectionRegistry & AdminUserStore & ServerSettingsStore;
+
+export function createSqliteCollectionRegistry(options: SqliteRegistryOptions): SqliteRegistry {
   const db = openDatabase(options.dbPath);
   initializeSchema(db);
 
@@ -353,6 +385,41 @@ function initializeSchema(db: SqliteDatabase): void {
       updated_at TEXT NOT NULL
     );
 
+    CREATE TABLE IF NOT EXISTS server_settings (
+      key TEXT PRIMARY KEY,
+      value TEXT NOT NULL,
+      updated_by TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS admin_users (
+      username TEXT PRIMARY KEY,
+      password_hash TEXT NOT NULL,
+      role TEXT NOT NULL,
+      tenant_id TEXT NOT NULL,
+      credential_epoch INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL,
+      created_by TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS access_keys (
+      id TEXT PRIMARY KEY,
+      tenant_id TEXT NOT NULL,
+      collection_id TEXT NOT NULL,
+      name TEXT NOT NULL,
+      key TEXT NOT NULL UNIQUE,
+      allowed_origins TEXT NOT NULL DEFAULT '[]',
+      max_requests_per_minute INTEGER NOT NULL,
+      created_by TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      last_used_at TEXT
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_access_keys_collection
+      ON access_keys(tenant_id, collection_id);
+
     CREATE TABLE IF NOT EXISTS operational_logs (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       timestamp TEXT NOT NULL,
@@ -416,15 +483,6 @@ function migrateSchema(db: SqliteDatabase): void {
   }
   dropColumnIfExists(db, "collections", "source_path");
   dropColumnIfExists(db, "collections", "source_kind");
-  // The last release stored no id for an openai-compatible collection on the "server" service; every one now names it.
-  db.exec(`
-    UPDATE collections SET embedding_service_id = 'server'
-    WHERE embedding_provider = 'openai-compatible' AND embedding_service_id IS NULL;
-    UPDATE collections SET active_embedding_service_id = 'server'
-    WHERE active_embedding_provider = 'openai-compatible' AND active_embedding_service_id IS NULL;
-    UPDATE index_jobs SET target_embedding_service_id = 'server'
-    WHERE target_embedding_provider = 'openai-compatible' AND target_embedding_service_id IS NULL;
-  `);
 }
 
 function ensureColumn(db: SqliteDatabase, tableName: string, columnName: string, definition: string): void {
@@ -446,8 +504,126 @@ function dropColumnIfExists(db: SqliteDatabase, tableName: string, columnName: s
   db.exec(`ALTER TABLE ${tableName} DROP COLUMN ${columnName}`);
 }
 
-class SqliteCollectionRegistry implements CollectionRegistry {
+class SqliteCollectionRegistry implements CollectionRegistry, AdminUserStore, ServerSettingsStore {
   constructor(private readonly db: SqliteDatabase) {}
+
+  // ---- Server settings (admin panel: Settings; see src/settings.ts). A missing row means the default. ----
+
+  async listServerSettings(): Promise<StoredSetting[]> {
+    const rows = this.db.prepare("SELECT * FROM server_settings ORDER BY key").all() as Array<{ key: string; value: string; updated_by: string; updated_at: string }>;
+    return rows.map((row) => {
+      let value: unknown = null;
+      try {
+        value = JSON.parse(row.value);
+      } catch {
+        value = row.value;
+      }
+      return { key: row.key, value, updatedAt: row.updated_at, updatedBy: row.updated_by };
+    });
+  }
+
+  async saveServerSettings(changes: Array<{ key: string; value: unknown }>, updatedBy: string): Promise<void> {
+    const now = new Date().toISOString();
+    const upsert = this.db.prepare(`
+      INSERT INTO server_settings (key, value, updated_by, updated_at) VALUES (@key, @value, @updatedBy, @now)
+      ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_by = excluded.updated_by, updated_at = excluded.updated_at
+    `);
+    const remove = this.db.prepare("DELETE FROM server_settings WHERE key = ?");
+    this.db.transaction(() => {
+      for (const change of changes) {
+        if (change.value === null || change.value === undefined) remove.run(change.key);
+        else upsert.run({ key: change.key, value: JSON.stringify(change.value), updatedBy, now });
+      }
+    })();
+  }
+
+  // ---- Admin users (one organisation per server; see src/admin/users.ts) ----
+
+  async countAdminUsers(): Promise<number> {
+    return (this.db.prepare("SELECT COUNT(*) AS count FROM admin_users").get() as { count: number }).count;
+  }
+
+  async getAdminUser(username: string): Promise<AdminUser | null> {
+    const row = this.db.prepare("SELECT * FROM admin_users WHERE username = ?").get(username) as AdminUserRow | undefined;
+    return row ? mapAdminUserRow(row) : null;
+  }
+
+  async listAdminUsers(tenantId: string): Promise<AdminUser[]> {
+    const rows = this.db
+      .prepare("SELECT * FROM admin_users WHERE tenant_id = ? ORDER BY created_at, username")
+      .all(tenantId) as AdminUserRow[];
+    return rows.map(mapAdminUserRow);
+  }
+
+  async createFirstAdminUser(input: { username: string; passwordHash: string; tenantId: string }): Promise<AdminUser | null> {
+    const now = new Date().toISOString();
+    // One statement: only while there is no user at all, so two setup requests can never both succeed.
+    const result = this.db.prepare(`
+      INSERT INTO admin_users (username, password_hash, role, tenant_id, credential_epoch, created_at, created_by, updated_at)
+      SELECT @username, @passwordHash, 'admin', @tenantId, 0, @now, 'setup', @now
+      WHERE NOT EXISTS (SELECT 1 FROM admin_users)
+    `).run({ ...input, now });
+    return result.changes === 1 ? this.getAdminUser(input.username) : null;
+  }
+
+  async createAdminUser(input: { username: string; passwordHash: string; role: AdminRole; tenantId: string; createdBy: string }): Promise<AdminUser> {
+    const now = new Date().toISOString();
+    try {
+      this.db.prepare(`
+        INSERT INTO admin_users (username, password_hash, role, tenant_id, credential_epoch, created_at, created_by, updated_at)
+        VALUES (@username, @passwordHash, @role, @tenantId, 0, @now, @createdBy, @now)
+      `).run({ ...input, now });
+    } catch (error) {
+      if (error instanceof Error && /UNIQUE|PRIMARY KEY/i.test(error.message)) {
+        throw new AdminUserError("USER_EXISTS", `A user named ${input.username} already exists.`);
+      }
+      throw error;
+    }
+    return (await this.getAdminUser(input.username))!;
+  }
+
+  async updateAdminUser(tenantId: string, username: string, patch: { role?: AdminRole; passwordHash?: string }): Promise<AdminUser> {
+    const update = this.db.transaction(() => {
+      const row = this.db.prepare("SELECT * FROM admin_users WHERE tenant_id = ? AND username = ?").get(tenantId, username) as AdminUserRow | undefined;
+      if (!row) throw new AdminUserError("USER_NOT_FOUND", `User ${username} was not found.`);
+      if (patch.role && patch.role !== "admin" && row.role === "admin") this.assertAnotherAdmin(tenantId, username);
+      this.db.prepare(`
+        UPDATE admin_users SET
+          role = COALESCE(@role, role),
+          password_hash = COALESCE(@passwordHash, password_hash),
+          credential_epoch = credential_epoch + @epochStep,
+          updated_at = @now
+        WHERE username = @username
+      `).run({
+        role: patch.role ?? null,
+        passwordHash: patch.passwordHash ?? null,
+        epochStep: patch.passwordHash ? 1 : 0,
+        now: new Date().toISOString(),
+        username,
+      });
+    });
+    update();
+    return (await this.getAdminUser(username))!;
+  }
+
+  async deleteAdminUser(tenantId: string, username: string): Promise<void> {
+    this.db.transaction(() => {
+      const row = this.db.prepare("SELECT * FROM admin_users WHERE tenant_id = ? AND username = ?").get(tenantId, username) as AdminUserRow | undefined;
+      if (!row) throw new AdminUserError("USER_NOT_FOUND", `User ${username} was not found.`);
+      if (row.role === "admin") this.assertAnotherAdmin(tenantId, username);
+      this.db.prepare("DELETE FROM admin_users WHERE username = ?").run(username);
+    })();
+  }
+
+  /** Inside a transaction: some other admin of the tenant remains, or LAST_ADMIN. */
+  private assertAnotherAdmin(tenantId: string, username: string): void {
+    const others = (this.db
+      .prepare("SELECT COUNT(*) AS count FROM admin_users WHERE tenant_id = ? AND role = 'admin' AND username != ?")
+      .get(tenantId, username) as { count: number }).count;
+    if (others === 0) {
+      throw new AdminUserError("LAST_ADMIN", "This is the last admin: make another user an admin first.");
+    }
+  }
 
   async listVisibleCollections(context: RequestContext): Promise<RagCollection[]> {
     const rows = this.db
@@ -535,6 +711,80 @@ class SqliteCollectionRegistry implements CollectionRegistry {
     this.db.prepare("DELETE FROM chat_settings WHERE tenant_id = ?").run(context.tenantId);
   }
 
+  async listAccessKeys(context: RequestContext, collectionId: string): Promise<AccessKey[]> {
+    const rows = this.db
+      .prepare("SELECT * FROM access_keys WHERE tenant_id = ? AND collection_id = ? ORDER BY created_at, id")
+      .all(context.tenantId, collectionId) as AccessKeyRow[];
+    return rows.map(mapAccessKeyRow);
+  }
+
+  async getAccessKey(context: RequestContext, keyId: string): Promise<AccessKey | null> {
+    const row = this.db
+      .prepare("SELECT * FROM access_keys WHERE tenant_id = ? AND id = ?")
+      .get(context.tenantId, keyId) as AccessKeyRow | undefined;
+    return row ? mapAccessKeyRow(row) : null;
+  }
+
+  async createAccessKey(context: RequestContext, collectionId: string, input: CreateAccessKeyInput): Promise<AccessKey> {
+    if (!this.getCollectionRow(context.tenantId, collectionId)) {
+      throw new Error(`Collection not found: ${collectionId}`);
+    }
+    const now = new Date().toISOString();
+    const id = `ak_${randomBytes(8).toString("hex")}`;
+    this.db.prepare(`
+      INSERT INTO access_keys (id, tenant_id, collection_id, name, key, allowed_origins, max_requests_per_minute, created_by, created_at, updated_at)
+      VALUES (@id, @tenantId, @collectionId, @name, @key, @allowedOrigins, @maxRequestsPerMinute, @createdBy, @now, @now)
+    `).run({
+      id,
+      tenantId: context.tenantId,
+      collectionId,
+      name: input.name,
+      // 32 random bytes: a key cannot be guessed, so a lookup by its value is safe.
+      key: `rsk_${randomBytes(32).toString("base64url")}`,
+      allowedOrigins: JSON.stringify(input.allowedOrigins),
+      maxRequestsPerMinute: input.maxRequestsPerMinute,
+      createdBy: context.userId,
+      now,
+    });
+    return (await this.getAccessKey(context, id))!;
+  }
+
+  async updateAccessKey(context: RequestContext, keyId: string, patch: UpdateAccessKeyPatch): Promise<AccessKey> {
+    const existing = await this.getAccessKey(context, keyId);
+    if (!existing) throw new Error(`Access key ${keyId} not found.`);
+    const updates: string[] = [];
+    const values: Record<string, unknown> = { tenantId: context.tenantId, id: keyId };
+    if (patch.name !== undefined) { updates.push("name = @name"); values.name = patch.name; }
+    if (patch.allowedOrigins !== undefined) {
+      updates.push("allowed_origins = @allowedOrigins");
+      values.allowedOrigins = JSON.stringify(patch.allowedOrigins);
+    }
+    if (patch.maxRequestsPerMinute !== undefined) {
+      updates.push("max_requests_per_minute = @maxRequestsPerMinute");
+      values.maxRequestsPerMinute = patch.maxRequestsPerMinute;
+    }
+    if (updates.length > 0) {
+      updates.push("updated_at = @updatedAt");
+      values.updatedAt = new Date().toISOString();
+      this.db.prepare(`UPDATE access_keys SET ${updates.join(", ")} WHERE tenant_id = @tenantId AND id = @id`).run(values);
+    }
+    return (await this.getAccessKey(context, keyId))!;
+  }
+
+  async deleteAccessKey(context: RequestContext, keyId: string): Promise<void> {
+    const result = this.db.prepare("DELETE FROM access_keys WHERE tenant_id = ? AND id = ?").run(context.tenantId, keyId);
+    if (result.changes !== 1) throw new Error(`Access key ${keyId} not found.`);
+  }
+
+  async findAccessKeyBySecret(secret: string): Promise<AccessKey | null> {
+    const row = this.db.prepare("SELECT * FROM access_keys WHERE key = ?").get(secret) as AccessKeyRow | undefined;
+    return row ? mapAccessKeyRow(row) : null;
+  }
+
+  async touchAccessKey(keyId: string, at: string): Promise<void> {
+    this.db.prepare("UPDATE access_keys SET last_used_at = ? WHERE id = ?").run(at, keyId);
+  }
+
   private listServiceConnections(table: ServiceConnectionTable, context: RequestContext): ServiceConnection[] {
     const rows = this.db
       .prepare(`SELECT * FROM ${table} WHERE tenant_id = ? ORDER BY display_name COLLATE NOCASE`)
@@ -558,8 +808,8 @@ class SqliteCollectionRegistry implements CollectionRegistry {
     let id = "";
     for (let attempt = 0; attempt < 5 && !id; attempt += 1) {
       const candidate = generateCollectionId(input.displayName);
-      // "server" and "builtin" are reserved ids of the read-only entries the API lists.
-      const taken = candidate === SERVER_EMBEDDING_SERVICE_ID || candidate === BUILTIN_EMBEDDING_SERVICE_ID
+      // "builtin" is the reserved id of the read-only entry the API lists.
+      const taken = candidate === BUILTIN_EMBEDDING_SERVICE_ID
         || this.db.prepare(`SELECT id FROM ${table} WHERE id = ?`).get(candidate);
       if (!taken) id = candidate;
     }
@@ -2088,6 +2338,9 @@ class SqliteCollectionRegistry implements CollectionRegistry {
         WHERE collection_id = @collectionId AND status != 'deleted'
       `).run({ now, collectionId });
 
+      // Its access keys stop working at once (the collection row stays, archived, so nothing cascades).
+      this.db.prepare("DELETE FROM access_keys WHERE tenant_id = ? AND collection_id = ?").run(context.tenantId, collectionId);
+
       // Soft delete the collection
       this.db.prepare(`
         UPDATE collections
@@ -2242,10 +2495,10 @@ class SqliteCollectionRegistry implements CollectionRegistry {
 
 }
 
-/** An openai-compatible collection always names its embedding service ("server" for the one from .env / config). */
+/** An openai-compatible collection always names its embedding service. */
 function assertEmbeddingServiceChosen(provider: EmbeddingProvider, serviceId: string | null | undefined): void {
   if (provider === "openai-compatible" && !serviceId) {
-    throw new Error("An openai-compatible collection needs an embeddingServiceId (\"server\" or an embedding service id).");
+    throw new Error("An openai-compatible collection needs an embeddingServiceId (the id of an embedding service).");
   }
 }
 
@@ -2326,6 +2579,29 @@ function parseCollectionIndexSnapshotJson(value: string | null): ReturnType<type
   }
 }
 
+function mapAccessKeyRow(row: AccessKeyRow): AccessKey {
+  let allowedOrigins: string[] = [];
+  try {
+    const parsed = JSON.parse(row.allowed_origins) as unknown;
+    if (Array.isArray(parsed)) allowedOrigins = parsed.filter((origin): origin is string => typeof origin === "string");
+  } catch {
+    // A damaged list allows no website (the safe side).
+  }
+  return {
+    id: row.id,
+    tenantId: row.tenant_id,
+    collectionId: row.collection_id,
+    name: row.name,
+    key: row.key,
+    allowedOrigins,
+    maxRequestsPerMinute: row.max_requests_per_minute,
+    createdBy: row.created_by,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+    lastUsedAt: row.last_used_at,
+  };
+}
+
 function mapServiceConnectionRow(row: ServiceConnectionRow): ServiceConnection {
   return {
     id: row.id,
@@ -2336,6 +2612,19 @@ function mapServiceConnectionRow(row: ServiceConnectionRow): ServiceConnection {
     maxParallelRequests: row.max_parallel_requests,
     createdBy: row.created_by,
     createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+function mapAdminUserRow(row: AdminUserRow): AdminUser {
+  return {
+    username: row.username,
+    passwordHash: row.password_hash,
+    role: row.role as AdminRole,
+    tenantId: row.tenant_id,
+    credentialEpoch: row.credential_epoch,
+    createdAt: row.created_at,
+    createdBy: row.created_by,
     updatedAt: row.updated_at,
   };
 }

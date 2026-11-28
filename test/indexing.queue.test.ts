@@ -102,6 +102,26 @@ describe("index job queue (limits.maxConcurrentIndexJobs)", () => {
     for (const job of jobs) assert.equal((await registry.getJob(job.id))?.status, "succeeded");
   });
 
+  it("reads the number of jobs at once live: raising it starts waiting jobs", async () => {
+    const registry = createSqliteCollectionRegistry({ dbPath: ":memory:" });
+    registries.push(registry);
+    const builds = controlledBuilds();
+    const runtimeConfig = { ...config, maxConcurrentIndexJobs: 1 };
+    const runner = createIndexJobRunner({ registry, runtimeConfig, log: () => {}, jobDeps: { buildPhysicalCollection: builds.build } });
+    const jobs: IndexJob[] = [];
+    for (const name of ["one", "two", "three"]) jobs.push(await queuedJob(registry, name));
+    jobs.forEach((job) => runner.start(job.id));
+    await waitFor(() => builds.started.length === 1, "one job started");
+    assert.deepEqual(runner.status!(), { running: 1, queued: 2, maxConcurrent: 1 });
+
+    runtimeConfig.maxConcurrentIndexJobs = 3;
+    runner.pump!();
+    await waitFor(() => builds.started.length === 3, "the waiting jobs started");
+    assert.deepEqual(runner.status!(), { running: 3, queued: 0, maxConcurrent: 3 });
+    jobs.forEach((job) => builds.finish(job.id));
+    await runner.drain();
+  });
+
   it("cancelling a waiting job takes it out of the queue; it never starts", async () => {
     const { registry, builds, runner } = setup(1);
     const first = await queuedJob(registry, "first");

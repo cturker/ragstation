@@ -6,6 +6,27 @@ import { HttpError } from "../http/errors.js";
 import { config, type ResolvedConfig } from "../config.js";
 import { emitOperationalLog, type OperationalLogSink } from "../observability/logger.js";
 
+/**
+ * The tenant's collection, or the error every /v1/rag route answers with: 403 COLLECTION_FORBIDDEN when the id
+ * belongs to another tenant, 404 COLLECTION_NOT_FOUND otherwise (both with details.collectionId).
+ */
+export async function requireVisibleRagCollection(
+  registry: CollectionRegistry,
+  context: RequestContext,
+  collectionId: string,
+): Promise<RagCollection> {
+  // A request with an access key reads only the key's collection; any other is "not found" (not revealed).
+  if (context.accessKey && context.accessKey.collectionId !== collectionId) {
+    throw new HttpError(404, "COLLECTION_NOT_FOUND", `Collection not found: ${collectionId}`, { collectionId });
+  }
+  const collection = await registry.getVisibleCollection(context, collectionId);
+  if (collection) return collection;
+  if (await registry.collectionExists(collectionId)) {
+    throw new HttpError(403, "COLLECTION_FORBIDDEN", `Collection access forbidden: ${collectionId}`, { collectionId });
+  }
+  throw new HttpError(404, "COLLECTION_NOT_FOUND", `Collection not found: ${collectionId}`, { collectionId });
+}
+
 export async function resolveReadableCollection(
   req: Request,
   deps: { registry: CollectionRegistry },
@@ -29,15 +50,7 @@ export async function resolveReadableCollection(
     throw new HttpError(500, "INTERNAL_ERROR", "Request context is missing.");
   }
 
-  let collection = await deps.registry.getVisibleCollection(context, collectionId);
-  if (!collection) {
-    // Check if it exists globally
-    const exists = await deps.registry.collectionExists(collectionId);
-    if (exists) {
-      throw new HttpError(403, "COLLECTION_FORBIDDEN", `Collection access forbidden: ${collectionId}`, { collectionId });
-    }
-    throw new HttpError(404, "COLLECTION_NOT_FOUND", `Collection not found: ${collectionId}`, { collectionId });
-  }
+  let collection = await requireVisibleRagCollection(deps.registry, context, collectionId);
 
   if (!collection.activePhysicalCollection) {
     // Only a queued or running job means "indexing, try again later" (503). Without one (never indexed, or the first

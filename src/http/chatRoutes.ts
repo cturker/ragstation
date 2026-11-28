@@ -3,9 +3,6 @@ import { z } from "zod";
 import {
   checkChatProvider,
   listChatConnectionModels,
-  SERVER_CHAT_SERVICE_ID,
-  SERVER_CHAT_SERVICE_NAME,
-  serverChatConnection,
   type ChatServiceModels,
   type ChatTarget,
 } from "../chat.js";
@@ -34,7 +31,7 @@ export type ChatRouteDeps = {
 };
 
 const chatSettingsSchema = z.object({
-  /** A chat service id, or "server" (the chat LLM from .env / config). */
+  /** A chat service id (added in the admin panel or with POST /v1/admin/chat-services). */
   serviceId: z.string().trim().min(1),
   model: z.string().trim().min(1).max(200),
 }).strict();
@@ -42,35 +39,24 @@ const chatSettingsSchema = z.object({
 export function registerChatRoutes(
   router: Router,
   deps: ChatRouteDeps,
-  options: { middleware: RequestHandler[]; adminAuthEnabled: () => boolean },
+  options: { middleware: RequestHandler[] },
 ) {
   const { registry, runtimeConfig } = deps;
   const checkProvider = deps.healthChecks?.checkChatProvider ?? checkChatProvider;
   const checkConnection = deps.healthChecks?.checkChatConnection ?? listChatConnectionModels;
 
-  /** The service answering /query for the tenant (its choice, else the server's), or null. */
+  /** The service answering /query for the tenant (its choice), or null. */
   async function effectiveServiceId(context: RequestContext): Promise<string | null> {
-    const settings = await registry.getChatSettings(context);
-    if (settings) return settings.serviceId;
-    return runtimeConfig.chat.enabled ? SERVER_CHAT_SERVICE_ID : null;
+    return (await registry.getChatSettings(context))?.serviceId ?? null;
   }
 
   const kind: ServiceKind = {
     label: "chat service",
     labelWithArticle: "a chat service",
     codes: { notFound: "CHAT_SERVICE_NOT_FOUND", readOnly: "CHAT_SERVICE_READ_ONLY", inUse: "CHAT_SERVICE_IN_USE" },
-    server: {
-      id: SERVER_CHAT_SERVICE_ID,
-      name: SERVER_CHAT_SERVICE_NAME,
-      connection: () => serverChatConnection(runtimeConfig),
-      readOnlyMessage: "The server chat service comes from .env / config (RAG_CHAT_BASE_URL, chat.baseUrl); change it there.",
-      notConfiguredMessage: "No server chat service is configured (RAG_CHAT_BASE_URL).",
-    },
-    reservedNames: [SERVER_CHAT_SERVICE_NAME],
+    reservedNames: [],
     onLimitChanged: (serviceId, maxParallelRequests) => setGenerationLimit(serviceId, maxParallelRequests),
     onDeleted: (serviceId) => forgetGenerationLimit(serviceId),
-    managementWarning: "Admin auth is off: anyone who can reach this server can change where questions and document text are "
-      + "sent for answer generation. Turn on admin auth before other people can reach it.",
     store: {
       list: (context) => registry.listChatServices(context),
       get: (context, serviceId) => registry.getChatService(context, serviceId),
@@ -82,24 +68,8 @@ export function registerChatRoutes(
     checkConnection: (connection, name) => checkConnection(runtimeConfig, connection, name, { useCache: false }),
     async serialize(context) {
       const services = await registry.listChatServices(context);
-      const server = serverChatConnection(runtimeConfig);
       const inUseId = await effectiveServiceId(context);
       return [
-        {
-          id: SERVER_CHAT_SERVICE_ID,
-          name: SERVER_CHAT_SERVICE_NAME,
-          baseUrl: server?.baseUrl ?? null,
-          apiKeyConfigured: Boolean(server?.apiKey),
-          // Answers the LLM server generates at once (RAG_CHAT_MAX_PARALLEL_REQUESTS); RAGStation cannot check it.
-          maxParallelRequests: runtimeConfig.chat.maxParallelRequests,
-          maxParallelRequestsEnv: "RAG_CHAT_MAX_PARALLEL_REQUESTS",
-          source: "server" as const,
-          readOnly: true,
-          configured: Boolean(server),
-          inUse: inUseId === SERVER_CHAT_SERVICE_ID,
-          // The model from .env / config (used while the tenant has made no choice).
-          defaultModel: runtimeConfig.chat.model || null,
-        },
         ...services.map((service) => ({
           id: service.id,
           name: service.displayName,
@@ -122,7 +92,7 @@ export function registerChatRoutes(
           409,
           "CHAT_SERVICE_IN_USE",
           `Chat service ${serviceId} answers /query for this tenant. Choose another one (PUT /v1/admin/chat-settings) `
-            + "or go back to the server's chat LLM (DELETE /v1/admin/chat-settings) first.",
+            + "or turn answers off (DELETE /v1/admin/chat-settings) first.",
           { chatSettings: { serviceId: settings.serviceId, model: settings.model } },
         );
       }
@@ -164,7 +134,6 @@ export function registerChatRoutes(
 
   async function serviceName(context: RequestContext, target: ChatTarget): Promise<string | null> {
     if (!target.serviceId) return null;
-    if (target.serviceId === SERVER_CHAT_SERVICE_ID) return SERVER_CHAT_SERVICE_NAME;
     return (await registry.getChatService(context, target.serviceId))?.displayName ?? null;
   }
 
@@ -213,7 +182,7 @@ export function registerChatRoutes(
       await registry.setChatSettings(context, { serviceId: parsed.data.serviceId, model: parsed.data.model });
       res.json({
         settings: (await describeSettings(context)).settings,
-        warnings: [...helpers.managementWarnings(), ...warnings],
+        warnings,
       });
     } catch (error) {
       next(error);
@@ -230,14 +199,12 @@ export function registerChatRoutes(
     }
   });
 
-  /** GET /v1/admin/models chatServices: models of every chat service of the tenant ("server" first when configured). */
+  /** GET /v1/admin/models chatServices: models of every chat service of the tenant. */
   async function listChatServiceModels(context: RequestContext): Promise<ChatServiceModels[]> {
-    const server = serverChatConnection(runtimeConfig);
     const services = await registry.listChatServices(context);
-    return Promise.all([
-      ...(server ? [checkConnection(runtimeConfig, server, SERVER_CHAT_SERVICE_NAME)] : []),
-      ...services.map((service) => checkConnection(runtimeConfig, chatServiceConnection(service), service.displayName)),
-    ]);
+    return Promise.all(
+      services.map((service) => checkConnection(runtimeConfig, chatServiceConnection(service), service.displayName)),
+    );
   }
 
   return { listChatServiceModels };

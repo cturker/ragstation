@@ -7,7 +7,9 @@ import multer from "multer";
 import { z } from "zod";
 import type { AppDependencies } from "../app.js";
 import { HttpError } from "./errors.js";
-import { DISTANCE_METRICS, SERVER_WIDE_SETTINGS, config, type ResolvedConfig, type ServerWideSettingKey } from "../config.js";
+import { DISTANCE_METRICS, config, type ResolvedConfig } from "../config.js";
+import { isServerSettingsStore } from "../settings.js";
+import { registerSettingsRoutes } from "./settingsRoutes.js";
 import { startReindexJob } from "../indexing/jobs.js";
 import type { RequestContext } from "./requestContext.js";
 import type {
@@ -27,23 +29,25 @@ import {
   buildUpdateValidationDraft,
   validateCollectionDraft,
 } from "./collectionValidation.js";
-import { allAdminCapabilities, capabilitiesForRole, createAdminAuthService, type AdminAuthService } from "./adminAuth.js";
+import { createAdminAuthService, NO_ADMIN_USERS, requireCapability, type AdminAuthService, type AdminSessionRecord } from "./adminAuth.js";
+import { isAdminUserStore } from "../admin/users.js";
+import { registerSetupRoutes, registerUserRoutes, sessionResponse } from "./userRoutes.js";
 import {
   BUILTIN_EMBEDDING_SERVICE_ID,
   BUILTIN_EMBEDDING_SERVICE_NAME,
   builtinEmbeddingModelIds,
+  defaultEmbeddingTarget,
   desiredEmbeddingTarget,
   listConnectionModels,
   listEmbeddingModels,
-  serverEmbeddingConnection,
-  SERVER_EMBEDDING_SERVICE_ID,
-  SERVER_EMBEDDING_SERVICE_NAME,
   type EmbeddingConnection,
   type EmbeddingProvider,
 } from "../embeddings/index.js";
 import { resolveEmbeddingTarget, serviceConnection } from "../embeddings/services.js";
 import { registerServiceConnectionRoutes, type ServiceKind } from "./serviceRoutes.js";
 import { registerChatRoutes } from "./chatRoutes.js";
+import { registerAccessKeyRoutes } from "./accessKeyRoutes.js";
+import { registerSnippetRoutes } from "./snippetRoutes.js";
 import { assertEmbeddingAvailable } from "./modelAvailability.js";
 import { deleteSourceChunks } from "../collections/chromaCollections.js";
 import {
@@ -63,7 +67,7 @@ import { forgetEmbeddingService, setServiceDocumentLimit } from "../embeddings/s
 import { builtinModelRuntimeStates } from "../embeddings/builtin.js";
 import { externalEmbeddingQueueStates } from "../embeddings/index.js";
 import { waitingForSlotMessage } from "../indexing/jobRunner.js";
-import { LLM_CONCURRENCY_NOTE, SERVER_CHAT_SERVICE_ID } from "../chat.js";
+import { LLM_CONCURRENCY_NOTE } from "../chat.js";
 import { EMBEDDING_PROVIDERS } from "../embeddings/models.js";
 import { SERVICE_PRESETS } from "../providers/presets.js";
 import { appVersion } from "../version.js";
@@ -84,25 +88,13 @@ type SerializedJob = Omit<IndexJob, "lockToken"> & IndexJobContext & {
 type JobQueueInfo = { queuePosition: number | null; jobsAhead: number | null; maxConcurrent: number | null };
 
 // Strip the internal concurrency lock token before serializing a job to any API response.
-/**
- * GET /v1/admin/server-info -> limits: the settings that shape concurrency for every tenant, each with its value,
- * where it comes from (default, config file or env) and the env variable that changes it (then restart). Read-only
- * through the API: they are the server operator's, not a tenant admin's. Plus the limit of answer generation.
- */
-function serverWideLimits(runtimeConfig: ResolvedConfig) {
-  const values: Record<ServerWideSettingKey, number> = {
-    queueTimeoutMs: runtimeConfig.queueTimeoutMs,
-    maxConcurrentIndexJobs: runtimeConfig.maxConcurrentIndexJobs,
-    builtinThreads: runtimeConfig.embedding.builtinThreads,
-    rateLimitPerMinute: runtimeConfig.rateLimitEnabled ? runtimeConfig.rateLimitMaxRequestsPerWindow : 0,
-    serverEmbeddingMaxParallelRequests: runtimeConfig.embedding.maxParallelRequests,
-    serverChatMaxParallelRequests: runtimeConfig.chat.maxParallelRequests,
-  };
-  const settings = Object.fromEntries(SERVER_WIDE_SETTINGS.map((setting) => [
-    setting.key,
-    { value: values[setting.key], source: runtimeConfig.settingSources[setting.key], env: setting.env },
-  ])) as Record<ServerWideSettingKey, { value: number; source: string; env: string }>;
-  return { ...settings, generation: { note: LLM_CONCURRENCY_NOTE } };
+/** Names of the collection fields an update changed, for the audit log (values are not logged). */
+export function changedCollectionFields(before: RagCollection, after: RagCollection): string[] {
+  const fields: Array<keyof RagCollection> = [
+    "displayName", "description", "status", "embeddingProvider", "embeddingModel", "embeddingServiceId",
+    "distanceMetric", "chromaCollectionConfiguration", "chunkSize", "chunkOverlap", "retrievalK", "retrievalDistanceThreshold",
+  ];
+  return fields.filter((field) => JSON.stringify(before[field] ?? null) !== JSON.stringify(after[field] ?? null));
 }
 
 function serializeJob(
@@ -122,7 +114,7 @@ function serializeJob(
 }
 
 export function createAdminRouter(deps: AppDependencies, runtimeConfig: ResolvedConfig = deps.runtimeConfig ?? config) {
-  const router = express.Router();
+  const router = express.Router({ caseSensitive: true });
 
   /** Server-side progress of a queued or running job (from its events); finished jobs have none. */
   async function loadActiveJobProgress(context: RequestContext, job: IndexJob): Promise<IndexJobProgressSummary | undefined> {
@@ -141,13 +133,11 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
       maxConcurrent: status?.maxConcurrent ?? null,
     };
   }
-  const adminAuth: AdminAuthService = deps.adminAuth ?? createAdminAuthService({
-    config: runtimeConfig.adminAuth,
-    env: process.env,
-  });
+  const adminUsers = isAdminUserStore(deps.registry) ? deps.registry : NO_ADMIN_USERS;
+  const adminAuth: AdminAuthService = deps.adminAuth ?? createAdminAuthService({ users: adminUsers });
   const adminLoginSchema = z.object({
-    username: z.string().trim().min(1),
-    password: z.string().min(1),
+    username: z.string().trim().min(1).max(64),
+    password: z.string().min(1).max(256),
   }).strict();
   const adminActionTokenSchema = z.object({
     method: z.string().trim().min(1),
@@ -170,15 +160,15 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
     next();
   };
 
-  const requireRead = adminAuth.requireCapability("read");
-  const requireCreateCollection = adminAuth.requireCapability("createCollection");
-  const requireValidateCollection = adminAuth.requireCapability("validateCollection");
-  const requireUpdateCollection = adminAuth.requireCapability("updateCollection");
-  const requireReindexCollection = adminAuth.requireCapability("reindexCollection");
-  const requireCancelJob = adminAuth.requireCapability("cancelJob");
-  const requireDeleteCollection = adminAuth.requireCapability("deleteCollection");
-  const requireDeleteJob = adminAuth.requireCapability("deleteJob");
-  const requireBulkDeleteJobs = adminAuth.requireCapability("bulkDeleteJobs");
+  const requireRead = requireCapability("read");
+  const requireCreateCollection = requireCapability("createCollection");
+  const requireValidateCollection = requireCapability("validateCollection");
+  const requireUpdateCollection = requireCapability("updateCollection");
+  const requireReindexCollection = requireCapability("reindexCollection");
+  const requireCancelJob = requireCapability("cancelJob");
+  const requireDeleteCollection = requireCapability("deleteCollection");
+  const requireDeleteJob = requireCapability("deleteJob");
+  const requireBulkDeleteJobs = requireCapability("bulkDeleteJobs");
 
   async function requireVisibleCollection(context: RequestContext, collectionId: string) {
     const collection = await deps.registry!.getVisibleCollection(context, collectionId);
@@ -299,10 +289,6 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
 
   router.post("/auth/login", async (req, res, next) => {
     try {
-      if (!adminAuth.isEnabled()) {
-        throw new HttpError(404, "ROUTE_NOT_FOUND", "Admin auth is disabled.");
-      }
-
       const parsed = adminLoginSchema.safeParse(req.body);
       if (!parsed.success) {
         throw new HttpError(400, "INVALID_REQUEST_BODY", "Invalid admin login payload.", {
@@ -310,23 +296,19 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
         });
       }
 
-      const session = adminAuth.login(parsed.data.username, parsed.data.password);
+      const session = await adminAuth.login(parsed.data.username, parsed.data.password, req.ip ?? req.socket.remoteAddress ?? "");
       if (!session) {
         throw new HttpError(401, "UNAUTHORIZED", "Invalid admin credentials.");
       }
 
       adminAuth.setSessionCookie(res, session.sessionId);
       res.setHeader("Cache-Control", "no-store");
-      res.json({
-        session: {
-          username: session.username,
-          role: session.role,
-          tenantId: session.tenantId,
-          expiresAt: session.expiresAt,
-        },
-        capabilities: capabilitiesForRole(session.role),
-      });
+      res.json(sessionResponse(session));
     } catch (error) {
+      if (error instanceof HttpError && error.statusCode === 429) {
+        const retryAfterMs = Number((error.details as { retryAfterMs?: number } | undefined)?.retryAfterMs ?? 60_000);
+        res.setHeader("Retry-After", String(Math.max(1, Math.ceil(retryAfterMs / 1000))));
+      }
       next(error);
     }
   });
@@ -342,39 +324,20 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
 
   router.get("/auth/session", async (req, res, next) => {
     try {
-      if (!adminAuth.isEnabled()) {
-        res.json({
-          enabled: false,
-          authenticated: false,
-          session: null,
-          capabilities: allAdminCapabilities(),
-        });
-        return;
-      }
-
-      const session = adminAuth.getSessionSummaryFromRequest(req);
+      const session = await adminAuth.getSessionRecordFromRequest(req);
       if (!session) {
         throw new HttpError(401, "UNAUTHORIZED", "Admin session required.");
       }
 
       res.setHeader("Cache-Control", "no-store");
-      res.json({
-        enabled: true,
-        authenticated: true,
-        session,
-        capabilities: capabilitiesForRole(session.role),
-      });
+      res.json({ authenticated: true, ...sessionResponse(session) });
     } catch (error) {
       next(error);
     }
   });
 
-  router.post("/auth/action-token", requireSessionIfEnabled, async (req, res, next) => {
+  router.post("/auth/action-token", requireSession, async (req, res, next) => {
     try {
-      if (!adminAuth.isEnabled()) {
-        throw new HttpError(404, "ROUTE_NOT_FOUND", "Admin auth is disabled.");
-      }
-
       const parsed = adminActionTokenSchema.safeParse(req.body);
       if (!parsed.success) {
         throw new HttpError(400, "INVALID_REQUEST_BODY", "Invalid admin action token payload.", {
@@ -395,17 +358,15 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
     }
   });
 
-  function requireSessionIfEnabled(req: Request, res: Response, next: NextFunction): void {
+  function requireSession(req: Request, res: Response, next: NextFunction): void {
     adminAuth.requireSession(req, res, next);
   }
 
-  router.use(requireSessionIfEnabled);
-  router.use((req, res, next) => {
-    if (!adminAuth.isEnabled()) {
-      next();
-      return;
-    }
+  // The first admin is created before anyone can sign in.
+  registerSetupRoutes(router, adminAuth);
 
+  router.use(requireSession);
+  router.use((req, res, next) => {
     const requestPath = req.originalUrl.split("?")[0] || req.path;
     const match = adminAuth.matchAdminRoute(req.method, requestPath);
     if (!match) {
@@ -413,8 +374,7 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
       return;
     }
 
-    const session = (res.locals.adminSessionRecord as ReturnType<AdminAuthService["getSessionRecordFromRequest"]> | undefined)
-      ?? adminAuth.getSessionRecordFromRequest(req);
+    const session = res.locals.adminSessionRecord as AdminSessionRecord | undefined;
     if (!session) {
       next(new HttpError(401, "UNAUTHORIZED", "Admin session required."));
       return;
@@ -457,43 +417,35 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
         retrievalK: runtimeConfig.collectionDefaults.retrievalK,
         retrievalDistanceThreshold: runtimeConfig.collectionDefaults.retrievalDistanceThreshold,
       },
-      // Embedding defaults for NEW collections; existing collections keep their own provider/model.
+      // The embedding of a NEW collection that names none: the built-in model. Others come from /embedding-services.
       modelDefaults: {
-        embeddingProvider: runtimeConfig.embedding.provider,
-        embeddingModel: runtimeConfig.embedding.model,
-        // The "server" embedding service (RAG_EMBEDDING_BASE_URL / embedding.baseUrl); more via /embedding-services.
-        embeddingServerConfigured: Boolean(runtimeConfig.embedding.baseUrl),
-      },
-      // Global, optional chat LLM for /query (set via onboarding or RAG_CHAT_*). The API key is never returned.
-      chat: {
-        enabled: runtimeConfig.chat.enabled,
-        baseUrl: runtimeConfig.chat.baseUrl || null,
-        model: runtimeConfig.chat.model || null,
-        apiKeyConfigured: runtimeConfig.chat.apiKeySource !== "none",
+        embeddingProvider: defaultEmbeddingTarget().provider,
+        embeddingModel: defaultEmbeddingTarget().model,
       },
     };
   }
 
-  // ---- Embedding services (/v1/admin/embedding-services, routes shared with chat services) ----
+  // ---- Users and one's own password (/v1/admin/users, /v1/admin/account/password) ----
 
-  const adminAuthEnabled = () => runtimeConfig.adminAuth.enabled;
+  registerUserRoutes(router, { users: adminUsers, adminAuth });
+
+  // ---- Server settings (/v1/admin/settings) ----
+
+  registerSettingsRoutes(router, {
+    store: isServerSettingsStore(deps.registry) ? deps.registry : null,
+    runtimeConfig,
+    jobRunner: deps.jobRunner,
+  });
+
+  // ---- Embedding services (/v1/admin/embedding-services, routes shared with chat services) ----
 
   const embeddingServiceKind: ServiceKind = {
     label: "embedding service",
     labelWithArticle: "an embedding service",
     codes: { notFound: "EMBEDDING_SERVICE_NOT_FOUND", readOnly: "EMBEDDING_SERVICE_READ_ONLY", inUse: "EMBEDDING_SERVICE_IN_USE" },
-    server: {
-      id: SERVER_EMBEDDING_SERVICE_ID,
-      name: SERVER_EMBEDDING_SERVICE_NAME,
-      connection: () => serverEmbeddingConnection(runtimeConfig),
-      readOnlyMessage: "The server embedding service comes from .env / config (RAG_EMBEDDING_BASE_URL, embedding.baseUrl); change it there.",
-      notConfiguredMessage: "No server embedding service is configured (RAG_EMBEDDING_BASE_URL).",
-    },
-    reservedNames: [SERVER_EMBEDDING_SERVICE_NAME, BUILTIN_EMBEDDING_SERVICE_NAME],
+    reservedNames: [BUILTIN_EMBEDDING_SERVICE_NAME],
     onLimitChanged: (serviceId, maxParallelRequests) => setServiceDocumentLimit(serviceId, maxParallelRequests),
     onDeleted: (serviceId) => forgetEmbeddingService(serviceId),
-    managementWarning: "Admin auth is off: anyone who can reach this server can change where documents are sent for embedding. "
-      + "Turn on admin auth before other people can reach it.",
     store: {
       list: (context) => deps.registry!.listEmbeddingServices(context),
       get: (context, serviceId) => deps.registry!.getEmbeddingService(context, serviceId),
@@ -530,8 +482,6 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
 
   async function serializeEmbeddingServices(context: RequestContext) {
     const services = await deps.registry!.listEmbeddingServices(context);
-    const server = serverEmbeddingConnection(runtimeConfig);
-    const serverUsers = await deps.registry!.listCollectionsUsingEmbeddingService(context, SERVER_EMBEDDING_SERVICE_ID);
     const builtinUsers = await deps.registry!.listCollectionsUsingEmbeddingService(context, BUILTIN_EMBEDDING_SERVICE_ID);
     const stored = await Promise.all(services.map(async (service) => ({
       id: service.id,
@@ -561,25 +511,12 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
         collectionCount: builtinUsers.length,
         models: builtinEmbeddingModelIds(),
       },
-      {
-        id: SERVER_EMBEDDING_SERVICE_ID,
-        name: SERVER_EMBEDDING_SERVICE_NAME,
-        baseUrl: server?.baseUrl ?? null,
-        apiKeyConfigured: Boolean(server?.apiKey),
-        maxParallelRequests: runtimeConfig.embedding.maxParallelRequests,
-        maxParallelRequestsEnv: "RAG_EMBEDDING_MAX_PARALLEL_REQUESTS",
-        source: "server" as const,
-        readOnly: true,
-        configured: Boolean(server),
-        collectionCount: serverUsers.length,
-      },
       ...stored,
     ];
   }
 
   registerServiceConnectionRoutes(router, "/embedding-services", embeddingServiceKind, {
     middleware: [requireRegistry],
-    adminAuthEnabled,
   });
 
   // ---- Chat services and the tenant's chat choice (/v1/admin/chat-services, /v1/admin/chat-settings) ----
@@ -588,23 +525,38 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
     registry: deps.registry!,
     runtimeConfig,
     healthChecks: deps.healthChecks,
-  }, { middleware: [requireRegistry], adminAuthEnabled });
+  }, { middleware: [requireRegistry] });
+
+  // ---- Collection access keys (/v1/admin/collections/:id/access-keys, /v1/admin/access-keys/:keyId) ----
+
+  registerAccessKeyRoutes(router, {
+    registry: deps.registry!,
+    runtimeConfig,
+    requireVisibleCollection,
+  }, { middleware: [requireRegistry] });
+
+  // ---- Code samples that use a collection through /v1/rag (/v1/admin/collections/:id/snippets) ----
+
+  registerSnippetRoutes(router, {
+    registry: deps.registry!,
+    runtimeConfig,
+    requireVisibleCollection,
+  }, { middleware: [requireRegistry] });
 
   /**
-   * The embedding service a new openai-compatible collection gets when the request names none: "server" when
-   * configured, else the tenant's only service. null when the client must choose (several services) or when
-   * there is none. GET /v1/admin/models reports it, so clients never re-implement this rule.
+   * The embedding service a new openai-compatible collection gets when the request names none: the tenant's only
+   * service. null when the client must choose (several services) or when there is none. GET /v1/admin/models
+   * reports it, so clients never re-implement this rule.
    */
   async function defaultEmbeddingServiceId(context: RequestContext): Promise<string | null> {
-    if (serverEmbeddingConnection(runtimeConfig)) return SERVER_EMBEDDING_SERVICE_ID;
     const services = await deps.registry!.listEmbeddingServices(context);
     return services.length === 1 ? services[0].id : null;
   }
 
   /**
-   * The embedding service a collection uses. Given: it must exist for the tenant ("server" always does).
+   * The embedding service a collection uses. Given: it must exist for the tenant.
    * Not given, on create: defaultEmbeddingServiceId; with several services the client must choose (400); with
-   * none, "server" (the preflight then reports that no service is configured).
+   * none, 422 EMBEDDING_PROVIDER_NOT_CONFIGURED (add one first).
    */
   async function chooseEmbeddingService(
     context: RequestContext,
@@ -626,7 +578,7 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
       );
     }
     if (requested) {
-      if (requested !== SERVER_EMBEDDING_SERVICE_ID && !(await deps.registry!.getEmbeddingService(context, requested))) {
+      if (!(await deps.registry!.getEmbeddingService(context, requested))) {
         throw new HttpError(404, "EMBEDDING_SERVICE_NOT_FOUND", `Embedding service ${requested} was not found.`);
       }
       return requested;
@@ -642,7 +594,12 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
         `Choose the embedding service with embeddingServiceId: ${services.map((service) => service.id).join(", ")}.`,
       );
     }
-    return SERVER_EMBEDDING_SERVICE_ID;
+    throw new HttpError(
+      422,
+      "EMBEDDING_PROVIDER_NOT_CONFIGURED",
+      "There is no embedding service yet: add one first, or use the builtin provider.",
+      { recommendedActions: ["Add an embedding service in the admin panel (Embedding services) or with POST /v1/admin/embedding-services, or use the builtin provider."] },
+    );
   }
 
   /**
@@ -671,7 +628,7 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
       throw new HttpError(
         400,
         "INVALID_REQUEST_BODY",
-        `An openai-compatible collection needs an embeddingServiceId ("${SERVER_EMBEDDING_SERVICE_ID}" or the id of one of your embedding services).`,
+        "An openai-compatible collection needs an embeddingServiceId (the id of one of your embedding services).",
       );
     }
     return next;
@@ -689,7 +646,7 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
       const context = res.locals.requestContext as RequestContext;
 
       const input: CreateCollectionInput = buildCreateCollectionInput(parsed.data, runtimeConfig);
-      const provider = input.embeddingProvider ?? runtimeConfig.embedding.provider;
+      const provider = input.embeddingProvider ?? defaultEmbeddingTarget().provider;
       input.embeddingServiceId = (await chooseEmbeddingService(context, provider, parsed.data.embeddingServiceId, "create")) ?? undefined;
 
       await assertEmbeddingAvailable({
@@ -705,6 +662,7 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
       });
 
       const collection = await deps.registry!.createCollection(context, input);
+      res.locals.collectionId = collection.id;
       res.status(201).json({
         collection: {
           id: collection.id,
@@ -732,7 +690,10 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
         embeddingProviders: [...EMBEDDING_PROVIDERS],
         distanceMetrics: [...DISTANCE_METRICS],
         servicePresets: SERVICE_PRESETS,
-        limits: serverWideLimits(runtimeConfig),
+        // The limit of answer generation, stated by the server (the LLM runs outside RAGStation). The settings
+        // themselves are at GET /v1/admin/settings.
+        generation: { note: LLM_CONCURRENCY_NOTE },
+        builtinThreads: runtimeConfig.embedding.builtinThreads,
       });
     } catch (error) {
       next(error);
@@ -741,7 +702,7 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
 
   // What the server is busy with right now: the embedding queues (one per model / service), index jobs and the
   // chat services' generation slots. Read from the live schedulers, semaphores and job runner (no copy). Shared
-  // resources (built-in models, the "server" services from config) are listed with counts only; another tenant's
+  // resources (the built-in models) are listed with counts only; another tenant's
   // services are not listed at all, and nothing names another tenant's collections or jobs.
   router.get("/runtime", async (_req, res, next) => {
     try {
@@ -754,10 +715,10 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
         ])
         : [new Set<string>(), new Set<string>()];
       const visibleEmbeddingService = (serviceId: string | null) => (
-        serviceId === null || serviceId === SERVER_EMBEDDING_SERVICE_ID || embeddingServiceIds.has(serviceId)
+        serviceId === null || embeddingServiceIds.has(serviceId)
       );
       const visibleChatService = (serviceId: string | null) => (
-        serviceId === null || serviceId === SERVER_CHAT_SERVICE_ID || chatServiceIds.has(serviceId)
+        serviceId === null || chatServiceIds.has(serviceId)
       );
       res.json({
         embeddingQueues: [
@@ -920,7 +881,7 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
       const input = buildCreateCollectionInput(parsed.data, runtimeConfig);
       input.embeddingServiceId = (await chooseEmbeddingService(
         context,
-        input.embeddingProvider ?? runtimeConfig.embedding.provider,
+        input.embeddingProvider ?? defaultEmbeddingTarget().provider,
         parsed.data.embeddingServiceId,
         "create",
       )) ?? undefined;
@@ -976,6 +937,8 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
       const existing = await requireVisibleCollection(context, collectionId);
       const patch = await withUpdateEmbeddingService(context, existing, parsed.data);
       const collection = await deps.registry!.updateCollection(context, collectionId, patch);
+      // The audit log names the settings that changed (not their values).
+      res.locals.auditDetails = { changedFields: changedCollectionFields(existing, collection) };
       res.json({ collection });
     } catch (error) {
       next(error);
@@ -1038,7 +1001,8 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
     return { collection, folder: collectionFolder(runtimeConfig, collection.id) };
   }
 
-  const uploadParser = multer({
+  // Built per request: the size limit is a setting that changes at runtime in the admin panel.
+  const uploadParser = () => multer({
     storage: multer.diskStorage({
       destination: (req, _file, callback) => callback(null, (req as UploadRequest).uploadFolder as string),
       // Hidden temp name: scans skip it, and a failed upload never replaces an existing document.
@@ -1065,7 +1029,7 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
 
   function parseUpload(req: Request, res: Response): Promise<void> {
     return new Promise((resolve, reject) => {
-      uploadParser(req, res, (error: unknown) => {
+      uploadParser()(req, res, (error: unknown) => {
         if (!error) {
           resolve();
           return;
@@ -1073,7 +1037,7 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
         if (error instanceof multer.MulterError) {
           if (error.code === "LIMIT_FILE_SIZE") {
             const limitMb = Math.round(runtimeConfig.uploadMaxFileSizeBytes / (1024 * 1024));
-            reject(new HttpError(413, "FILE_TOO_LARGE", `A file is larger than the limit of ${limitMb} MB (uploads.maxFileSizeMb).`));
+            reject(new HttpError(413, "FILE_TOO_LARGE", `A file is larger than the limit of ${limitMb} MB (Settings > Uploads > Largest file).`));
             return;
           }
           if (error.code === "LIMIT_FILE_COUNT") {
@@ -1380,6 +1344,10 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
       if (job.status !== "queued" && job.status !== "running") {
         throw new HttpError(400, "INVALID_JOB_STATUS", "Only queued or running jobs can be cancelled.");
       }
+
+      res.locals.collectionId = job.collectionId;
+      res.locals.jobId = job.id;
+      res.locals.physicalCollection = job.targetPhysicalCollection;
 
       await deps.jobRunner!.abort(jobId);
       res.status(204).send();

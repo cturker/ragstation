@@ -64,6 +64,33 @@ describe("admin panel static contract", () => {
     assert.ok(js.includes("Add one under Embedding services in the left menu"));
   });
 
+  it("offers access keys and the server's generated code in a Use in your app tab", async () => {
+    const [html, js] = await Promise.all([readAdminFile("index.html"), readAdminScripts()]);
+    const view = await readAdminFile("js/views/useInApp.js");
+
+    assert.ok(html.includes('data-tab="use"'));
+    assert.ok(html.includes('id="tab-use" role="tabpanel"'));
+    assert.ok(js.includes('use: "use-in-your-app"'), "the tab has its own route");
+    assert.ok(js.includes("elements.playgroundTabBtn, elements.useTabBtn]"), "hidden while a collection is being created");
+    // A client of the access keys API and of the snippets API: the code comes from the server, never built here.
+    assert.ok(js.includes("`${API.admin}/collections/${encodeURIComponent(id)}/access-keys`"));
+    assert.ok(js.includes("`${API.admin}/access-keys/${encodeURIComponent(keyId)}`"));
+    assert.ok(js.includes("`${API.admin}/collections/${encodeURIComponent(id)}/snippets`"));
+    assert.ok(view.includes('adminMutationRequest(adminAccessKeyUrl(key.id), { method: "DELETE" })'));
+    assert.ok(view.includes("elements.useCodeBlock.textContent = snippet?.code"));
+    assert.ok(!view.includes("/v1/rag/collections/"), "the panel does not write code samples itself");
+    // Only admins manage keys (capability from the server); others get the placeholder version of the code.
+    assert.ok(view.includes('canAdminAction("manageAccessKeys")'));
+    // The generated chatbot is never run inside the panel (it would run with the admin's session).
+    assert.ok(!html.includes("<iframe"));
+    assert.ok(!view.includes("srcdoc"));
+    assert.ok(js.includes("navigator.clipboard.writeText(text)"));
+    // The answer type is chosen in the panel and sent to the server, which writes the code.
+    assert.ok(html.includes('id="useCodeMode"'));
+    assert.ok(view.includes("adminCollectionSnippetsUrl(collectionId, keyId || undefined, mode || undefined)"));
+    assert.ok(view.includes("query.disabled = !data?.queryAvailable;"));
+  });
+
   it("manages embedding services through the embedding services API in their own view", async () => {
     const [html, js] = await Promise.all([
       readAdminFile("index.html"),
@@ -344,7 +371,9 @@ describe("admin panel static contract", () => {
     assert.ok(html.includes('id="auditPageInfo"'));
     assert.ok(html.includes('id="auditLogTableBody"'));
     assert.ok(html.includes('id="btnViewHistory"'));
-    assert.ok(html.includes("View history"));
+    assert.ok(html.includes("Activity log"));
+    assert.ok(!html.includes("View history"), "The button opens the collection's audit log; it is named Activity log");
+    assert.match(html, /<button id="btnDeleteCol"[\s\S]*?Delete collection\s*<\/button>/);
     assert.ok(html.includes("Audit log"));
     assert.ok(js.includes("function adminAuditLogUrl(options = {})"));
     assert.ok(js.includes("data?.auditLog"), "Audit log history should read the data.auditLog wrapper");
@@ -569,5 +598,42 @@ describe("admin panel static contract", () => {
     assert.ok(/editEmbeddingService\?\.addEventListener\("change", \(\) => \{\s*syncModelDiscoveryPanel\(\);\s*reconcileEmbeddingModelField\(\);/.test(js));
     const setup = js.slice(js.indexOf("export function setupEditorTab("), js.indexOf("export function setupEditorTab(") + 2500);
     assert.ok(!setup.includes("reconcileEmbeddingModelField"));
+  });
+
+  it("keeps Save and Cancel of the settings form in reach and says when there are unsaved changes", async () => {
+    const [html, js] = await Promise.all([readAdminFile("index.html"), readAdminScripts()]);
+    const actions = html.match(/<div id="editActions" class="([^"]+)">([\s\S]*?)<\/div>/);
+    assert.ok(actions, "the settings form has its action row");
+    assert.ok(actions[1].split(" ").includes("sticky") && actions[1].split(" ").includes("-bottom-6"), "the action row sticks to the bottom of the panel");
+    for (const id of ["editUnsavedNote", "btnCancelEdit", "btnSave"]) assert.ok(actions[2].includes(`id="${id}"`), id);
+    // Shown from the same unsaved-changes check the close dialog uses, on every field change and form reset.
+    assert.ok(js.includes("export function syncUnsavedNote()") && js.includes("hasUnsavedCollectionChanges()"));
+    assert.ok(/export function syncEmbeddingReindexNote\(\) \{\s*syncUnsavedNote\(\);/.test(js));
+  });
+
+  it("always signs in: a setup form for the first admin, a Users view and a password change, all through the API", async () => {
+    const [html, js] = await Promise.all([readAdminFile("index.html"), readAdminScripts()]);
+    for (const id of ["authSetupForm", "setupCode", "setupUsername", "setupPassword", "setupPasswordAgain", "authPasswordButton", "navUsers", "view-users", "usersGrid"]) {
+      assert.ok(html.includes(`id="${id}"`), id);
+    }
+    // No auth-off mode any more.
+    assert.ok(!html.includes("Auth off") && !js.includes("state.auth.enabled"));
+    assert.ok(js.includes("return `${API.admin}/setup`;") && js.includes("return `${API.admin}/users`;") && js.includes("return `${API.admin}/account/password`;"));
+    // Roles, password and username rules come from GET /v1/admin/users, never a list of the panel's own.
+    assert.ok(js.includes("data.roles") && js.includes("data.passwordRule.minLength") && js.includes("data.usernameRule"));
+    assert.ok(js.includes('adminMutationRequest(adminUserUrl(user.username), { method: "DELETE" })'));
+    assert.ok(js.includes('canAdminAction("manageUsers")'));
+  });
+
+  it("has a Settings view that takes every label, limit, default and option from GET /v1/admin/settings", async () => {
+    const [html, js] = await Promise.all([readAdminFile("index.html"), readAdminScripts()]);
+    assert.ok(html.includes('id="view-settings"') && html.includes('id="settingsGrid"') && html.includes('data-view="settings"'));
+    assert.ok(js.includes("return `${API.admin}/settings`;"));
+    assert.ok(js.includes('adminMutationRequest(adminSettingsUrl(), { method: "PUT", body: JSON.stringify({ values }) })'));
+    assert.ok(js.includes("setting.options") && js.includes("setting.default") && js.includes("setting.description"));
+    assert.ok(js.includes('canAdminAction("manageSettings")'), "read-only for others");
+    // The old read-only card with env variable names is gone; the load hints and the key form read the settings.
+    assert.ok(!js.includes("serverInfo?.limits") && !js.includes("publicApi"));
+    assert.ok(js.includes("loadHints(runtime, settingValues()"));
   });
 });

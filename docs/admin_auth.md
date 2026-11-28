@@ -1,47 +1,73 @@
 # Admin auth
 
-Admin auth protects the admin panel (`/admin`) and the admin API (`/v1/admin/**`). It is off by default (the shipped config has `adminAuth.enabled: false` and no users), which is fine on your own computer; turn it on before other people can reach the server. It does not protect the public `/v1/rag/**` API.
+Sign-in is always on. It protects the admin panel (`/admin`) and the admin API (`/v1/admin/**`); there is no mode without it and no setting to turn it off. One server serves one organisation: the admin is the server's owner, and every user belongs to the `default` tenant.
 
-While it is off, anyone who can reach the server can also add or change **embedding services** and **chat services** (and choose the chat LLM): they decide where questions and document text are sent, and the server makes requests to the URLs entered there. These APIs and the panel say so in a warning. Do not expose a server with admin auth off.
+The public `/v1/rag/**` API is protected by collection access keys instead. By default every `/v1/rag` request needs a key or an admin session (Settings > Apps & websites > Public API needs an access key); see [Access keys](./user_api_endpoints.md#access-keys-websites-and-cors).
 
-When it is on:
+## The first admin: the setup code
 
-- Users log in with a username and password; passwords are stored only as scrypt hashes.
-- The login sets an HMAC-signed, `HttpOnly`, `SameSite=Lax` session cookie (`rag_admin_session`, marked `Secure` when `NODE_ENV=production`).
-- Roles: `viewer` (read), `operator` (+ create, validate, update, re-index, cancel, upload and delete documents), `admin` (+ delete and bulk delete, and managing embedding services and chat services and choosing the chat LLM, which decide where questions and document text are sent). Each user belongs to a `tenantId` and only sees that tenant's collections.
-- Every state-changing admin request needs a single-use action token (CSRF protection), bound to the session, tenant, method and path.
+A new server has no user. While there is none, the server prints a one-time **setup code** (80 bits) to its console or log when it starts:
+
+```sh
+docker compose logs backend      # with Docker
+```
+
+Open `/admin`. The sign-in page shows **Create the first admin**: enter the setup code, a username and a password (twice). The admin is created in one step and signed in. The code works only while there is no user, only from the console (never over HTTP) and only one attempt per second; two setups never both succeed. A new code is made at each start while there is still no user.
+
+For API clients:
+
+- `GET /v1/admin/setup` returns `{ "required": true }` while there is no user.
+- `POST /v1/admin/setup` with `{ "setupCode", "username", "password" }` creates the first admin and returns 201 with the session and the cookie. Errors: 403 `SETUP_CODE_INVALID`, 409 `SETUP_DONE` (a user exists), 429 (one attempt per second).
+
+## Users
+
+Admins manage users in the panel (**Users**) or with `/v1/admin/users`:
+
+- Usernames: 1 to 64 characters, letters, digits, dot, dash or underscore; stored in lower case.
+- Passwords: 12 to 256 characters. They are stored only as scrypt hashes. The limits come from `GET /v1/admin/users` (`passwordRule`, `usernameRule`), so a client never keeps its own copy.
+- The last admin can be neither demoted nor removed (409 `LAST_ADMIN`).
+- Everyone changes their own password with `PUT /v1/admin/account/password` (panel: **Change password**). It asks for the current password (403 `PASSWORD_INVALID` when it is wrong), ends the user's other sessions and renews this one.
+
+A lost password: there is no e-mail reset. Run where the server's data folder is:
+
+```sh
+npm run admin:reset-password -- <username>
+docker compose exec backend node dist/admin/resetPassword.js <username>     # with Docker
+```
+
+It prints a new random password once and signs that user out. Change it after signing in.
+
+## Roles and capabilities
+
+| Role | Capabilities |
+| ---- | ------------ |
+| `viewer` | `read` |
+| `operator` | `read`, `createCollection`, `validateCollection`, `updateCollection`, `reindexCollection`, `cancelJob`, `manageDocuments` |
+| `admin` | everything of `operator`, plus `deleteCollection`, `deleteJob`, `bulkDeleteJobs`, `manageEmbeddingServices`, `manageChatServices` (also the chat choice), `manageAccessKeys`, `manageUsers`, `manageSettings` |
+
+`manageEmbeddingServices` and `manageChatServices` decide where questions and document text are sent, and the server makes requests to the URLs entered there; `manageAccessKeys` opens a collection to other apps and websites; `manageUsers` decides who signs in; `manageSettings` changes server-wide limits. That is why only admins have them. Everyone signed in can read the settings (`GET /v1/admin/settings`). `GET /v1/admin/auth/session` and `GET /v1/admin/users` (roles) return the capability lists, so clients never keep their own.
+
+## Sessions
+
+- The sign-in sets an HMAC-signed, `HttpOnly`, `SameSite=Lax` session cookie (`rag_admin_session`, marked `Secure` when `NODE_ENV=production`). A session lasts 8 hours.
+- Sessions are checked against the user on every request: a removed user or a changed password is signed out at once, and a role change applies at once.
+- The session secret is random per process and kept in memory: a restart signs everyone out. There is nothing to configure.
+- Every state-changing admin request needs a single-use action token (CSRF protection), bound to the session, tenant, method and path, valid for 5 minutes.
 - The admin panel redirects to `/admin/login` when there is no session.
+- The admin API takes the tenant and user from the session and ignores `x-tenant-id` / `x-user-id` headers.
 
-## Setting it up
+## Sign-in throttling
 
-The quick paths (Docker, and `npm run onboard` without Docker) are in the README under "Secure admin quickstart". By hand:
+10 failed sign-ins for one client and username block that pair for 15 minutes: `429 RATE_LIMIT_EXCEEDED` with `Retry-After`. Parallel attempts count too.
 
-1. Set `adminAuth.enabled: true` in [config/rag.config.yaml](../config/rag.config.yaml).
-2. Provide the session secret: set `RAG_ADMIN_SESSION_SECRET` in the environment (or `.env` for Docker), or write it to `.local/rag_admin_session.secret`. The environment variable wins. The name of the variable is configurable with `adminAuth.sessionSecretEnvVar` (default `RAG_ADMIN_SESSION_SECRET`).
-3. Generate a password hash: `npm run admin:hash-password -- "your-password"` (or, in Docker, `docker compose exec backend node dist/admin/passwordHash.js`, which asks for the password).
-4. Add the user:
-
-   ```yaml
-   adminAuth:
-     enabled: true
-     cookieName: rag_admin_session
-     sessionTtlMs: 28800000
-     actionTokenTtlMs: 300000
-     sessionSecretEnvVar: RAG_ADMIN_SESSION_SECRET
-     users:
-       - username: admin
-         passwordHash: "scrypt$16384$8$1$64$..."
-         role: admin
-         tenantId: default
-   ```
-
-5. Restart the backend.
+Known limit: the client is told apart by its IP address. Behind a reverse proxy (HTTPS, a domain) every request comes from the proxy's address, so 10 wrong passwords for a name from anywhere block that name for everyone for 15 minutes. Until this is handled, keep admin names that are hard to guess (not `admin`), and limit who can reach `/admin` at the proxy if you can. An unknown username takes as long to answer as a wrong password (so names cannot be probed by timing), and password hashing is asynchronous, so a sign-in does not block other requests.
 
 ## Session flow (for API clients)
 
-1. `POST /v1/admin/auth/login` with `{ "username": "...", "password": "..." }`; the backend verifies the stored `passwordHash` and sets the session cookie.
-2. A frontend calls `GET /v1/admin/auth/session` on boot to restore the session.
-3. Before each state-changing request, fetch a token with `POST /v1/admin/auth/action-token` and send it as the `x-admin-action-token` header.
-4. `POST /v1/admin/auth/logout` clears the cookie.
+1. `GET /v1/admin/setup` once on boot; if `required` is true, show the setup form (`POST /v1/admin/setup`).
+2. `POST /v1/admin/auth/login` with `{ "username": "...", "password": "..." }`; the backend verifies the stored hash and sets the session cookie. 401 means wrong name or password.
+3. `GET /v1/admin/auth/session` restores the session on boot: `{ authenticated: true, session, capabilities }`, or 401 when not signed in.
+4. Before each state-changing request, fetch a token with `POST /v1/admin/auth/action-token` and send it as the `x-admin-action-token` header.
+5. `POST /v1/admin/auth/logout` clears the cookie.
 
-With auth on, the admin API takes the tenant and user from the session and ignores `x-tenant-id` / `x-user-id` headers. Full request and response details: [admin_api_endpoints.md](./admin_api_endpoints.md) and [http_workflows.md](./http_workflows.md).
+Full request and response details: [admin_api_endpoints.md](./admin_api_endpoints.md) and [http_workflows.md](./http_workflows.md).

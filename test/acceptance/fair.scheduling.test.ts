@@ -3,7 +3,8 @@ import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { after, before, describe, it } from "node:test";
 import { createApp } from "../../src/app.js";
-import { createSqliteCollectionRegistry } from "../../src/collections/sqliteRegistry.js";
+import { openTestAdminAuth } from "../helpers/testAdminAuth.js";
+import { createSqliteCollectionRegistry, type SqliteRegistry } from "../../src/collections/sqliteRegistry.js";
 import type { CollectionRegistry, IndexJob } from "../../src/collections/types.js";
 import { config as loadedConfig, type ResolvedConfig } from "../../src/config.js";
 import { clearEmbeddingInstances, getEmbeddings } from "../../src/embeddings/index.js";
@@ -15,7 +16,6 @@ import type { buildPhysicalCollection } from "../../src/indexing/buildPhysicalCo
 const runtimeConfig: ResolvedConfig = {
   ...loadedConfig,
   rateLimitEnabled: false,
-  adminAuth: { ...loadedConfig.adminAuth, enabled: false },
   maxConcurrentIndexJobs: 1,
 };
 const context = { tenantId: "default", userId: "u", requestId: "r" };
@@ -58,8 +58,10 @@ async function waitFor(check: () => boolean, label: string) {
 
 before(async () => {
   registry = createSqliteCollectionRegistry({ dbPath: ":memory:" });
+  // Saved as an admin would in the panel (Settings > Load), so GET /v1/admin/settings shows what the runner uses.
+  await (registry as SqliteRegistry).saveServerSettings([{ key: "maxConcurrentIndexJobs", value: 1 }], "test");
   runner = createIndexJobRunner({ registry, runtimeConfig, log: () => {}, jobDeps: { buildPhysicalCollection: build } });
-  const app = createApp({ runtimeConfig, registry, jobRunner: runner, logEvent: () => {} });
+  const app = createApp({ runtimeConfig, registry, jobRunner: runner, logEvent: () => {}, adminAuth: openTestAdminAuth() });
   server = await new Promise((resolve) => { const s = app.listen(0, () => resolve(s)); });
   baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 });
@@ -97,8 +99,10 @@ describe("index job queue through the API", () => {
     const runtime = await (await fetch(`${baseUrl}/v1/admin/runtime`)).json() as any;
     assert.deepEqual(runtime.indexJobs, { running: 1, queued: 2, maxConcurrent: 1 });
 
-    const info = await (await fetch(`${baseUrl}/v1/admin/server-info`)).json() as any;
-    assert.equal(info.limits.maxConcurrentIndexJobs.value, 1);
+    // The setting as the admin panel shows it (Settings > Load).
+    const settings = await (await fetch(`${baseUrl}/v1/admin/settings`)).json() as any;
+    const jobsAtOnce = settings.groups.flatMap((group: any) => group.settings).find((entry: any) => entry.key === "maxConcurrentIndexJobs");
+    assert.equal(jobsAtOnce.value, 1);
 
     // A search on a collection whose first index job still waits says so.
     const search = await fetch(`${baseUrl}/v1/rag/collections/${third.id}/retrieve`, {
@@ -163,11 +167,12 @@ describe("external embedding service through the scheduler", () => {
   });
 
   it("merges waiting searches into one request and never sends a search whose client gave up", async () => {
-    const config: ResolvedConfig = {
-      ...runtimeConfig,
-      embedding: { ...runtimeConfig.embedding, baseUrl: fakeUrl, apiKey: "k" },
-    };
-    const embeddings = getEmbeddings(config, { provider: "openai-compatible", model: "fake-model", serviceId: "server" }) as any;
+    const embeddings = getEmbeddings(runtimeConfig, {
+      provider: "openai-compatible",
+      model: "fake-model",
+      serviceId: "embed-fake",
+      connection: { serviceId: "embed-fake", baseUrl: fakeUrl, apiKey: "k", version: "v1" },
+    }) as any;
     // The first search holds the query lane until the test answers it.
     const slow = embeddings.embedQuery("slow");
     await waitFor(() => requests.length === 1, "first request");
@@ -187,11 +192,12 @@ describe("external embedding service through the scheduler", () => {
   });
 
   it("cancels the request to the service when its only search gives up", async () => {
-    const config: ResolvedConfig = {
-      ...runtimeConfig,
-      embedding: { ...runtimeConfig.embedding, baseUrl: fakeUrl, apiKey: "k" },
-    };
-    const embeddings = getEmbeddings(config, { provider: "openai-compatible", model: "fake-model", serviceId: "server" }) as any;
+    const embeddings = getEmbeddings(runtimeConfig, {
+      provider: "openai-compatible",
+      model: "fake-model",
+      serviceId: "embed-fake",
+      connection: { serviceId: "embed-fake", baseUrl: fakeUrl, apiKey: "k", version: "v1" },
+    }) as any;
     const gaveUp = new AbortController();
     const before = requests.length;
     const search = embeddings.embedQuery("slow", { signal: gaveUp.signal });

@@ -5,7 +5,8 @@ import os from "node:os";
 import { after, before, describe, it } from "node:test";
 import { createApp, type AppDependencies } from "../src/app.js";
 import type { CollectionRegistry, RequestContext } from "../src/collections/types.js";
-import type { ChatProviderStatus } from "../src/chat.js";
+import type { ChatProviderStatus, ChatTarget } from "../src/chat.js";
+import { openTestAdminAuth } from "./helpers/testAdminAuth.js";
 import type { EmbeddingTarget, EmbeddingTargetStatus } from "../src/embeddings/index.js";
 import { config as loadedConfig, type ResolvedConfig } from "../src/config.js";
 import { DEFAULT_BUILTIN_EMBEDDING_MODEL } from "../src/embeddings/models.js";
@@ -14,7 +15,7 @@ import { DEFAULT_BUILTIN_EMBEDDING_MODEL } from "../src/embeddings/models.js";
 // (onboarding may have switched it to an external provider).
 const config: ResolvedConfig = {
   ...loadedConfig,
-  embedding: { ...loadedConfig.embedding, provider: "builtin", model: DEFAULT_BUILTIN_EMBEDDING_MODEL, baseUrl: "" },
+  embedding: { ...loadedConfig.embedding },
 };
 
 type HealthChecks = NonNullable<AppDependencies["healthChecks"]>;
@@ -38,6 +39,13 @@ function createHealthyRegistryStub(): CollectionRegistry {
     getChatSettings: async () => null,
     setChatSettings: async () => { throw new Error("not used"); },
     clearChatSettings: async () => {},
+    listAccessKeys: async () => [],
+    getAccessKey: async () => null,
+    createAccessKey: async () => { throw new Error("not used"); },
+    updateAccessKey: async () => { throw new Error("not used"); },
+    deleteAccessKey: async () => {},
+    findAccessKeyBySecret: async () => null,
+    touchAccessKey: async () => {},
     getVisibleCollection: async () => null,
     listPhysicalCollectionsForCollection: async () => [],
     listJobs: async () => ({ jobs: [], nextCursor: null }),
@@ -123,7 +131,7 @@ async function startServer(
   healthChecks: HealthChecks = createHealthyHealthChecks(),
   runtimeConfig = config,
 ): Promise<{ server: Server; baseUrl: string }> {
-  const app = createApp({ registry, healthChecks, runtimeConfig });
+  const app = createApp({ registry, healthChecks, runtimeConfig, adminAuth: openTestAdminAuth() });
   let startedServer!: Server;
 
   await new Promise<void>((resolve) => {
@@ -140,15 +148,15 @@ async function startServer(
 }
 
 function chatProviderStatus(
-  runtimeConfig: ResolvedConfig,
+  target: ChatTarget | undefined,
   ok: boolean,
   overrides: Partial<ChatProviderStatus> = {},
 ): ChatProviderStatus {
-  const configured = runtimeConfig.chat.enabled;
+  const configured = Boolean(target?.connection && target.model);
   return {
     configured,
-    baseUrl: runtimeConfig.chat.baseUrl || null,
-    model: runtimeConfig.chat.model || null,
+    baseUrl: target?.connection?.baseUrl ?? null,
+    model: target?.model ?? null,
     reachable: configured && ok,
     authOk: configured && ok,
     modelListed: configured && ok ? true : "unknown",
@@ -158,16 +166,16 @@ function chatProviderStatus(
   };
 }
 
-function withChat(runtimeConfig: ResolvedConfig): ResolvedConfig {
+/** A registry whose tenant chose a chat service and model (admin panel: Chat services). */
+function withChat(registry: CollectionRegistry = createHealthyRegistryStub()): CollectionRegistry {
+  const updatedAt = new Date(0).toISOString();
   return {
-    ...runtimeConfig,
-    chat: {
-      ...runtimeConfig.chat,
-      enabled: true,
-      baseUrl: "http://chat.test/v1",
-      model: "test-chat",
-    },
-  };
+    ...registry,
+    getChatSettings: async (context) => ({ tenantId: context.tenantId, serviceId: "llm-1", model: "test-chat", updatedBy: "admin", updatedAt }),
+    getChatService: async (context, serviceId) => (serviceId === "llm-1"
+      ? { id: "llm-1", tenantId: context.tenantId, displayName: "Test chat", baseUrl: "http://chat.test/v1", maxParallelRequests: 1, createdAt: updatedAt, updatedAt }
+      : null),
+  } as CollectionRegistry;
 }
 
 function builtinStatus(target: EmbeddingTarget, downloaded: boolean): EmbeddingTargetStatus {
@@ -195,7 +203,7 @@ function createHealthyHealthChecks(): HealthChecks {
     // Built-in default model, already downloaded (a cheap cache check; /ready never embeds).
     checkEmbeddingTarget: async (_runtimeConfig: ResolvedConfig, target: EmbeddingTarget) => builtinStatus(target, true),
     // Mirrors the real free check: nothing to probe when no chat LLM is configured.
-    checkChatProvider: async (runtimeConfig: ResolvedConfig) => chatProviderStatus(runtimeConfig, true),
+    checkChatProvider: async (_runtimeConfig: ResolvedConfig, options?: { target?: ChatTarget }) => chatProviderStatus(options?.target, true),
   };
 }
 
@@ -356,7 +364,6 @@ describe("app foundation", () => {
     assert.deepEqual(body.dependencies, {
       registry: { ok: true },
       chroma: { ok: Boolean((body.dependencies as any)?.chroma?.ok) },
-      embedding: { ok: Boolean((body.dependencies as any)?.embedding?.ok) },
       chat: {
         ok: Boolean((body.dependencies as any)?.chat?.ok),
         configured: Boolean((body.dependencies as any)?.chat?.configured),
@@ -430,40 +437,33 @@ describe("app foundation", () => {
 
   it("checks the default embedding and the chat LLM with cheap checks only (no embedding, no generation)", async () => {
     const calls: Array<{ kind: "embed" | "chat"; value: string }> = [];
-    const runtimeConfig = withChat({ ...config });
-    const started = await startServer(createHealthyRegistryStub(), {
+    const started = await startServer(withChat(), {
       ...createHealthyHealthChecks(),
-      checkEmbeddingTarget: async (_receivedConfig: ResolvedConfig, target: EmbeddingTarget) => {
-        calls.push({ kind: "embed", value: `${target.provider}/${target.model}` });
-        return builtinStatus(target, true);
+      checkChatProvider: async (_receivedConfig: ResolvedConfig, options?: { target?: ChatTarget }) => {
+        calls.push({ kind: "chat", value: options?.target?.model ?? "" });
+        return chatProviderStatus(options?.target, true);
       },
-      checkChatProvider: async (receivedConfig: ResolvedConfig) => {
-        calls.push({ kind: "chat", value: receivedConfig.chat.model });
-        return chatProviderStatus(receivedConfig, true);
-      },
-    }, runtimeConfig);
+    }, config);
 
     try {
       const response = await fetch(`${started.baseUrl}/ready?details=true`);
       const body = await response.json() as any;
       assert.equal(response.status, 200);
-      assert.deepEqual(calls, [
-        { kind: "embed", value: `${config.embedding.provider}/${config.embedding.model}` },
-        { kind: "chat", value: "test-chat" },
-      ]);
+      // No default embedding is checked: each collection's embedding is checked by its own /ready.
+      assert.deepEqual(calls, [{ kind: "chat", value: "test-chat" }]);
       assert.equal(body.ready, true);
       assert.equal(body.systemReadyFor, "query-and-index");
       assert.ok(body.checks.some((check: any) => check.code === "CHAT_MODEL_AVAILABLE"));
-      assert.ok(body.checks.some((check: any) => check.code === "EMBEDDING_MODEL_READY"));
       assert.equal(body.chatModel, "test-chat");
-      assert.equal(body.embeddingProvider, config.embedding.provider);
+      assert.equal(body.chatServiceId, "llm-1");
+      assert.equal(body.embeddingProvider, undefined);
     } finally {
       await stopServer(started.server);
     }
   });
 
   it("is ready without a chat LLM (retrieve-only) and reports /query as disabled", async () => {
-    const runtimeConfig = { ...config, chat: { ...config.chat, enabled: false, baseUrl: "", model: "" } };
+    const runtimeConfig = { ...config, chat: { ...config.chat } };
     const started = await startServer(createHealthyRegistryStub(), createHealthyHealthChecks(), runtimeConfig);
 
     try {
@@ -485,11 +485,11 @@ describe("app foundation", () => {
   });
 
   it("blocks only /query when the configured chat LLM is unreachable or unverifiable", async () => {
-    const runtimeConfig = withChat(config);
-    const unreachable = await startServer(createHealthyRegistryStub(), {
+    const unreachable = await startServer(withChat(), {
       ...createHealthyHealthChecks(),
-      checkChatProvider: async (receivedConfig: ResolvedConfig) => chatProviderStatus(receivedConfig, false, { error: "connect ECONNREFUSED" }),
-    }, runtimeConfig);
+      checkChatProvider: async (_receivedConfig: ResolvedConfig, options?: { target?: ChatTarget }) =>
+        chatProviderStatus(options?.target, false, { error: "connect ECONNREFUSED" }),
+    }, config);
 
     try {
       const body = await (await fetch(`${unreachable.baseUrl}/ready?details=true`)).json() as any;
@@ -503,10 +503,11 @@ describe("app foundation", () => {
       await stopServer(unreachable.server);
     }
 
-    const unverified = await startServer(createHealthyRegistryStub(), {
+    const unverified = await startServer(withChat(), {
       ...createHealthyHealthChecks(),
-      checkChatProvider: async (receivedConfig: ResolvedConfig) => chatProviderStatus(receivedConfig, true, { modelListed: "unknown" }),
-    }, runtimeConfig);
+      checkChatProvider: async (_receivedConfig: ResolvedConfig, options?: { target?: ChatTarget }) =>
+        chatProviderStatus(options?.target, true, { modelListed: "unknown" }),
+    }, config);
 
     try {
       const body = await (await fetch(`${unverified.baseUrl}/ready?details=true`)).json() as any;
@@ -517,65 +518,4 @@ describe("app foundation", () => {
     }
   });
 
-  it("stays ready while the built-in model is not downloaded yet (it downloads on first indexing)", async () => {
-    const started = await startServer(createHealthyRegistryStub(), {
-      ...createHealthyHealthChecks(),
-      checkEmbeddingTarget: async (_receivedConfig: ResolvedConfig, target: EmbeddingTarget) => builtinStatus(target, false),
-    });
-
-    try {
-      const body = await (await fetch(`${started.baseUrl}/ready?details=true`)).json() as any;
-      assert.equal(body.ready, true);
-      assert.ok(body.warningCodes.includes("EMBEDDING_MODEL_NOT_DOWNLOADED"));
-      assert.ok(!body.blockerCodes.includes("EMBEDDING_MODEL_NOT_DOWNLOADED"));
-    } finally {
-      await stopServer(started.server);
-    }
-  });
-
-  it("blocks only new indexing when the default openai-compatible embedding service is unreachable", async () => {
-    // Existing collections keep their own embedding (checked by the collection /ready), so retrieval stays up.
-    const unreachableEmbedding = {
-      ...createHealthyHealthChecks(),
-      checkEmbeddingTarget: async (_receivedConfig: ResolvedConfig, target: EmbeddingTarget) => ({
-        provider: "openai-compatible" as const,
-        model: target.model,
-        configured: true,
-        supported: true,
-        reachable: false,
-        authOk: false,
-        modelListed: "unknown" as const,
-        ok: false,
-        latencyMs: 1,
-        error: "connect ECONNREFUSED",
-      }),
-    };
-
-    const retrieveOnly = await startServer(createHealthyRegistryStub(), unreachableEmbedding, {
-      ...config,
-      chat: { ...config.chat, enabled: false, baseUrl: "", model: "" },
-    });
-    try {
-      const body = await (await fetch(`${retrieveOnly.baseUrl}/ready?details=true`)).json() as any;
-      assert.equal(body.ready, false);
-      assert.equal(body.retrieveReady, true);
-      assert.equal(body.indexReady, false);
-      assert.equal(body.systemReadyFor, "retrieve");
-      assert.ok(body.blockerCodes.includes("EMBEDDING_PROVIDER_UNREACHABLE"));
-      const blocker = body.blockers.find((issue: any) => issue.code === "EMBEDDING_PROVIDER_UNREACHABLE");
-      assert.deepEqual(blocker.capabilities, ["index"]);
-    } finally {
-      await stopServer(retrieveOnly.server);
-    }
-
-    const withChatLlm = await startServer(createHealthyRegistryStub(), unreachableEmbedding, withChat(config));
-    try {
-      const body = await (await fetch(`${withChatLlm.baseUrl}/ready?details=true`)).json() as any;
-      assert.equal(body.queryReady, true);
-      assert.equal(body.indexReady, false);
-      assert.equal(body.systemReadyFor, "query");
-    } finally {
-      await stopServer(withChatLlm.server);
-    }
-  });
 });

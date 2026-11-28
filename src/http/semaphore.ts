@@ -1,7 +1,7 @@
 import { OperationTimeoutError } from "../observability/timeout.js";
 
 /**
- * Thrown when a request waited longer than its queue timeout for a free slot (limits.queueTimeoutMs). It is a
+ * Thrown when a request waited longer than its queue timeout for a free slot (queueTimeoutMs (Settings > Load)). It is a
  * timeout, so older callers that only check for timeouts keep working; callers that know it answer
  * 503 MODEL_BACKPRESSURE with Retry-After and how long the request waited.
  */

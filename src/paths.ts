@@ -1,7 +1,7 @@
 import path from "node:path";
 
 /**
- * Turns a path into the form we persist (config files, registry rows).
+ * Turns a path into the form we persist (registry rows).
  *
  * Paths inside `projectRoot` become relative with forward slashes (e.g. `data/registry.sqlite`),
  * so the repo keeps working after it is moved, cloned elsewhere, or run in a container.

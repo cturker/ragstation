@@ -5,13 +5,14 @@ import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
-import { hashPassword } from "../src/admin/passwordHash.js";
 import { createApp, type AppDependencies } from "../src/app.js";
-import { createSqliteCollectionRegistry } from "../src/collections/sqliteRegistry.js";
+import { createSqliteCollectionRegistry, type SqliteRegistry } from "../src/collections/sqliteRegistry.js";
 import type { CollectionRegistry } from "../src/collections/types.js";
 import { config, type ResolvedConfig } from "../src/config.js";
 import { DEFAULT_BUILTIN_EMBEDDING_MODEL } from "../src/embeddings/models.js";
-import { createAdminAuthService } from "../src/http/adminAuth.js";
+import { createAdminAuthService, type AdminAuthService } from "../src/http/adminAuth.js";
+import { openTestAdminAuth } from "./helpers/testAdminAuth.js";
+import { seedAdminUsers, TEST_PASSWORD } from "./helpers/authSession.js";
 import { checkUploadName } from "../src/documents/collectionFiles.js";
 import type { IndexJobRunner } from "../src/indexing/jobRunner.js";
 
@@ -39,17 +40,20 @@ function formWith(files: Upload[]): FormData {
 describe("collection files API", () => {
   let projectRoot: string;
   let runtimeConfig: ResolvedConfig;
-  let registry: CollectionRegistry;
+  /** The config object the running app reads (settings change on it at runtime). */
+  let liveConfig: ResolvedConfig;
+  let registry: SqliteRegistry;
   let server: Server | undefined;
   let baseUrl: string;
 
   async function start(
     overrides: Partial<ResolvedConfig> = {},
-    adminAuth?: ReturnType<typeof createAdminAuthService>,
+    adminAuth: AdminAuthService = openTestAdminAuth(),
     extraDeps: Partial<AppDependencies> = {},
   ) {
+    liveConfig = { ...runtimeConfig, ...overrides };
     const app = createApp({
-      runtimeConfig: { ...runtimeConfig, ...overrides },
+      runtimeConfig: liveConfig,
       registry,
       jobRunner: stubJobRunner,
       adminAuth,
@@ -92,8 +96,7 @@ describe("collection files API", () => {
       uploadsDir: path.join(projectRoot, "data", "collections"),
       uploadMaxFileSizeBytes: 1024,
       rateLimitEnabled: false,
-      adminAuth: { ...config.adminAuth, enabled: false },
-      embedding: { ...config.embedding, provider: "builtin", model: DEFAULT_BUILTIN_EMBEDDING_MODEL, baseUrl: "" },
+      embedding: { ...config.embedding },
     };
     registry = createSqliteCollectionRegistry({ dbPath: ":memory:" });
   });
@@ -245,6 +248,12 @@ describe("collection files API", () => {
     assert.equal((await tooLarge.json() as any).code, "FILE_TOO_LARGE");
     assert.deepEqual((await listFiles(id)).files.map((file: any) => file.name), ["ok.md"]);
 
+    // The limit is read per upload: a changed setting applies without a restart.
+    liveConfig.uploadMaxFileSizeBytes = 4096;
+    const nowFits = await upload(id, [{ name: "big.txt", content: "x".repeat(2048) }]);
+    assert.equal(nowFits.status, 201);
+    await fetch(`${baseUrl}/v1/admin/collections/${id}/files/big.txt`, { method: "DELETE" });
+
     // Browsers send only the base name, but a hostile client may not.
     assert.equal(checkUploadName("../../etc/passwd.md").ok, false);
     assert.equal(checkUploadName("..\\secret.md").ok, false);
@@ -295,26 +304,14 @@ describe("collection files API", () => {
   });
 
   it("requires the manageDocuments capability and an action token when admin auth is on", async () => {
-    const passwordHash = hashPassword("secret");
-    const authConfig = {
-      enabled: true,
-      cookieName: "rag_admin_session",
-      sessionTtlMs: 60_000,
-      actionTokenTtlMs: 30_000,
-      sessionSecretEnvVar: "RAG_ADMIN_SESSION_SECRET",
-      users: [
-        { username: "viewer", passwordHash, role: "viewer" as const, tenantId: "default" },
-        { username: "operator", passwordHash, role: "operator" as const, tenantId: "default" },
-      ],
-    };
-    const adminAuth = createAdminAuthService({ config: authConfig, env: { RAG_ADMIN_SESSION_SECRET: "session-secret" } });
-    await start({ adminAuth: authConfig }, adminAuth);
+    await seedAdminUsers(registry, [{ username: "viewer", role: "viewer" }, { username: "operator", role: "operator" }]);
+    await start({}, createAdminAuthService({ users: registry }));
 
     async function login(username: string): Promise<string> {
       const response = await fetch(`${baseUrl}/v1/admin/auth/login`, {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ username, password: "secret" }),
+        body: JSON.stringify({ username, password: TEST_PASSWORD }),
       });
       assert.equal(response.status, 200);
       return response.headers.get("set-cookie")!.split(";")[0];

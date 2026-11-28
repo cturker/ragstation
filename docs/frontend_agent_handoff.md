@@ -11,8 +11,8 @@ Build a frontend that uses the existing API contract correctly. The frontend mus
 - A **collection** is the unit that users query.
 - A collection may exist before it is queryable.
 - `query` and `retrieve` are collection-specific operations, not global operations.
-- Answer generation (`query`) is optional: it needs a chat LLM, chosen per tenant (`GET/PUT /v1/admin/chat-settings`) or set for the whole server (`RAG_CHAT_*`). Without one the tenant is retrieve-only, `capabilities.query` is always `false`, and `query` returns `503 CHAT_NOT_CONFIGURED`. `retrieve` never needs the chat LLM.
-- The LLM runs outside RAGStation: how many answers are generated at once and how fast is decided by the LLM server, not by RAGStation. Show the server's own statement of this (`GET /v1/admin/server-info` → `limits.generation.note`) where users wait for answers; do not promise answer speed.
+- Answer generation (`query`) is optional: it needs a chat LLM, chosen per tenant (`GET/PUT/DELETE /v1/admin/chat-settings`, with chat services added in the admin panel). Without one the tenant is retrieve-only, `capabilities.query` is always `false`, and `query` returns `503 CHAT_NOT_CONFIGURED`. `retrieve` never needs the chat LLM.
+- The LLM runs outside RAGStation: how many answers are generated at once and how fast is decided by the LLM server, not by RAGStation. Show the server's own statement of this (`GET /v1/admin/server-info` → `generation.note`) where users wait for answers; do not promise answer speed.
 - `ready` is the backend's explicit answer to "what can the frontend do right now for this collection?"
 - Reindexing is asynchronous and produces jobs.
 - Jobs have both a coarse status view and a stage-aware event timeline.
@@ -22,7 +22,7 @@ Build a frontend that uses the existing API contract correctly. The frontend mus
 
 1. Use only versioned endpoints under `/v1/rag` and `/v1/admin`.
 2. Never use `/rag/query` or `/rag/retrieve`; they are intentionally gone.
-3. Always send `x-request-id`. Send `x-tenant-id` and `x-user-id` on public `/v1/rag/**` requests, and use session-derived values for `/v1/admin/**` when admin auth is enabled.
+3. Always send `x-request-id`. On public `/v1/rag/**` requests from an app or a website, send the collection's access key as `Authorization: Bearer <key>` (required for pages of other websites, and for everything while the server's setting *Public API needs an access key* is on, which is the default); the key then decides the tenant and allows only its collection. Without a key (only possible when an admin turned that setting off), send `x-tenant-id` and `x-user-id`. Use session-derived values for `/v1/admin/**`: sign-in is always on.
 4. Before enabling a collection's `query` or `retrieve` action, call `GET /v1/rag/collections/:collectionId/ready`.
 5. Use `ready.capabilities.query` and `ready.capabilities.retrieve` as the source of truth. Do not infer capability from `status` alone.
 6. Treat `GET /v1/rag/collections/:collectionId/ready` as a semantic `200`: it can succeed while still reporting blockers and disabled capabilities.
@@ -36,10 +36,10 @@ Build a frontend that uses the existing API contract correctly. The frontend mus
 14. Query, retrieve, and reindex responses include rate-limit headers; a `429` also includes `Retry-After`.
 15. Use `job.progress` (`message`, `percent`, `stage`, `itemsCompleted` / `itemsTotal`, `updatedAt`) and the top-level `queuePosition` from `GET /v1/admin/jobs/:jobId` for a progress line, and `GET /v1/admin/jobs/:jobId/events` for the stage timeline; do not compute progress in the UI. Incremental re-index jobs also report `mode`, `fullReason`, `reusedFileCount` and `reusedChunkCount`.
 15a. For a "what is the server doing" indicator on retrieve or query, send `Accept: text/event-stream`: the response streams `stage` events (`queued` with `waitingFor`, `embedding`, `searching`, `generation_queued`, `generating`) and ends with exactly one `result` (the normal JSON body) or `error` (the normal error envelope, with `status`). Errors found before the work starts stay plain HTTP errors. See [user_api_endpoints.md](./user_api_endpoints.md#request-stages-and-timings).
-15b. `GET /v1/admin/runtime` shows the current load (queues per embedding model or service, running and queued jobs, slots in use); `GET /v1/admin/server-info` → `limits` gives the limits in force.
+15b. `GET /v1/admin/runtime` shows the current load (queues per embedding model or service, running and queued jobs, slots in use); `GET /v1/admin/settings` gives the server settings in force (limits, public address, defaults), and `PUT` changes them (admins).
 16. Use `GET /v1/admin/collections/:collectionId/physical-collections` when the admin UI needs rebuild, cleanup, or failed-target visibility.
 17. Use `GET /v1/admin/audit-log` for persisted operations history. `collectionId` and `operation` filters can be repeated for multi-select UI state.
-18. Treat admin auth as cookie-based and opt-in. Call `GET /v1/admin/auth/session` on boot, redirect `/admin/` to `/admin/login` when unauthenticated, and do not trust user-editable `x-tenant-id` / `x-user-id` on `/v1/admin/**`.
+18. Treat admin auth as cookie-based and always on. Call `GET /v1/admin/setup` on boot (`required: true` means there is no user yet: show the "create the first admin" form with the setup code from the server's log), then `GET /v1/admin/auth/session`; redirect `/admin/` to `/admin/login` when unauthenticated, and do not trust user-editable `x-tenant-id` / `x-user-id` on `/v1/admin/**`.
 19. Use `POST /v1/admin/auth/login` and `POST /v1/admin/auth/logout` for session lifecycle. Fetch `POST /v1/admin/auth/action-token` just in time before any mutating admin request except validation-only flows.
 20. Enforce the role matrix in the UI: `viewer` is read-only, `operator` can create/validate/update/reindex/cancel jobs and upload/delete documents (`manageDocuments`), and `admin` can additionally delete collections, delete jobs, bulk delete jobs, manage embedding services (`manageEmbeddingServices`), and manage chat services and the tenant's chat choice (`manageChatServices`).
 
@@ -82,7 +82,7 @@ Use the readiness payload to drive the UI:
 - `capabilities.query = true`
   The collection is ready for full question answering.
 - `capabilities.retrieve = true` and `capabilities.query = false`
-  Retrieval is available but answer generation is blocked. If `warnings` contains `CHAT_NOT_CONFIGURED`, no chat LLM is configured (retrieve-only deployment, `modelAvailability.chatModel` is `null`): hide or disable the answer UI and explain why instead of showing an error. If `blockers` contains `CHAT_PROVIDER_UNREACHABLE`, `CHAT_PROVIDER_AUTH_FAILED`, or `CHAT_MODEL_MISSING`, the chat LLM is configured but not usable right now.
+  Retrieval is available but answer generation is blocked. If `warnings` contains `CHAT_NOT_CONFIGURED`, no chat LLM is chosen (retrieve-only deployment, `modelAvailability.chatModel` is `null`): hide or disable the answer UI and explain why instead of showing an error. If `blockers` contains `CHAT_PROVIDER_UNREACHABLE`, `CHAT_PROVIDER_AUTH_FAILED`, or `CHAT_MODEL_MISSING`, the chosen chat LLM is not usable right now.
 - `hasActivePhysicalCollection = false`
   The collection has no active indexed snapshot yet. Show the blockers and avoid query actions.
 - `activeJob.status = queued` or `running`
@@ -94,7 +94,7 @@ Use the readiness payload to drive the UI:
 
 ## Snapshot Semantics
 
-- Embeddings come from a provider (`builtin`, running inside the backend, or `openai-compatible`, an external `/v1/embeddings` API) plus a model. Each collection stores its own pair; the server's configured default only applies to new collections.
+- Embeddings come from a provider (`builtin`, running inside the backend, or `openai-compatible`, an external `/v1/embeddings` API) plus a model. Each collection stores its own pair; a new collection starts on the built-in model unless it names an embedding service.
 - A collection can have a desired embedding provider/model in admin configuration and a different active pair used by live RAG reads.
 - Until a new reindex completes, `query` and `retrieve` continue using `activeEmbeddingProvider` / `activeEmbeddingModel`.
 - When those differ, `GET /v1/rag/collections/:collectionId/ready` exposes:
@@ -107,7 +107,7 @@ Use the readiness payload to drive the UI:
 | Code | Typical HTTP status | Meaning | Frontend reaction |
 | --- | --- | --- | --- |
 | `INVALID_REQUEST_BODY` | `400` or `413` | Body shape is invalid, JSON is malformed, or the JSON body exceeded the size limit | Fix the client payload or form validation |
-| `UNAUTHORIZED` | `401` | Admin auth is enabled and there is no valid admin session | Redirect to login or refresh admin session state |
+| `UNAUTHORIZED` | `401` | There is no valid admin session | Redirect to login or refresh admin session state |
 | `FORBIDDEN` | `403` | The admin role cannot perform the action, or the protected mutation is missing a valid action token | Hide the action or fetch a fresh action token |
 | `COLLECTION_FORBIDDEN` | `403` | The collection exists but the current tenant cannot access it | Show authorization or tenant scope error |
 | `COLLECTION_NOT_FOUND` | `404` | The collection does not exist or was soft-deleted | Remove stale UI state |
@@ -116,11 +116,11 @@ Use the readiness payload to drive the UI:
 | `NO_RELEVANT_CONTEXT` | `422` | Retrieval found no acceptable context under the distance threshold | Show a grounded no-result state |
 | `ANSWER_NOT_IN_RETRIEVED_CONTEXT` | `422` | Chunks were retrieved but they do not support an answer | Show sources, but do not fabricate an answer |
 | `EMPTY_MODEL_RESPONSE` | `502` | The chat model returned an empty response | Show transient backend failure |
-| `CHAT_NOT_CONFIGURED` | `503` | `query` only: no chat LLM is configured, answer generation is disabled (no `Retry-After`) | Do not retry; offer `retrieve` instead |
+| `CHAT_NOT_CONFIGURED` | `503` | `query` only: no chat LLM is chosen for the tenant, answer generation is disabled (no `Retry-After`) | Do not retry; offer `retrieve` instead |
 | `CHAT_PROVIDER_UNREACHABLE` | `503` | `query` only: the chat LLM API could not be reached | Show answer generation unavailable; retrieval may still work |
 | `CHAT_PROVIDER_ERROR` | `502` | `query` only: the chat LLM API returned an HTTP error (`details.upstreamStatus`, `details.providerMessage`) | Show provider failure and log the `requestId` |
-| `MODEL_BACKPRESSURE` | `503` | Retrieval or generation timed out, was aborted, waited longer than `limits.queueTimeoutMs` for the model (`details.stage`, `details.waitedMs`, `details.retryAfterSeconds`), or backend dependencies are overloaded | Retry after `Retry-After` |
-| `EMBEDDING_PROVIDER_NOT_CONFIGURED` | `503` (`422` on admin create/reindex) | The collection's `openai-compatible` embedding service is not configured on the server | Show retrieval unavailable; this is a configuration issue, not transient |
+| `MODEL_BACKPRESSURE` | `503` | Retrieval or generation timed out, was aborted, waited longer than the queue wait setting (Settings > Load) for the model (`details.stage`, `details.waitedMs`, `details.retryAfterSeconds`), or backend dependencies are overloaded | Retry after `Retry-After` |
+| `EMBEDDING_PROVIDER_NOT_CONFIGURED` | `503` (`422` on admin create/reindex) | The collection's `openai-compatible` embedding service no longer exists | Show retrieval unavailable; this is a configuration issue, not transient |
 | `EMBEDDING_PROVIDER_UNREACHABLE` | `503` | The embedding service could not be reached, or the built-in model could not be downloaded/loaded | Show retrieval unavailable and retry later |
 | `EMBEDDING_PROVIDER_ERROR` | `502` | The embedding service returned an HTTP error (`details.upstreamStatus`, `details.providerMessage`) | Show provider failure and log the `requestId` |
 | `EMBEDDING_DIMENSION_MISMATCH` | `409` | The query embedding does not match the collection's index (`details.expectedDimensions`, `details.gotDimensions`) | Show that the collection needs a reindex |
@@ -140,7 +140,8 @@ Use the readiness payload to drive the UI:
 
 | Header | Required | Default if omitted | Notes |
 | --- | --- | --- | --- |
-| `x-tenant-id` | No | `default` | Defines tenant scope |
+| `Authorization` | For apps and websites (always, unless an admin turned the access key requirement off) | none | `Bearer <collection access key>` on `/v1/rag/**`: decides the tenant and the collection; see [Access keys](./user_api_endpoints.md#access-keys-websites-and-cors) |
+| `x-tenant-id` | No | `default` | Defines tenant scope (ignored with an access key) |
 | `x-user-id` | No | `local-dev` | Used by rate limiting and structured logs |
 | `x-request-id` | No | Generated UUID | Useful for tracing and debugging |
 | `x-admin-action-token` | No, but required on protected mutating admin routes | n/a | Short-lived signed token bound to the authenticated admin session |
@@ -153,7 +154,7 @@ Use the readiness payload to drive the UI:
 - Refresh physical collection lifecycle and audit history when the current admin view depends on them.
 - Stop polling once the job becomes terminal or the readiness payload no longer reports an active queued or running job.
 - Honor `Retry-After` when the backend returns `429`.
-- When admin auth is enabled, ignore user-editable tenant/user inputs for admin routes and derive `x-tenant-id` / `x-user-id` from the authenticated session.
+- Ignore user-editable tenant/user inputs for admin routes and derive `x-tenant-id` / `x-user-id` from the authenticated session.
 
 ## Minimal Client Pattern
 
@@ -215,7 +216,7 @@ Read these files in order:
 Rules:
 - Use only the versioned /v1 endpoints.
 - Use GET /v1/rag/collections/:collectionId/ready as the source of truth for enabling query and retrieve actions.
-- Preserve x-tenant-id, x-user-id, and x-request-id headers.
+- Send the collection access key as Authorization: Bearer <key> on /v1/rag requests when the app has one; otherwise preserve x-tenant-id and x-user-id. Always send x-request-id.
 - Handle 202, 204, 409, 413, 422, 429, 502, and 503 correctly.
 - Do not invent endpoints or response fields.
 - If a response contains blockers, warnings, or recommendedActions, surface them in the UI instead of replacing them with guessed text.
