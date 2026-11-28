@@ -17,7 +17,7 @@ import { DEFAULT_BUILTIN_EMBEDDING_MODEL } from "../src/embeddings/models.js";
 import { createAdminAuthService } from "../src/http/adminAuth.js";
 import type { RequestContext } from "../src/http/requestContext.js";
 import type { IndexJobRunner } from "../src/indexing/jobRunner.js";
-import { ACCESS_KEY_PLACEHOLDER, buildCollectionSnippets, type CollectionSnippet } from "../src/snippets/collectionSnippets.js";
+import { ACCESS_KEY_PLACEHOLDER, buildCollectionSnippets, psString, type CollectionSnippet } from "../src/snippets/collectionSnippets.js";
 
 const HOSTILE_NAME = "Docs \"</script><img src=x onerror=alert(1)>'$(touch x) `y`\n# next\\";
 const stubJobRunner = { start: () => {}, abort: async () => {}, drain: async () => {}, shutdown: async () => {} } as unknown as IndexJobRunner;
@@ -52,7 +52,7 @@ describe("generated code samples", () => {
   it("keeps a hostile collection name and key inside their strings in every language", () => {
     for (const mode of ["query", "retrieve"] as const) {
       const snippets = buildCollectionSnippets({ ...input, mode });
-      assert.deepEqual(snippets.map((s) => s.id), ["chat-widget", "javascript", "curl", "python"]);
+      assert.deepEqual(snippets.map((s) => s.id), ["chat-widget", "javascript", "curl", "powershell", "python"]);
 
       const html = snippet(snippets, "chat-widget");
       assert.equal(html.split("</script>").length, 2, "only the widget's own closing script tag");
@@ -82,7 +82,20 @@ describe("generated code samples", () => {
       assert.ok(python.includes(`+ "/${mode}"`));
       assert.equal(python.includes('change "/query" to'), mode === "query");
       assert.equal(curl.includes("this answers 503 CHAT_NOT_CONFIGURED: use /retrieve"), mode === "query");
+
+      const powershell = snippet(snippets, "powershell");
+      assert.ok(powershell.includes(`$RagstationUrl = 'https://rag.example.com'`));
+      assert.ok(powershell.includes(`else { 'rsk_abc''"</script>' }`), "the key is one single-quoted string");
+      assert.ok(powershell.includes(`[string]$Mode = '${mode}'`));
+      assert.ok(!powershell.includes("\n# next"), "the name stays on its comment line");
+      assert.equal(powershell.includes("$problem.code -eq 'CHAT_NOT_CONFIGURED'"), mode === "query");
     }
+  });
+
+  it("quotes PowerShell strings, typographic single quotes too", () => {
+    assert.equal(psString("it's"), "'it''s'");
+    assert.equal(psString("a\u2019b\u2018c\u201Ad\u201Be"), "'a\u2019\u2019b\u2018\u2018c\u201A\u201Ad\u201B\u201Be'");
+    assert.equal(psString("$(Write-Host x) `n"), "'$(Write-Host x) `n'", "nothing is expanded in single quotes");
   });
 
   it("makes a chat widget that fits into any page: no page tags, its own shadow root, no innerHTML", () => {
@@ -121,9 +134,42 @@ describe("generated code samples", () => {
 
     // A key that allows no website: only the browser samples get a warning; curl and Python work.
     const none = describe("retrieve", []);
-    assert.deepEqual(none.map((s) => s.warnings.map((w) => w.code)), [["ACCESS_KEY_NO_ORIGINS"], ["ACCESS_KEY_NO_ORIGINS"], [], []]);
+    assert.deepEqual(none.map((s) => s.warnings.map((w) => w.code)), [["ACCESS_KEY_NO_ORIGINS"], ["ACCESS_KEY_NO_ORIGINS"], [], [], []]);
     assert.match(none[1].description, /web pages cannot use the key yet/);
-    assert.deepEqual(listed.map((s) => s.warnings.length), [0, 0, 0, 0]);
+    assert.deepEqual(listed.map((s) => s.warnings.length), [0, 0, 0, 0, 0]);
+  });
+
+  it("writes PowerShell that PowerShell parses, with nothing injected (when PowerShell is installed)", (t) => {
+    const shell = ["pwsh", "powershell"].find((command) => spawnSync(command, ["-NoProfile", "-Command", "exit 0"]).status === 0);
+    if (!shell) {
+      t.skip("no PowerShell on this machine");
+      return;
+    }
+    const key = "rsk_x'\u2019; Write-Host KEY; '";
+    const dir = mkdtempSync(path.join(os.tmpdir(), "rag-snippet-"));
+    try {
+      for (const mode of ["query", "retrieve"] as const) {
+        const file = path.join(dir, `ask-${mode}.ps1`);
+        // With a BOM, so Windows PowerShell 5.1 reads the file as UTF-8.
+        writeFileSync(file, "\uFEFF" + snippet(buildCollectionSnippets({ ...input, accessKey: key, mode }), "powershell"), "utf8");
+        const inspect = [
+          "$tokens = $null; $errors = $null",
+          `$ast = [System.Management.Automation.Language.Parser]::ParseFile('${file.replace(/'/g, "''")}', [ref]$tokens, [ref]$errors)`,
+          "$commands = $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] }, $true) | ForEach-Object { $_.GetCommandName() } | Sort-Object -Unique",
+          "$strings = $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.StringConstantExpressionAst] }, $true) | ForEach-Object { $_.Value }",
+          "[Console]::OutputEncoding = [Text.Encoding]::UTF8",
+          "@{ errors = @($errors | ForEach-Object { $_.Message }); commands = @($commands); strings = @($strings) } | ConvertTo-Json -Compress",
+        ].join("; ");
+        const result: ReturnType<typeof spawnSync> = spawnSync(shell, ["-NoProfile", "-NonInteractive", "-Command", inspect], { encoding: "utf8" });
+        assert.equal(result.status, 0, String(result.stderr));
+        const parsed = JSON.parse(String(result.stdout)) as { errors: string[]; commands: string[]; strings: string[] };
+        assert.deepEqual(parsed.errors, []);
+        assert.deepEqual(parsed.commands, ["ConvertFrom-Json", "ConvertTo-Json", "ForEach-Object", "Invoke-RestMethod", "New-Object", "Send-CollectionQuestion", "Split-Path"], "no command from the name or the key");
+        assert.ok(parsed.strings.includes(key), "the key is one string, as it is");
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it("writes Python that Python accepts (when Python is installed)", (t) => {
@@ -212,7 +258,7 @@ describe("GET /v1/admin/collections/:id/snippets", () => {
     // It says where the public address is set: the admin panel's Settings.
     assert.match(result.body.warnings[1].message, /Change it in the admin panel: Settings > Apps & websites > Public address/);
     // The key allows no website: said with the browser samples only.
-    assert.deepEqual((result.body.snippets as CollectionSnippet[]).map((s) => s.warnings.map((w) => w.code).join()), ["ACCESS_KEY_NO_ORIGINS", "ACCESS_KEY_NO_ORIGINS", "", ""]);
+    assert.deepEqual((result.body.snippets as CollectionSnippet[]).map((s) => s.warnings.map((w) => w.code).join()), ["ACCESS_KEY_NO_ORIGINS", "ACCESS_KEY_NO_ORIGINS", "", "", ""]);
 
     const javascript = (result.body.snippets as CollectionSnippet[]).find((s) => s.id === "javascript")!.code;
     assert.ok(javascript.includes(key.key));

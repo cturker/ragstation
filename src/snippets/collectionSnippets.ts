@@ -1,7 +1,7 @@
 /**
  * Ready-to-use code that asks one collection through the public RAG API (/v1/rag), filled in with the server's
- * address, the collection and an access key: a single-file HTML chatbot, a JavaScript function, a curl command and a
- * Python function. Generated on the server (GET /v1/admin/collections/:id/snippets) so every client shows the same.
+ * address, the collection and an access key: a chat widget for any web page, a JavaScript function, a curl command, a
+ * PowerShell script and a Python function. Generated on the server (GET /v1/admin/collections/:id/snippets) so every client shows the same.
  *
  * Every value put into code is escaped for its language. The collection name comes from operators, so these
  * escapes are a security boundary: a name must never break out of a string or a page element.
@@ -12,9 +12,9 @@ import type { Notice } from "../http/accessKeyText.js";
 export type SnippetMode = "query" | "retrieve";
 
 export type CollectionSnippet = {
-  id: "chat-widget" | "javascript" | "curl" | "python";
+  id: "chat-widget" | "javascript" | "curl" | "powershell" | "python";
   title: string;
-  language: "html" | "javascript" | "bash" | "python";
+  language: "html" | "javascript" | "bash" | "powershell" | "python";
   /** A file name to save it as, when it is a whole file. */
   fileName?: string;
   /** What it does and where it works, for the chosen mode and key. */
@@ -70,6 +70,14 @@ export function pyString(value: string): string {
 /** One shell word in single quotes (POSIX shells). */
 export function shellQuote(value: string): string {
   return `'${value.replace(/'/g, `'\\''`)}'`;
+}
+
+/**
+ * A PowerShell single-quoted string: nothing in it is expanded. PowerShell also takes the typographic quotes
+ * (U+2018-U+201B) as single quotes, so each of them is doubled as well.
+ */
+export function psString(value: string): string {
+  return `'${value.replace(/['\u2018\u2019\u201A\u201B]/g, (quote) => quote + quote)}'`;
 }
 
 /** A comment line's text: no line breaks, so a name cannot end the comment. */
@@ -414,7 +422,7 @@ function curlCommand(input: CollectionSnippetInput, key: string): string {
   const queryNote = input.mode === "query"
     ? "# Without a chat LLM (none chosen, or it was removed) this answers 503 CHAT_NOT_CONFIGURED: use /retrieve, below.\n"
     : "";
-  return `# Ask the ${commentText(JSON.stringify(input.displayName))} collection (bash, zsh; on Windows use Git Bash or WSL).
+  return `# Ask the ${commentText(JSON.stringify(input.displayName))} collection (bash, zsh; on Windows use Git Bash or WSL, or the PowerShell sample).
 ${queryNote}curl -sS -X POST ${shellQuote(endpoint(input))} \\
   -H ${shellQuote(`Authorization: Bearer ${key}`)} \\
   -H 'Content-Type: application/json' \\
@@ -422,6 +430,63 @@ ${queryNote}curl -sS -X POST ${shellQuote(endpoint(input))} \\
 
 ${otherNote}
 # ${commentText(endpoint(input, other))}
+`;
+}
+
+/**
+ * For Windows: a script for a PowerShell window (Windows PowerShell 5.1 and PowerShell 7), where the curl sample's bash
+ * quoting does not work. The body is sent as UTF-8 bytes, which Windows PowerShell 5.1 does not do for a string.
+ */
+function powershellScript(input: CollectionSnippetInput, key: string): string {
+  const query = input.mode === "query";
+  const printResult = query
+    ? `if ($result.answer) { $result.answer } else { 'No chat LLM: the passages that match the question.' }
+$result.sources | ForEach-Object { '- {0} ({1})' -f (Split-Path $_.sourcePath -Leaf), $_.distanceScore }`
+    : `$result.sources | ForEach-Object {
+  '- {0} ({1})' -f (Split-Path $_.sourcePath -Leaf), $_.distanceScore
+  '  ' + $_.content.Substring(0, [Math]::Min(200, $_.content.Length))
+}`;
+  const fallback = query
+    ? `
+    # Without a chat LLM (none chosen, or it was removed) /query answers 503 CHAT_NOT_CONFIGURED: then ask
+    # /retrieve for the matching passages instead.
+    if ($Mode -eq 'query' -and $problem.code -eq 'CHAT_NOT_CONFIGURED') { return Send-CollectionQuestion $Question 'retrieve' }`
+    : "";
+  return `# Ask the ${commentText(JSON.stringify(input.displayName))} collection of RAGStation (Windows PowerShell 5.1 or PowerShell 7).
+# Paste it all into a PowerShell window. Better: keep the key out of the code and set $env:RAGSTATION_ACCESS_KEY.
+$RagstationUrl = ${psString(input.baseUrl)}
+$CollectionId = ${psString(input.collectionId)}
+$AccessKey = if ($env:RAGSTATION_ACCESS_KEY) { $env:RAGSTATION_ACCESS_KEY } else { ${psString(key)} }
+
+# Returns the response body; throws "CODE: message" with the API's error.
+function Send-CollectionQuestion([string]$Question, [string]$Mode = ${psString(input.mode)}) {
+  $request = @{
+    Method = 'Post'
+    Uri = $RagstationUrl + '/v1/rag/collections/' + [uri]::EscapeDataString($CollectionId) + '/' + $Mode
+    Headers = @{ Authorization = 'Bearer ' + $AccessKey }
+    ContentType = 'application/json; charset=utf-8'
+    Body = [Text.Encoding]::UTF8.GetBytes((@{ question = $Question } | ConvertTo-Json -Compress))
+    TimeoutSec = 300
+  }
+  try {
+    Invoke-RestMethod @request
+  } catch {
+    # The body is { code, message, status }; 429 and 503 also send Retry-After (seconds). PowerShell 7 has it in
+    # ErrorDetails; Windows PowerShell 5.1 only in the response stream.
+    $text = $_.ErrorDetails.Message
+    $response = $_.Exception.Response
+    if (-not $text -and $response -and $response.GetResponseStream) {
+      $text = (New-Object System.IO.StreamReader($response.GetResponseStream())).ReadToEnd()
+    }
+    $problem = $null
+    if ($text) { try { $problem = ConvertFrom-Json $text -ErrorAction Stop } catch {} }
+    if (-not $problem.code) { throw }${fallback}
+    throw ('{0}: {1}' -f $problem.code, $problem.message)
+  }
+}
+
+$result = Send-CollectionQuestion ${psString(EXAMPLE_QUESTION)}
+${printResult}
 `;
 }
 
@@ -537,11 +602,24 @@ export function buildCollectionSnippets(input: CollectionSnippetInput): Collecti
       title: "curl",
       language: "bash",
       description: sentence(
-        query ? "Asks for a written answer from a terminal (bash, zsh, Git Bash)." : "Asks for the matching passages from a terminal (bash, zsh, Git Bash).",
+        query ? "Asks for a written answer from a terminal (bash, zsh; on Windows Git Bash or WSL, or use the PowerShell sample)." : "Asks for the matching passages from a terminal (bash, zsh; on Windows Git Bash or WSL, or use the PowerShell sample).",
         anywhere,
       ),
       warnings: [],
       code: curlCommand(input, key),
+    },
+    {
+      id: "powershell",
+      title: "PowerShell (Windows)",
+      language: "powershell",
+      description: sentence(
+        query
+          ? "Asks for a written answer from Windows: paste it into a PowerShell window (the curl sample needs bash). Without a chat LLM it shows the matching passages."
+          : "Asks for the matching passages from Windows: paste it into a PowerShell window (the curl sample needs bash).",
+        anywhere,
+      ),
+      warnings: [],
+      code: powershellScript(input, key),
     },
     {
       id: "python",

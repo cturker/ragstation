@@ -10,8 +10,8 @@ import { HttpError } from "./errors.js";
 import type { RequestContext } from "./requestContext.js";
 
 /**
- * GET /v1/admin/collections/:collectionId/snippets: code that asks the collection through /v1/rag (HTML chatbot,
- * JavaScript, curl, Python), filled in with the server's address, the collection and, with ?accessKeyId, one of its
+ * GET /v1/admin/collections/:collectionId/snippets: code that asks the collection through /v1/rag (chat widget,
+ * JavaScript, curl, PowerShell, Python), filled in with the server's address, the collection and, with ?accessKeyId, one of its
  * access keys. Generated here so the admin panel and any other client show the same thing.
  */
 
@@ -80,7 +80,7 @@ export function registerSnippetRoutes(
         warnings.push({ code: "CHAT_NOT_CONFIGURED", message: "No chat LLM is chosen, so the code returns the matching passages (retrieve) instead of a written answer. Choose one in Chat services to get answers (query)." });
       }
       if (!queryAvailable && mode === "query") {
-        warnings.push({ code: "CHAT_NOT_CONFIGURED", message: "No chat LLM is chosen: /query answers 503 CHAT_NOT_CONFIGURED until one is. The HTML chatbot and the JavaScript then show the matching passages instead; curl and Python say how to use /retrieve." });
+        warnings.push({ code: "CHAT_NOT_CONFIGURED", message: "No chat LLM is chosen: /query answers 503 CHAT_NOT_CONFIGURED until one is. The chat widget, the JavaScript and the PowerShell script then show the matching passages instead; curl and Python say how to use /retrieve." });
       }
       if (!accessKey) {
         warnings.push({
