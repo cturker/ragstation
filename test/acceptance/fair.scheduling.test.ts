@@ -163,11 +163,12 @@ describe("external embedding service through the scheduler", () => {
   });
 
   it("merges waiting searches into one request and never sends a search whose client gave up", async () => {
-    const config: ResolvedConfig = {
-      ...runtimeConfig,
-      embedding: { ...runtimeConfig.embedding, baseUrl: fakeUrl, apiKey: "k" },
-    };
-    const embeddings = getEmbeddings(config, { provider: "openai-compatible", model: "fake-model", serviceId: "server" }) as any;
+    const embeddings = getEmbeddings(runtimeConfig, {
+      provider: "openai-compatible",
+      model: "fake-model",
+      serviceId: "embed-fake",
+      connection: { serviceId: "embed-fake", baseUrl: fakeUrl, apiKey: "k", version: "v1" },
+    }) as any;
     // The first search holds the query lane until the test answers it.
     const slow = embeddings.embedQuery("slow");
     await waitFor(() => requests.length === 1, "first request");
@@ -187,11 +188,12 @@ describe("external embedding service through the scheduler", () => {
   });
 
   it("cancels the request to the service when its only search gives up", async () => {
-    const config: ResolvedConfig = {
-      ...runtimeConfig,
-      embedding: { ...runtimeConfig.embedding, baseUrl: fakeUrl, apiKey: "k" },
-    };
-    const embeddings = getEmbeddings(config, { provider: "openai-compatible", model: "fake-model", serviceId: "server" }) as any;
+    const embeddings = getEmbeddings(runtimeConfig, {
+      provider: "openai-compatible",
+      model: "fake-model",
+      serviceId: "embed-fake",
+      connection: { serviceId: "embed-fake", baseUrl: fakeUrl, apiKey: "k", version: "v1" },
+    }) as any;
     const gaveUp = new AbortController();
     const before = requests.length;
     const search = embeddings.embedQuery("slow", { signal: gaveUp.signal });

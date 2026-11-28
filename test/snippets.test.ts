@@ -159,7 +159,7 @@ describe("GET /v1/admin/collections/:id/snippets", () => {
     }
     const runtimeConfig: ResolvedConfig = {
       ...config,
-      chat: { ...config.chat, enabled: false, baseUrl: "", model: "" },
+      chat: { ...config.chat },
       ...(adminAuthConfig ? { adminAuth: adminAuthConfig } : {}),
       ...(options.overrides ?? {}),
     };

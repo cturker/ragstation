@@ -14,23 +14,13 @@ import { EmbeddingScheduler } from "../../src/embeddings/scheduler.js";
 import { HttpError } from "../../src/http/errors.js";
 import type { OperationalLogEvent } from "../../src/observability/logger.js";
 import { answerQuestion, retrieveSources } from "../../src/rag.js";
+import { chooseTestChat } from "../helpers/chatChoice.js";
 
 // The real retrieveSources / answerQuestion run here; only the edges are stubbed: Chroma, the built-in query
 // embedding and the chat LLM. Nothing touches the network or downloads a model.
 const MODEL = "onnx-community/embeddinggemma-2-ONNX";
 const baseConfig: ResolvedConfig = {
   ...loadedConfig,
-  chat: {
-    enabled: true,
-    baseUrl: "http://chat.test/v1",
-    model: "test-chat-model",
-    apiKey: "test-key",
-    apiKeySource: "env",
-    maxParallelRequests: 1,
-    temperature: undefined,
-    maxTokens: undefined,
-    maxContextTokens: undefined,
-  },
   rateLimitEnabled: false,
   adminAuth: { ...loadedConfig.adminAuth, enabled: false },
 };
@@ -91,6 +81,8 @@ let main: { server: Server; baseUrl: string };
 
 before(async () => {
   registry = createSqliteCollectionRegistry({ dbPath: ":memory:" });
+  // The tenant's chat choice (admin panel: Chat services); one answer at a time.
+  await chooseTestChat(registry, { model: "test-chat-model", apiKey: "test-key", maxParallelRequests: 1 });
   main = await startApp();
 });
 
@@ -384,7 +376,7 @@ describe("waiting for the chat LLM", () => {
         return { content: "Alpha." };
       };
     });
-    // The chat service's maxParallelRequests is 1 (baseConfig.chat), so the second answer waits in RAGStation's queue.
+    // The chat service's maxParallelRequests is 1 (chooseTestChat), so the second answer waits in RAGStation's queue.
     const busy = await startApp({ queueTimeoutMs: 100 });
     try {
       const first = post(busy.baseUrl, "/v1/rag/collections/docs/query", { question: "holds the chat slot" });

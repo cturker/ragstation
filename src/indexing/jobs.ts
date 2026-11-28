@@ -245,8 +245,8 @@ export async function runIndexJob(input: {
       // Job errors are returned by the jobs API: never store an embedding service's API key in them.
       const rawMessage = error instanceof Error ? error.message : String(error);
       const message = embeddingTarget
-        ? redactSecret(redactSecret(rawMessage, targetApiKey(runtimeConfig, embeddingTarget)), runtimeConfig.embedding.apiKey)
-        : redactSecret(rawMessage, runtimeConfig.embedding.apiKey);
+        ? redactSecret(rawMessage, targetApiKey(runtimeConfig, embeddingTarget))
+        : rawMessage;
       const isAbort = rawMessage === "Build aborted" || signal?.aborted;
 
       if (isAbort) {

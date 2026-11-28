@@ -19,12 +19,11 @@ import {
   createPersistentOperationalLogSink,
   type OperationalLogSink,
 } from "./observability/logger.js";
-import { checkChatProvider, listChatConnectionModels, serverChatTarget } from "./chat.js";
+import { checkChatProvider, listChatConnectionModels, noChatTarget } from "./chat.js";
 import { resolveChatTarget } from "./chatServices.js";
 import {
   capabilitySummary,
   describeChatReadiness,
-  describeEmbeddingReadiness,
   QUERY_DISABLED_SUMMARY,
   recommendedActionFor,
   unique,
@@ -37,7 +36,7 @@ import {
   retrieveSources,
   type RetrievalResult,
 } from "./rag.js";
-import { checkEmbeddingTarget, defaultEmbeddingTarget, listConnectionModels, listEmbeddingModels } from "./embeddings/index.js";
+import { checkEmbeddingTarget, listConnectionModels, listEmbeddingModels } from "./embeddings/index.js";
 import type { IndexJobRunner } from "./indexing/jobRunner.js";
 
 // The admin panel and the browser example ship with the code (src/ or dist/ sits next to them), so they are found
@@ -375,10 +374,8 @@ function configureApp(app: Express): void {
 async function getReadinessPayload(registry: CollectionRegistry | undefined, context: RequestContext) {
   const healthChecks = deps.healthChecks;
   const observedAt = new Date().toISOString();
-  const defaultEmbedding = defaultEmbeddingTarget(runtimeConfig);
-  const [chroma, embeddingStatus, registryHealth] = await Promise.all([
+  const [chroma, registryHealth] = await Promise.all([
     (healthChecks?.checkChromaHealth ?? checkChromaHealth)(runtimeConfig),
-    (healthChecks?.checkEmbeddingTarget ?? checkEmbeddingTarget)(runtimeConfig, defaultEmbedding),
     checkRegistryHealth(registry),
   ]);
   const chromaReachable = chroma.ok;
@@ -388,9 +385,9 @@ async function getReadinessPayload(registry: CollectionRegistry | undefined, con
   const operations = buildReadyOperationsSummary(operationsAggregate, runtimeConfig);
   const operationalAlerts = buildOperationalAlerts(operations);
 
-  // The chat LLM of the request's tenant (x-tenant-id): its choice, else the server's, else none.
+  // The chat LLM of the request's tenant (x-tenant-id): its choice, else none.
   const chatTarget = await resolveChatTarget({ registry, runtimeConfig, context })
-    .catch(() => serverChatTarget(runtimeConfig));
+    .catch(() => noChatTarget());
   const chatEnabled = chatTarget.source !== "none";
   const chatProvider = await (healthChecks?.checkChatProvider ?? checkChatProvider)(runtimeConfig, { target: chatTarget });
   const checks: ReadinessCheck[] = [];
@@ -426,14 +423,7 @@ async function getReadinessPayload(registry: CollectionRegistry | undefined, con
     }
   });
 
-  // The configured default embedding is only used when indexing new collections, so it can only block
-  // `index`. Existing collections keep their own provider/model and are checked individually by
-  // GET /v1/rag/collections/:id/ready (a collection on another provider keeps working when this one is down).
-  checks.push({
-    name: "Embedding (default for new collections)",
-    capabilities: ["index"],
-    ...describeEmbeddingReadiness(embeddingStatus),
-  });
+  // Each collection's embedding (built-in or its embedding service) is checked by GET /v1/rag/collections/:id/ready.
 
   checks.push({ name: "Chat LLM", capabilities: ["query"], ...describeChatReadiness(chatProvider, chatTarget) });
 
@@ -516,8 +506,6 @@ async function getReadinessPayload(registry: CollectionRegistry | undefined, con
       chatModel: chatEnabled ? chatTarget.model : null,
       chatServiceId: chatEnabled ? chatTarget.serviceId : null,
       chatSource: chatTarget.source,
-      embeddingProvider: runtimeConfig.embedding.provider,
-      embeddingModel: runtimeConfig.embedding.model,
       chromaUrl: runtimeConfig.chromaUrl,
       chromaLatencyMs: chroma.latencyMs,
       capabilities: {
@@ -548,8 +536,6 @@ async function getReadinessPayload(registry: CollectionRegistry | undefined, con
           latencyMs: registryHealth.latencyMs,
           error: registryHealth.error,
         },
-        // Default embedding for new collections; never includes the API key.
-        embedding: embeddingStatus,
         // Never includes the API key.
         chat: chatProvider,
       },
@@ -594,7 +580,6 @@ function summarizeReadinessPayload(payload: ReadinessPayload) {
     dependencies: {
       registry: { ok: payload.dependencies.registry.ok },
       chroma: { ok: payload.dependencies.chroma.ok },
-      embedding: { ok: payload.dependencies.embedding.ok },
       chat: { ok: payload.dependencies.chat.ok, configured: payload.dependencies.chat.configured },
     },
     config: {
@@ -602,8 +587,6 @@ function summarizeReadinessPayload(payload: ReadinessPayload) {
       chatModel: payload.chatModel,
       chatServiceId: payload.chatServiceId,
       chatSource: payload.chatSource,
-      embeddingProvider: payload.embeddingProvider,
-      embeddingModel: payload.embeddingModel,
       chromaUrl: payload.chromaUrl,
     },
     diagnostics: {

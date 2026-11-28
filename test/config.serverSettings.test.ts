@@ -14,8 +14,6 @@ describe("server-wide concurrency settings", () => {
       {
         RAG_QUEUE_TIMEOUT_MS: "15000",
         RAG_RATE_LIMIT_PER_MINUTE: "30",
-        RAG_EMBEDDING_MAX_PARALLEL_REQUESTS: "4",
-        RAG_CHAT_MAX_PARALLEL_REQUESTS: "2",
       },
     );
     assert.equal(resolved.queueTimeoutMs, 15000);
@@ -23,25 +21,19 @@ describe("server-wide concurrency settings", () => {
     assert.equal(resolved.rateLimitMaxRequestsPerWindow, 30);
     assert.equal(resolved.rateLimitWindowMs, 60000);
     assert.equal(resolved.rateLimitEnabled, true);
-    assert.equal(resolved.embedding.maxParallelRequests, 4);
-    assert.equal(resolved.chat.maxParallelRequests, 2);
     assert.deepEqual(resolved.settingSources, {
       queueTimeoutMs: "env",
       maxConcurrentIndexJobs: "config",
       builtinThreads: "default",
       rateLimitPerMinute: "env",
-      serverEmbeddingMaxParallelRequests: "env",
-      serverChatMaxParallelRequests: "env",
     });
   });
 
-  it("have defaults: 30 s queue wait, 2 index jobs, 60 requests per minute, 1 request at a time per server service", () => {
+  it("have defaults: 30 s queue wait, 2 index jobs, 60 requests per minute", () => {
     const resolved = load({});
     assert.equal(resolved.queueTimeoutMs, 30000);
     assert.equal(resolved.maxConcurrentIndexJobs, 2);
     assert.equal(resolved.rateLimitMaxRequestsPerWindow, 60);
-    assert.equal(resolved.embedding.maxParallelRequests, 1);
-    assert.equal(resolved.chat.maxParallelRequests, 1);
     assert.ok(Object.values(resolved.settingSources).every((source) => source === "default"));
   });
 

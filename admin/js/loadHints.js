@@ -6,8 +6,6 @@
  * without a browser.
  */
 
-const SERVER_SERVICE_ID = "server";
-
 const plural = (count, word) => `${count} ${word}${count === 1 ? "" : "s"}`;
 
 /** "RAG_X (set by the server operator, needs a restart)"; without the env name when the server did not report it. */
@@ -37,9 +35,7 @@ export function loadHints(runtime, limits, names = {}) {
         const serviceId = entry.target?.serviceId ?? null;
         const timeout = limits?.queueTimeoutMs?.value;
         const timeoutText = typeof timeout === "number" ? ` Waits longer than ${Math.round(timeout / 1000)} s end with 503.` : "";
-        const fix = serviceId === SERVER_SERVICE_ID
-            ? `If the LLM server handles more requests in parallel, raise ${operatorSetting(limits, "serverChatMaxParallelRequests")}.`
-            : "If the LLM server handles more requests in parallel, raise its maxParallelRequests in Chat services.";
+        const fix = "If the LLM server handles more requests in parallel, raise its maxParallelRequests in Chat services.";
         const name = serviceId ? chatName(serviceId) : "-";
         hints.push(`${plural(waiting, "answer")} ${waiting === 1 ? "is" : "are"} waiting for chat service ${name} (${entry.maxParallelRequests ?? "-"} at once).${timeoutText} ${fix}`);
     });
@@ -71,9 +67,7 @@ export function loadHints(runtime, limits, names = {}) {
     });
     services.forEach((entry, id) => {
         if (entry.max <= 0 || entry.inFlight < entry.max || entry.queued <= 0) return;
-        const fix = id === SERVER_SERVICE_ID
-            ? `If the service handles more calls at once, raise ${operatorSetting(limits, "serverEmbeddingMaxParallelRequests")}.`
-            : "If the service handles more calls at once, raise its maxParallelRequests in Embedding services.";
+        const fix = "If the service handles more calls at once, raise its maxParallelRequests in Embedding services.";
         hints.push(
             `All ${plural(entry.max, "index call slot")} of embedding service ${embeddingName(id)} are in use and batches are waiting. `
             + `Searches are not affected; they use their own call. ${fix}`,

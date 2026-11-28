@@ -173,24 +173,20 @@ export function buildCreateCollectionInput(
     retrievalK: input.retrievalK ?? runtimeConfig.collectionDefaults.retrievalK,
     retrievalDistanceThreshold:
       input.retrievalDistanceThreshold ?? runtimeConfig.collectionDefaults.retrievalDistanceThreshold,
-    ...defaultEmbeddingForCreate(input, runtimeConfig),
+    ...defaultEmbeddingForCreate(input),
   };
 }
 
 /**
- * The configured embedding default applies to NEW collections only. A request may pick another provider;
- * then the model defaults to that provider's default (builtin) or must be given (openai-compatible).
+ * A new collection that names no provider uses the built-in model. With openai-compatible the model must be given
+ * (it depends on the chosen embedding service).
  */
 function defaultEmbeddingForCreate(
   input: Partial<CreateCollectionInput>,
-  runtimeConfig: ResolvedConfig,
 ): { embeddingProvider: EmbeddingProvider; embeddingModel: string } {
-  const provider = input.embeddingProvider ?? runtimeConfig.embedding.provider;
+  const provider = input.embeddingProvider ?? "builtin";
   if (input.embeddingModel) {
     return { embeddingProvider: provider, embeddingModel: input.embeddingModel };
-  }
-  if (provider === runtimeConfig.embedding.provider) {
-    return { embeddingProvider: provider, embeddingModel: runtimeConfig.embedding.model };
   }
   return { embeddingProvider: provider, embeddingModel: provider === "builtin" ? DEFAULT_BUILTIN_EMBEDDING_MODEL : "" };
 }

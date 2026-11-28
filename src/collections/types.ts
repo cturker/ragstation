@@ -436,7 +436,7 @@ export type UpdateChatServicePatch = UpdateServiceConnectionPatch;
 /** A tenant's choice of chat service and model for answer generation (/query). */
 export type ChatSettings = {
   tenantId: string;
-  /** "server" (the chat LLM from .env / config) or a chat service id. */
+  /** A chat service id (added in the admin panel). */
   serviceId: string;
   model: string;
   updatedBy: string;

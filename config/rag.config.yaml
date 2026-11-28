@@ -16,32 +16,17 @@ chroma:
   # Chroma vector store URL.
   url: http://localhost:8000
 
+# The built-in embedding model. New collections use it unless they name an embedding service; embedding and chat
+# services (Ollama, OpenAI, ...) are added in the admin panel.
 embedding:
-  # Default provider for NEW collections: builtin (in-process) or openai-compatible.
-  provider: builtin
-  # Default embedding model for NEW collections.
-  model: onnx-community/embeddinggemma-2-ONNX
-  # OpenAI-compatible /v1 API base URL (required only for provider openai-compatible); API key comes from env or .local/.
-  baseUrl: ""
   # Folder where built-in models are downloaded on first use.
   cacheDir: models
   # onnxruntime threads of the built-in model; 0 = automatic (half of the CPUs available to the server, 1 to 8).
   # Server-wide (env RAG_EMBEDDING_BUILTIN_THREADS); a change needs a restart.
   builtinThreads: 0
-  # Index calls the baseUrl service handles at once (env RAG_EMBEDDING_MAX_PARALLEL_REQUESTS). Services added in the
-  # admin panel have their own value. A search call always goes beside them.
-  maxParallelRequests: 1
 
-# Optional chat LLM for /query (OpenAI-compatible); empty baseUrl or model = retrieve-only. API key comes from env or .local/.
-chat:
-  # OpenAI-compatible /v1 API base URL, for example http://localhost:11434/v1.
-  baseUrl: ""
-  # Chat model name.
-  model: ""
-  # Answers this LLM server generates at once (env RAG_CHAT_MAX_PARALLEL_REQUESTS; Ollama: OLLAMA_NUM_PARALLEL).
-  # The LLM runs outside RAGStation: RAGStation sends at most this many requests and queues the rest; waiting
-  # inside the LLM server is not visible to it. Chat services added in the admin panel have their own value.
-  maxParallelRequests: 1
+# Model parameters of answer generation; none set = the provider's defaults.
+chat: {}
 
 # Defaults for new collections.
 collectionDefaults:

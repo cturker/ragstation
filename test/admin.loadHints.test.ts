@@ -13,8 +13,6 @@ const limits = {
   queueTimeoutMs: { value: 30000, source: "default", env: "RAG_QUEUE_TIMEOUT_MS" },
   maxConcurrentIndexJobs: { value: 2, source: "default", env: "RAG_MAX_CONCURRENT_INDEX_JOBS" },
   builtinThreads: { value: 4, source: "default", env: "RAG_EMBEDDING_BUILTIN_THREADS" },
-  serverEmbeddingMaxParallelRequests: { value: 1, source: "default", env: "RAG_EMBEDDING_MAX_PARALLEL_REQUESTS" },
-  serverChatMaxParallelRequests: { value: 1, source: "default", env: "RAG_CHAT_MAX_PARALLEL_REQUESTS" },
 };
 
 const builtin = (overrides: object = {}) => ({
@@ -69,12 +67,6 @@ describe("panel load hints (Health -> Load right now)", () => {
     assert.deepEqual(loadHints(runtime({ embeddingQueues: [external("svc1", "a", 2, 0, 2)] }), limits, names), []);
   });
 
-  it("points the server's own embedding service to its env variable", () => {
-    const hints = loadHints(runtime({ embeddingQueues: [external("server", "a", 1, 3, 1)] }), limits);
-    assert.match(hints[0], /All 1 index call slot of embedding service server/);
-    assert.match(hints[0], /RAG_EMBEDDING_MAX_PARALLEL_REQUESTS \(set by the server operator/);
-  });
-
   it("reports index jobs waiting for a free slot only when the limit is reached", () => {
     const hints = loadHints(runtime({ indexJobs: { running: 2, queued: 1, maxConcurrent: 2 } }), limits);
     assert.equal(hints.length, 1);
@@ -95,8 +87,9 @@ describe("panel load hints (Health -> Load right now)", () => {
     assert.equal(hints.length, 3);
     assert.match(hints[0], /^3 answers are waiting for chat service Team LLM \(2 at once\)\. Waits longer than 30 s end with 503\./);
     assert.match(hints[0], /raise its maxParallelRequests in Chat services/);
+    // Every chat service is added in the panel, so its limit is changed there (no env variable).
     assert.match(hints[1], /^1 answer is waiting for chat service server/);
-    assert.match(hints[1], /RAG_CHAT_MAX_PARALLEL_REQUESTS \(set by the server operator/);
+    assert.match(hints[1], /raise its maxParallelRequests in Chat services/);
     assert.match(hints[2], /^2 index jobs are waiting/);
   });
 

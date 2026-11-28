@@ -10,9 +10,10 @@ import { createApp, type AppDependencies } from "../../src/app.js";
 import { createSqliteCollectionRegistry } from "../../src/collections/sqliteRegistry.js";
 import { resolveReadableCollection as actualResolveReadableCollection } from "../../src/collections/resolveReadableCollection.js";
 import type { CollectionRegistry, RagCollection } from "../../src/collections/types.js";
-import type { ChatProviderStatus } from "../../src/chat.js";
+import type { ChatProviderStatus, ChatTarget } from "../../src/chat.js";
 import {
   builtinEmbeddingModelIds,
+  defaultEmbeddingTarget,
   type EmbeddingModelCatalog,
   type EmbeddingTarget,
   type EmbeddingTargetStatus,
@@ -24,12 +25,13 @@ import type { OperationalLogEvent } from "../../src/observability/logger.js";
 import { RagQueryError } from "../../src/rag.js";
 import { INDEX_FORMAT_VERSION } from "../../src/ingestion/chunking.js";
 import { writeCollectionFiles } from "../helpers/collections.js";
+import { addTestEmbeddingService, chooseTestChat } from "../helpers/chatChoice.js";
 
-// These tests exercise the API contract, so they must not depend on operator choices that
-// `npm run onboard` writes to config/rag.config.yaml (models, rate limit, admin auth).
-// Admin auth itself is covered in test/admin.auth.test.ts. Every `config.*` reference below uses
-// this pinned copy. Embeddings use a fake openai-compatible service whose model listing is stubbed
-// (availableEmbeddingModels), so no test ever downloads a model or calls a real service.
+// These tests exercise the API contract, so they must not depend on settings of this machine (rate limit, admin
+// auth). Admin auth itself is covered in test/admin.auth.test.ts. Every `config.*` reference below uses this pinned
+// copy. The tenant has an embedding service (EMBED_SERVICE_ID, whose model listing is stubbed:
+// availableEmbeddingModels) and a chosen chat service, both added in before() as an admin would in the panel; so no
+// test ever downloads a model or calls a real service.
 const TEST_CHAT_API_KEY = "test-secret-chat-key";
 // Collections keep their uploaded documents under <uploadsDir>/<id>: a temp folder, never the repo's data/.
 const TEST_ROOT = mkdtempSync(path.join(os.tmpdir(), "rag-api-endpoints-"));
@@ -39,25 +41,6 @@ const config = {
   projectRoot: TEST_ROOT,
   uploadsDir: path.join(TEST_ROOT, "data", "collections"),
   registryPath: path.join(TEST_ROOT, "data", "registry.sqlite"),
-  embedding: {
-    ...loadedConfig.embedding,
-    provider: "openai-compatible" as const,
-    model: "bge-m3",
-    baseUrl: "http://embed.test/v1",
-    apiKey: undefined,
-    apiKeySource: "none" as const,
-  },
-  chat: {
-    enabled: true,
-    baseUrl: "http://chat.test/v1",
-    model: "gemma3:4b-cloud",
-    apiKey: TEST_CHAT_API_KEY,
-    apiKeySource: "env" as const,
-    maxParallelRequests: 1,
-    temperature: undefined,
-    maxTokens: undefined,
-    maxContextTokens: undefined,
-  },
   rateLimitEnabled: true,
   adminAuth: { ...loadedConfig.adminAuth, enabled: false },
 };
@@ -105,8 +88,8 @@ async function stubEmbeddingTarget(runtimeConfig: ResolvedConfig, target: Embedd
     const supported = builtinEmbeddingModelIds().includes(target.model);
     return { provider: "builtin", model: target.model, configured: true, supported, downloaded: true, ok: supported, latencyMs: 0 };
   }
-  if (!runtimeConfig.embedding.baseUrl) {
-    return { provider: "openai-compatible", model: target.model, configured: false, supported: true, ok: false, latencyMs: 0 };
+  if (!target.connection) {
+    return { provider: "openai-compatible", model: target.model, configured: false, supported: true, ok: false, latencyMs: 0, ...(target.connectionError ? { error: target.connectionError } : {}) };
   }
   if (!embeddingServiceReachable) {
     return {
@@ -153,32 +136,34 @@ function availableEmbeddingStatus(target: EmbeddingTarget): EmbeddingTargetStatu
   };
 }
 
-async function stubListEmbeddingModels(runtimeConfig: ResolvedConfig): Promise<EmbeddingModelCatalog> {
+async function stubListEmbeddingModels(
+  runtimeConfig: ResolvedConfig,
+  options: { services?: Array<{ connection: { serviceId: string }; name: string }> } = {},
+): Promise<EmbeddingModelCatalog> {
   return {
-    default: { provider: runtimeConfig.embedding.provider, model: runtimeConfig.embedding.model },
+    default: defaultEmbeddingTarget(),
     providers: {
       builtin: { models: builtinEmbeddingModelIds(), cacheDir: runtimeConfig.embedding.cacheDir },
     },
-    embeddingServices: runtimeConfig.embedding.baseUrl
-      ? [{
-        id: "server",
-        name: "Server (.env / config)",
-        reachable: embeddingServiceReachable,
-        authOk: true,
-        models: embeddingServiceReachable ? availableEmbeddingModels : [],
-      }]
-      : [],
+    embeddingServices: (options.services ?? []).map((service) => ({
+      id: service.connection.serviceId,
+      name: service.name,
+      reachable: embeddingServiceReachable,
+      authOk: true,
+      models: embeddingServiceReachable ? availableEmbeddingModels : [],
+    })),
   };
 }
 
 /** The chat LLM is global; tests flip this to simulate provider problems. Never touches the network. */
 let chatProviderModelListed: boolean | "unknown" = true;
-async function stubChatProvider(runtimeConfig: ResolvedConfig): Promise<ChatProviderStatus> {
-  const configured = runtimeConfig.chat.enabled;
+async function stubChatProvider(_runtimeConfig: ResolvedConfig, options: { target?: ChatTarget } = {}): Promise<ChatProviderStatus> {
+  const target = options.target;
+  const configured = Boolean(target?.connection && target.model);
   return {
     configured,
-    baseUrl: runtimeConfig.chat.baseUrl || null,
-    model: runtimeConfig.chat.model || null,
+    baseUrl: target?.connection?.baseUrl ?? null,
+    model: target?.model ?? null,
     reachable: configured,
     authOk: configured,
     modelListed: configured ? chatProviderModelListed : "unknown",
@@ -188,8 +173,18 @@ async function stubChatProvider(runtimeConfig: ResolvedConfig): Promise<ChatProv
   };
 }
 
+/** The tenant's embedding service (admin panel: Embedding services), added in before(). */
+let EMBED_SERVICE_ID = "";
+/** The model of the tenant's embedding service that collections in these tests use. */
+const EMBED_MODEL = "bge-m3";
+/** The tenant's chosen chat service (admin panel: Chat services), added in before(). */
+let CHAT_SERVICE_ID = "";
+const CHAT_MODEL = "gemma3:4b-cloud";
+
 before(async () => {
   registry = createSqliteCollectionRegistry({ dbPath: ":memory:" });
+  EMBED_SERVICE_ID = (await addTestEmbeddingService(registry, { displayName: "Test embeddings" })).id;
+  CHAT_SERVICE_ID = (await chooseTestChat(registry, { model: CHAT_MODEL, apiKey: TEST_CHAT_API_KEY })).id;
   jobRunner = {
     start: () => {},
     drain: async () => {},
@@ -221,9 +216,9 @@ before(async () => {
         return {
           answer: "stub-answer",
           embeddingProvider: options.embeddingProvider,
-          embeddingModel: options.embeddingModel ?? config.embedding.model,
-          chatServiceId: "server",
-          chatModel: config.chat.model,
+          embeddingModel: options.embeddingModel,
+          chatServiceId: options.chatTarget?.serviceId ?? "",
+          chatModel: options.chatTarget?.model ?? "",
           distanceScoreThreshold: options.retrievalDistanceThreshold ?? -1,
           sources: [],
         };
@@ -360,6 +355,9 @@ describe("v1 admin and rag api endpoints", () => {
         displayName: "API Test Collection",
         description: "Test description",
         distanceMetric: "cosine",
+        // The tenant's only embedding service is picked for it (admin panel: Embedding services).
+        embeddingProvider: "openai-compatible",
+        embeddingModel: EMBED_MODEL,
       }),
     });
 
@@ -404,8 +402,10 @@ describe("v1 admin and rag api endpoints", () => {
     assert.equal(saved.retrievalK, config.collectionDefaults.retrievalK);
     assert.equal(saved.retrievalDistanceThreshold, config.collectionDefaults.retrievalDistanceThreshold);
     assert.equal(saved.distanceMetric, config.collectionDefaults.distanceMetric);
-    assert.equal(saved.embeddingModel, config.embedding.model);
-    // The chat LLM is global (config `chat`), not stored per collection.
+    // No embedding named: the built-in model (no setup needed).
+    assert.equal(saved.embeddingProvider, "builtin");
+    assert.equal(saved.embeddingModel, builtinEmbeddingModelIds()[0]);
+    // The chat LLM is the tenant's choice, not stored per collection.
     assert.equal("chatModel" in saved, false);
   });
 
@@ -645,10 +645,10 @@ describe("v1 admin and rag api endpoints", () => {
     assert.deepEqual(body.modelAvailability, {
       embeddingProvider: "openai-compatible",
       embeddingModel: createdCollection.embeddingModel,
-      embeddingServiceId: "server",
+      embeddingServiceId: EMBED_SERVICE_ID,
       embeddingModelAvailable: true,
-      chatModel: config.chat.model,
-      chatServiceId: "server",
+      chatModel: CHAT_MODEL,
+      chatServiceId: CHAT_SERVICE_ID,
       chatModelAvailable: true,
     });
   });
@@ -675,10 +675,10 @@ describe("v1 admin and rag api endpoints", () => {
       assert.deepEqual(body.modelAvailability, {
         embeddingProvider: "openai-compatible",
         embeddingModel: "missing-embed-model",
-        embeddingServiceId: "server",
+        embeddingServiceId: EMBED_SERVICE_ID,
         embeddingModelAvailable: false,
-        chatModel: config.chat.model,
-        chatServiceId: "server",
+        chatModel: CHAT_MODEL,
+        chatServiceId: CHAT_SERVICE_ID,
         chatModelAvailable: false,
       });
       assert.deepEqual(body.blockers.map((issue: any) => issue.code), [
@@ -769,7 +769,7 @@ describe("v1 admin and rag api endpoints", () => {
 
       assert.equal(queryResponse.status, 200);
       assert.equal(queryBody.embeddingModel, "embed-collection-specific");
-      assert.equal(queryBody.chatModel, config.chat.model);
+      assert.equal(queryBody.chatModel, CHAT_MODEL);
       assert.equal(queryBody.distanceScoreThreshold, 0.42);
       assert.equal(queryBody.collectionId, createdCollection.id);
       assert.equal(queryBody.activeVersion, "v-route-settings");
@@ -804,6 +804,7 @@ describe("v1 admin and rag api endpoints", () => {
     const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "ragstation-audit-"));
     const dbPath = path.join(tempDir, "audit.sqlite");
     const auditRegistry = createSqliteCollectionRegistry({ dbPath });
+    await chooseTestChat(auditRegistry, { model: CHAT_MODEL });
     const auditContext = { tenantId: "default", userId: "local-dev", requestId: "audit-test" };
     const otherTenantContext = { tenantId: "other-tenant", userId: "other-user", requestId: "audit-other" };
     let auditCollection: RagCollection;
@@ -922,7 +923,7 @@ describe("v1 admin and rag api endpoints", () => {
             answer: "audit-answer",
             embeddingProvider: options.embeddingProvider,
             embeddingModel: options.embeddingModel ?? "embed-audit",
-            chatServiceId: "server",
+            chatServiceId: CHAT_SERVICE_ID,
             chatModel: "chat-audit",
             distanceScoreThreshold: options.retrievalDistanceThreshold ?? 0.5,
             sources: [],
@@ -1278,7 +1279,8 @@ describe("v1 admin and rag api endpoints", () => {
     const ctx = { tenantId: "default", userId: "local-dev", requestId: "retrieve-only" };
     let collection = await retrieveOnlyRegistry.createCollection(ctx, {
       displayName: "Retrieve Only",
-      embeddingModel: config.embedding.model,
+      embeddingProvider: "builtin",
+      embeddingModel: builtinEmbeddingModelIds()[0],
       distanceMetric: "l2",
       chunkSize: 100,
       chunkOverlap: 0,
@@ -1296,7 +1298,7 @@ describe("v1 admin and rag api endpoints", () => {
       jobRunner,
       runtimeConfig: {
         ...testRuntimeConfig,
-        chat: { ...testRuntimeConfig.chat, enabled: false, baseUrl: "", model: "", apiKey: undefined, apiKeySource: "none" },
+        chat: { ...testRuntimeConfig.chat },
       },
       ragHandlers: {
         resolveReadableCollection: async () => collection,
@@ -1474,6 +1476,7 @@ describe("v1 admin and rag api endpoints", () => {
         displayName: "Validation Draft",
         chunkSize: 64,
         chunkOverlap: 64,
+        embeddingProvider: "openai-compatible",
         embeddingModel: "bge-m3",
       }),
     });
@@ -1515,6 +1518,7 @@ describe("v1 admin and rag api endpoints", () => {
         chunkOverlap: 32,
         retrievalK: 5,
         retrievalDistanceThreshold: 0.3,
+        embeddingProvider: "openai-compatible",
         embeddingModel: "bge-m3",
       }),
     });
@@ -1562,6 +1566,7 @@ describe("v1 admin and rag api endpoints", () => {
         chunkOverlap: 32,
         retrievalK: 5,
         retrievalDistanceThreshold: 0.3,
+        embeddingProvider: "openai-compatible",
         embeddingModel: "bge-m3",
       }),
     });
@@ -1600,6 +1605,7 @@ describe("v1 admin and rag api endpoints", () => {
         chunkOverlap: 32,
         retrievalK: 5,
         retrievalDistanceThreshold: 0.3,
+        embeddingProvider: "openai-compatible",
         embeddingModel: "bge-m3",
       }),
     });
@@ -1631,13 +1637,15 @@ describe("v1 admin and rag api endpoints", () => {
     const body = await response.json() as any;
 
     assert.equal(response.status, 200);
-    assert.deepEqual(body.default, { provider: "openai-compatible", model: config.embedding.model });
+    // A new collection that names no embedding uses the built-in model.
+    assert.deepEqual(body.default, { provider: "builtin", model: builtinEmbeddingModelIds()[0] });
     assert.deepEqual(body.providers.builtin.models, builtinEmbeddingModelIds());
-    // The "server" service (from .env / config) is one of the embedding services; no separate provider entry.
+    // The tenant's embedding services (added in the panel) are listed with their models; none comes from config.
     assert.equal("openai-compatible" in body.providers, false);
-    const server = body.embeddingServices.find((service: any) => service.id === "server");
-    assert.equal(server.reachable, true);
-    assert.ok(server.models.includes("bge-m3:latest"));
+    assert.deepEqual(body.embeddingServices.map((service: any) => service.id), [EMBED_SERVICE_ID]);
+    const service = body.embeddingServices[0];
+    assert.equal(service.reachable, true);
+    assert.ok(service.models.includes("bge-m3:latest"));
     // The chat LLM is configured globally, not discovered here.
     assert.equal("chatModels" in body, false);
   });
@@ -1661,17 +1669,13 @@ describe("v1 admin and rag api endpoints", () => {
       retrievalK: config.collectionDefaults.retrievalK,
       retrievalDistanceThreshold: config.collectionDefaults.retrievalDistanceThreshold,
     });
+    // New collections use the built-in model unless they name an embedding service.
     assert.deepEqual(body.modelDefaults, {
-      embeddingProvider: config.embedding.provider,
-      embeddingModel: config.embedding.model,
-      embeddingServerConfigured: true,
+      embeddingProvider: "builtin",
+      embeddingModel: builtinEmbeddingModelIds()[0],
     });
-    assert.deepEqual(body.chat, {
-      enabled: true,
-      baseUrl: config.chat.baseUrl,
-      model: config.chat.model,
-      apiKeyConfigured: true,
-    });
+    // The chat LLM is the tenant's choice (GET /v1/admin/chat-settings), not a config default.
+    assert.equal("chat" in body, false);
     assert.ok(!JSON.stringify(body).includes(TEST_CHAT_API_KEY));
   });
 
@@ -1684,9 +1688,9 @@ describe("v1 admin and rag api endpoints", () => {
       const body = await response.json() as any;
 
       assert.equal(response.status, 200);
-      const server = body.embeddingServices.find((service: any) => service.id === "server");
-      assert.equal(server.reachable, false);
-      assert.deepEqual(server.models, []);
+      const service = body.embeddingServices.find((entry: any) => entry.id === EMBED_SERVICE_ID);
+      assert.equal(service.reachable, false);
+      assert.deepEqual(service.models, []);
       // Built-in models are always listed.
       assert.deepEqual(body.providers.builtin.models, builtinEmbeddingModelIds());
     } finally {
@@ -1735,7 +1739,7 @@ describe("v1 admin and rag api endpoints", () => {
         displayName,
         embeddingProvider,
         embeddingModel,
-        ...(embeddingProvider === "openai-compatible" ? { embeddingServiceId: "server" } : {}),
+        ...(embeddingProvider === "openai-compatible" ? { embeddingServiceId: EMBED_SERVICE_ID } : {}),
         distanceMetric: "l2",
         chunkSize: 500,
         chunkOverlap: 50,
@@ -1753,7 +1757,7 @@ describe("v1 admin and rag api endpoints", () => {
       const response = await request("/v1/admin/collections", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ displayName: "Preflight Missing Embed", embeddingModel: "not-pulled-embed" }),
+        body: JSON.stringify({ displayName: "Preflight Missing Embed", embeddingProvider: "openai-compatible", embeddingModel: "not-pulled-embed" }),
       });
       const body = await response.json() as any;
 
@@ -1785,7 +1789,7 @@ describe("v1 admin and rag api endpoints", () => {
       const response = await request("/v1/admin/collections", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ displayName: "Preflight Latest Tag", embeddingModel: "bge-m3" }),
+        body: JSON.stringify({ displayName: "Preflight Latest Tag", embeddingProvider: "openai-compatible", embeddingModel: "bge-m3" }),
       });
 
       assert.equal(response.status, 201);
@@ -1800,13 +1804,13 @@ describe("v1 admin and rag api endpoints", () => {
         const response = await request("/v1/admin/collections", {
           method: "POST",
           headers: { "content-type": "application/json" },
-          body: JSON.stringify({ displayName: "Preflight Service Down" }),
+          body: JSON.stringify({ displayName: "Preflight Service Down", embeddingProvider: "openai-compatible", embeddingModel: EMBED_MODEL }),
         });
         const body = await response.json() as any;
 
         assert.equal(response.status, 503);
         assert.equal(body.code, "EMBEDDING_PROVIDER_UNREACHABLE");
-        assert.equal(body.details.embeddingBaseUrl, config.embedding.baseUrl);
+        assert.equal(body.details.embeddingBaseUrl, "http://embed.test/v1");
         assert.equal(await countVisibleCollections(), before);
       } finally {
         embeddingServiceReachable = previousReachable;
@@ -1828,7 +1832,7 @@ describe("v1 admin and rag api endpoints", () => {
     });
 
     it("POST /v1/admin/collections/:id/reindex returns 503 EMBEDDING_PROVIDER_UNREACHABLE when the service is down", async () => {
-      const collection = await createRegistryCollection("Preflight Reindex Service Down", config.embedding.model);
+      const collection = await createRegistryCollection("Preflight Reindex Service Down", EMBED_MODEL);
       const previousReachable = embeddingServiceReachable;
       embeddingServiceReachable = false;
 
@@ -1869,10 +1873,11 @@ describe("v1 admin and rag api endpoints", () => {
     });
 
     it("POST /v1/admin/collections rejects openai-compatible when no embedding service is configured", async () => {
+      // A tenant that has added no embedding service yet.
       const builtinOnly = await startEphemeralApp({
-        registry,
+        registry: createSqliteCollectionRegistry({ dbPath: ":memory:" }),
         jobRunner,
-        runtimeConfig: { ...testRuntimeConfig, embedding: { ...testRuntimeConfig.embedding, provider: "builtin", model: builtinEmbeddingModelIds()[0], baseUrl: "" } },
+        runtimeConfig: testRuntimeConfig,
         logEvent: () => {},
       });
       try {
@@ -1890,7 +1895,7 @@ describe("v1 admin and rag api endpoints", () => {
     });
 
     it("POST /v1/admin/collections/:id/reindex reports an active job (409) before probing models", async () => {
-      const collection = await createRegistryCollection("Preflight Reindex Conflict", config.embedding.model);
+      const collection = await createRegistryCollection("Preflight Reindex Conflict", EMBED_MODEL);
       const first = await request(`/v1/admin/collections/${collection.id}/reindex`, { method: "POST" });
       assert.equal(first.status, 202);
       const firstBody = await first.json() as any;
@@ -1907,7 +1912,7 @@ describe("v1 admin and rag api endpoints", () => {
     });
 
     it("POST /v1/admin/collections/:id/reindex validates mode and the job reports mode, full reason and reuse counts", async () => {
-      const collection = await createRegistryCollection("Incremental Mode Contract", config.embedding.model);
+      const collection = await createRegistryCollection("Incremental Mode Contract", EMBED_MODEL);
       const post = (body: unknown) => request(`/v1/admin/collections/${collection.id}/reindex`, {
         method: "POST",
         headers: { "content-type": "application/json" },
@@ -2888,42 +2893,28 @@ describe("v1 admin and rag api endpoints", () => {
   // Prompt 25: Active Embedding Model Snapshot
   // ---------------------------------------------------------------------------
 
-  it('changing the configured embedding default only affects new collections', async () => {
+  it('each collection keeps its own embedding; one that names none uses the built-in model', async () => {
     const ctx = { tenantId: 'default', userId: 'local-dev', requestId: 'default-change' };
-    const existing = await request('/v1/admin/collections', {
+    const onService = await request('/v1/admin/collections', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ displayName: 'Before Default Change' }),
+      body: JSON.stringify({ displayName: 'On The Embedding Service', embeddingProvider: 'openai-compatible', embeddingModel: EMBED_MODEL }),
     });
-    const existingId = (await existing.json() as any).collection.id;
-
-    // Same registry, new default (as after rerunning onboarding with another provider).
-    const switched = await startEphemeralApp({
-      registry,
-      jobRunner,
-      runtimeConfig: {
-        ...testRuntimeConfig,
-        embedding: { ...testRuntimeConfig.embedding, provider: 'builtin', model: builtinEmbeddingModelIds()[0] },
-      },
-      logEvent: () => {},
+    const onServiceId = (await onService.json() as any).collection.id;
+    const plain = await request('/v1/admin/collections', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ displayName: 'Names No Embedding' }),
     });
-    try {
-      const created = await fetch(`${switched.baseUrl}/v1/admin/collections`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ displayName: 'After Default Change' }),
-      });
-      const newId = (await created.json() as any).collection.id;
+    const plainId = (await plain.json() as any).collection.id;
 
-      const before = await registry.getVisibleCollection(ctx, existingId);
-      const after = await registry.getVisibleCollection(ctx, newId);
-      assert.equal(before?.embeddingProvider, 'openai-compatible');
-      assert.equal(before?.embeddingModel, config.embedding.model);
-      assert.equal(after?.embeddingProvider, 'builtin');
-      assert.equal(after?.embeddingModel, builtinEmbeddingModelIds()[0]);
-    } finally {
-      await stopServer(switched.server);
-    }
+    const service = await registry.getVisibleCollection(ctx, onServiceId);
+    const builtin = await registry.getVisibleCollection(ctx, plainId);
+    assert.equal(service?.embeddingProvider, 'openai-compatible');
+    assert.equal(service?.embeddingModel, EMBED_MODEL);
+    assert.equal(service?.embeddingServiceId, EMBED_SERVICE_ID, "the tenant's only service is picked");
+    assert.equal(builtin?.embeddingProvider, 'builtin');
+    assert.equal(builtin?.embeddingModel, builtinEmbeddingModelIds()[0]);
   });
 
   it('query and retrieve use the snapshotted activeEmbeddingModel until a new reindex completes', async () => {
@@ -2936,7 +2927,7 @@ describe("v1 admin and rag api endpoints", () => {
     const created = await registry.createCollection(ctx, {
       displayName: 'Snapshot Test',
       embeddingProvider: 'openai-compatible',
-      embeddingServiceId: 'server',
+      embeddingServiceId: EMBED_SERVICE_ID,
       embeddingModel: 'embed-v1',
       distanceMetric: 'cosine',
       chunkSize: 1000,
@@ -3142,9 +3133,9 @@ describe("v1 admin and rag api endpoints", () => {
     // 1. Create a new collection
     const created = await registry.createCollection(ctx, {
       displayName: 'API Cancel Test',
-      embeddingProvider: config.embedding.provider,
-      embeddingModel: config.embedding.model,
-      embeddingServiceId: 'server',
+      embeddingProvider: "openai-compatible",
+      embeddingModel: EMBED_MODEL,
+      embeddingServiceId: EMBED_SERVICE_ID,
       distanceMetric: 'l2',
       chunkSize: 500,
       chunkOverlap: 50,

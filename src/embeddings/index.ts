@@ -19,10 +19,10 @@ import {
 } from "./scheduler.js";
 import {
   BUILTIN_EMBEDDING_BATCH_SIZE,
+  DEFAULT_BUILTIN_EMBEDDING_MODEL,
   OPENAI_COMPATIBLE_EMBEDDING_BATCH_SIZE,
   builtinEmbeddingModelIds,
   getBuiltinEmbeddingModelSpec,
-  SERVER_EMBEDDING_SERVICE_ID,
   type EmbeddingProvider,
 } from "./models.js";
 
@@ -49,8 +49,8 @@ export type EmbeddingTarget = {
   /** openai-compatible: the embedding service ("server" or a registered service id); required, never implied. */
   serviceId?: string | null;
   /**
-   * The resolved connection (see resolveEmbeddingTarget). undefined = look it up from serviceId (only "server" can be);
-   * null = no usable connection (for example a deleted service), never a silent fallback to "server".
+   * The resolved connection (see resolveEmbeddingTarget). undefined or null = no usable connection (for example a
+   * deleted service): the target must be resolved first.
    */
   connection?: EmbeddingConnection | null;
   /** Why connection is null; shown in the not-configured error. */
@@ -58,7 +58,7 @@ export type EmbeddingTarget = {
 };
 
 const NOT_CONFIGURED_MESSAGE = "No embedding service is configured for this collection: add one in the admin panel "
-  + "(Embedding services, or POST /v1/admin/embedding-services) or set RAG_EMBEDDING_BASE_URL / embedding.baseUrl.";
+  + "(Embedding services, or POST /v1/admin/embedding-services) and choose it for the collection.";
 
 /** Thrown when an openai-compatible collection has no usable embedding service. */
 export class EmbeddingProviderNotConfiguredError extends Error {
@@ -94,32 +94,14 @@ export function desiredEmbeddingTarget(
   };
 }
 
-/** The default embedding for new collections; an openai-compatible default is always the "server" service. */
-export function defaultEmbeddingTarget(runtimeConfig: ResolvedConfig): EmbeddingTarget {
-  const { provider, model } = runtimeConfig.embedding;
-  return provider === "openai-compatible"
-    ? { provider, model, serviceId: SERVER_EMBEDDING_SERVICE_ID }
-    : { provider, model };
+/** The embedding of a new collection that names none: the built-in model (no setup, nothing leaves the server). */
+export function defaultEmbeddingTarget(): EmbeddingTarget {
+  return { provider: "builtin", model: DEFAULT_BUILTIN_EMBEDDING_MODEL };
 }
 
-/** The "server" service (embedding.baseUrl / RAG_EMBEDDING_BASE_URL), or null when none is configured. */
-export function serverEmbeddingConnection(runtimeConfig: ResolvedConfig): EmbeddingConnection | null {
-  const embedding = runtimeConfig.embedding;
-  if (!embedding.baseUrl) return null;
-  return {
-    serviceId: SERVER_EMBEDDING_SERVICE_ID,
-    baseUrl: embedding.baseUrl,
-    apiKey: embedding.apiKey,
-    maxParallelRequests: embedding.maxParallelRequests,
-    version: `config:${embedding.apiKeySource}`,
-  };
-}
-
-/** The connection an openai-compatible target uses; never falls back to "server" for a named service. */
-export function connectionForTarget(runtimeConfig: ResolvedConfig, target: EmbeddingTarget): EmbeddingConnection | null {
-  if (target.connection !== undefined) return target.connection;
-  if (target.serviceId !== SERVER_EMBEDDING_SERVICE_ID) return null;
-  return serverEmbeddingConnection(runtimeConfig);
+/** The connection an openai-compatible target uses: the one resolveEmbeddingTarget found, never a fallback. */
+export function connectionForTarget(_runtimeConfig: ResolvedConfig, target: EmbeddingTarget): EmbeddingConnection | null {
+  return target.connection ?? null;
 }
 
 function notConfiguredError(target: EmbeddingTarget): EmbeddingProviderNotConfiguredError {
@@ -410,11 +392,10 @@ export type EmbeddingModelCatalog = {
   providers: {
     builtin: { models: string[]; cacheDir: string };
   };
-  /** Every embedding service the tenant can use, with its models ("server" first when configured). */
+  /** Every embedding service the tenant can use, with its models. */
   embeddingServices: EmbeddingServiceModels[];
 };
 
-export const SERVER_EMBEDDING_SERVICE_NAME = "Server (.env / config)";
 export const BUILTIN_EMBEDDING_SERVICE_NAME = "Built-in (inside the backend)";
 
 /** Model suggestions for the admin panel (GET /v1/admin/models). */
@@ -423,19 +404,15 @@ export async function listEmbeddingModels(
   options: { fetch?: FetchLike; services?: Array<{ connection: EmbeddingConnection; name: string }> } = {},
 ): Promise<EmbeddingModelCatalog> {
   const embedding = runtimeConfig.embedding;
-  const server = serverEmbeddingConnection(runtimeConfig);
-  const serverModels = server
-    ? await listConnectionModels(runtimeConfig, server, SERVER_EMBEDDING_SERVICE_NAME, { fetch: options.fetch })
-    : null;
   const others = await Promise.all((options.services ?? []).map(
     (service) => listConnectionModels(runtimeConfig, service.connection, service.name, { fetch: options.fetch }),
   ));
 
   return {
-    default: defaultEmbeddingTarget(runtimeConfig),
+    default: defaultEmbeddingTarget(),
     providers: {
       builtin: { models: builtinEmbeddingModelIds(), cacheDir: embedding.cacheDir },
     },
-    embeddingServices: [...(serverModels ? [serverModels] : []), ...others],
+    embeddingServices: others,
   };
 }

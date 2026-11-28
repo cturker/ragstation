@@ -32,12 +32,10 @@ import {
   BUILTIN_EMBEDDING_SERVICE_ID,
   BUILTIN_EMBEDDING_SERVICE_NAME,
   builtinEmbeddingModelIds,
+  defaultEmbeddingTarget,
   desiredEmbeddingTarget,
   listConnectionModels,
   listEmbeddingModels,
-  serverEmbeddingConnection,
-  SERVER_EMBEDDING_SERVICE_ID,
-  SERVER_EMBEDDING_SERVICE_NAME,
   type EmbeddingConnection,
   type EmbeddingProvider,
 } from "../embeddings/index.js";
@@ -65,7 +63,7 @@ import { forgetEmbeddingService, setServiceDocumentLimit } from "../embeddings/s
 import { builtinModelRuntimeStates } from "../embeddings/builtin.js";
 import { externalEmbeddingQueueStates } from "../embeddings/index.js";
 import { waitingForSlotMessage } from "../indexing/jobRunner.js";
-import { LLM_CONCURRENCY_NOTE, SERVER_CHAT_SERVICE_ID } from "../chat.js";
+import { LLM_CONCURRENCY_NOTE } from "../chat.js";
 import { EMBEDDING_PROVIDERS } from "../embeddings/models.js";
 import { SERVICE_PRESETS } from "../providers/presets.js";
 import { appVersion } from "../version.js";
@@ -97,8 +95,6 @@ function serverWideLimits(runtimeConfig: ResolvedConfig) {
     maxConcurrentIndexJobs: runtimeConfig.maxConcurrentIndexJobs,
     builtinThreads: runtimeConfig.embedding.builtinThreads,
     rateLimitPerMinute: runtimeConfig.rateLimitEnabled ? runtimeConfig.rateLimitMaxRequestsPerWindow : 0,
-    serverEmbeddingMaxParallelRequests: runtimeConfig.embedding.maxParallelRequests,
-    serverChatMaxParallelRequests: runtimeConfig.chat.maxParallelRequests,
   };
   const settings = Object.fromEntries(SERVER_WIDE_SETTINGS.map((setting) => [
     setting.key,
@@ -477,19 +473,10 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
         retrievalK: runtimeConfig.collectionDefaults.retrievalK,
         retrievalDistanceThreshold: runtimeConfig.collectionDefaults.retrievalDistanceThreshold,
       },
-      // Embedding defaults for NEW collections; existing collections keep their own provider/model.
+      // The embedding of a NEW collection that names none: the built-in model. Others come from /embedding-services.
       modelDefaults: {
-        embeddingProvider: runtimeConfig.embedding.provider,
-        embeddingModel: runtimeConfig.embedding.model,
-        // The "server" embedding service (RAG_EMBEDDING_BASE_URL / embedding.baseUrl); more via /embedding-services.
-        embeddingServerConfigured: Boolean(runtimeConfig.embedding.baseUrl),
-      },
-      // Global, optional chat LLM for /query (RAG_CHAT_*). The API key is never returned.
-      chat: {
-        enabled: runtimeConfig.chat.enabled,
-        baseUrl: runtimeConfig.chat.baseUrl || null,
-        model: runtimeConfig.chat.model || null,
-        apiKeyConfigured: runtimeConfig.chat.apiKeySource !== "none",
+        embeddingProvider: defaultEmbeddingTarget().provider,
+        embeddingModel: defaultEmbeddingTarget().model,
       },
     };
   }
@@ -502,14 +489,7 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
     label: "embedding service",
     labelWithArticle: "an embedding service",
     codes: { notFound: "EMBEDDING_SERVICE_NOT_FOUND", readOnly: "EMBEDDING_SERVICE_READ_ONLY", inUse: "EMBEDDING_SERVICE_IN_USE" },
-    server: {
-      id: SERVER_EMBEDDING_SERVICE_ID,
-      name: SERVER_EMBEDDING_SERVICE_NAME,
-      connection: () => serverEmbeddingConnection(runtimeConfig),
-      readOnlyMessage: "The server embedding service comes from .env / config (RAG_EMBEDDING_BASE_URL, embedding.baseUrl); change it there.",
-      notConfiguredMessage: "No server embedding service is configured (RAG_EMBEDDING_BASE_URL).",
-    },
-    reservedNames: [SERVER_EMBEDDING_SERVICE_NAME, BUILTIN_EMBEDDING_SERVICE_NAME],
+    reservedNames: [BUILTIN_EMBEDDING_SERVICE_NAME],
     onLimitChanged: (serviceId, maxParallelRequests) => setServiceDocumentLimit(serviceId, maxParallelRequests),
     onDeleted: (serviceId) => forgetEmbeddingService(serviceId),
     managementWarning: "Admin auth is off: anyone who can reach this server can change where documents are sent for embedding. "
@@ -550,8 +530,6 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
 
   async function serializeEmbeddingServices(context: RequestContext) {
     const services = await deps.registry!.listEmbeddingServices(context);
-    const server = serverEmbeddingConnection(runtimeConfig);
-    const serverUsers = await deps.registry!.listCollectionsUsingEmbeddingService(context, SERVER_EMBEDDING_SERVICE_ID);
     const builtinUsers = await deps.registry!.listCollectionsUsingEmbeddingService(context, BUILTIN_EMBEDDING_SERVICE_ID);
     const stored = await Promise.all(services.map(async (service) => ({
       id: service.id,
@@ -580,18 +558,6 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
         configured: true,
         collectionCount: builtinUsers.length,
         models: builtinEmbeddingModelIds(),
-      },
-      {
-        id: SERVER_EMBEDDING_SERVICE_ID,
-        name: SERVER_EMBEDDING_SERVICE_NAME,
-        baseUrl: server?.baseUrl ?? null,
-        apiKeyConfigured: Boolean(server?.apiKey),
-        maxParallelRequests: runtimeConfig.embedding.maxParallelRequests,
-        maxParallelRequestsEnv: "RAG_EMBEDDING_MAX_PARALLEL_REQUESTS",
-        source: "server" as const,
-        readOnly: true,
-        configured: Boolean(server),
-        collectionCount: serverUsers.length,
       },
       ...stored,
     ];
@@ -627,20 +593,19 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
   }, { middleware: [requireRegistry], adminAuthEnabled });
 
   /**
-   * The embedding service a new openai-compatible collection gets when the request names none: "server" when
-   * configured, else the tenant's only service. null when the client must choose (several services) or when
-   * there is none. GET /v1/admin/models reports it, so clients never re-implement this rule.
+   * The embedding service a new openai-compatible collection gets when the request names none: the tenant's only
+   * service. null when the client must choose (several services) or when there is none. GET /v1/admin/models
+   * reports it, so clients never re-implement this rule.
    */
   async function defaultEmbeddingServiceId(context: RequestContext): Promise<string | null> {
-    if (serverEmbeddingConnection(runtimeConfig)) return SERVER_EMBEDDING_SERVICE_ID;
     const services = await deps.registry!.listEmbeddingServices(context);
     return services.length === 1 ? services[0].id : null;
   }
 
   /**
-   * The embedding service a collection uses. Given: it must exist for the tenant ("server" always does).
+   * The embedding service a collection uses. Given: it must exist for the tenant.
    * Not given, on create: defaultEmbeddingServiceId; with several services the client must choose (400); with
-   * none, "server" (the preflight then reports that no service is configured).
+   * none, 422 EMBEDDING_PROVIDER_NOT_CONFIGURED (add one first).
    */
   async function chooseEmbeddingService(
     context: RequestContext,
@@ -662,7 +627,7 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
       );
     }
     if (requested) {
-      if (requested !== SERVER_EMBEDDING_SERVICE_ID && !(await deps.registry!.getEmbeddingService(context, requested))) {
+      if (!(await deps.registry!.getEmbeddingService(context, requested))) {
         throw new HttpError(404, "EMBEDDING_SERVICE_NOT_FOUND", `Embedding service ${requested} was not found.`);
       }
       return requested;
@@ -678,7 +643,12 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
         `Choose the embedding service with embeddingServiceId: ${services.map((service) => service.id).join(", ")}.`,
       );
     }
-    return SERVER_EMBEDDING_SERVICE_ID;
+    throw new HttpError(
+      422,
+      "EMBEDDING_PROVIDER_NOT_CONFIGURED",
+      "There is no embedding service yet: add one first, or use the builtin provider.",
+      { recommendedActions: ["Add an embedding service in the admin panel (Embedding services) or with POST /v1/admin/embedding-services, or use the builtin provider."] },
+    );
   }
 
   /**
@@ -707,7 +677,7 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
       throw new HttpError(
         400,
         "INVALID_REQUEST_BODY",
-        `An openai-compatible collection needs an embeddingServiceId ("${SERVER_EMBEDDING_SERVICE_ID}" or the id of one of your embedding services).`,
+        "An openai-compatible collection needs an embeddingServiceId (the id of one of your embedding services).",
       );
     }
     return next;
@@ -725,7 +695,7 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
       const context = res.locals.requestContext as RequestContext;
 
       const input: CreateCollectionInput = buildCreateCollectionInput(parsed.data, runtimeConfig);
-      const provider = input.embeddingProvider ?? runtimeConfig.embedding.provider;
+      const provider = input.embeddingProvider ?? defaultEmbeddingTarget().provider;
       input.embeddingServiceId = (await chooseEmbeddingService(context, provider, parsed.data.embeddingServiceId, "create")) ?? undefined;
 
       await assertEmbeddingAvailable({
@@ -792,10 +762,10 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
         ])
         : [new Set<string>(), new Set<string>()];
       const visibleEmbeddingService = (serviceId: string | null) => (
-        serviceId === null || serviceId === SERVER_EMBEDDING_SERVICE_ID || embeddingServiceIds.has(serviceId)
+        serviceId === null || embeddingServiceIds.has(serviceId)
       );
       const visibleChatService = (serviceId: string | null) => (
-        serviceId === null || serviceId === SERVER_CHAT_SERVICE_ID || chatServiceIds.has(serviceId)
+        serviceId === null || chatServiceIds.has(serviceId)
       );
       res.json({
         embeddingQueues: [
@@ -958,7 +928,7 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
       const input = buildCreateCollectionInput(parsed.data, runtimeConfig);
       input.embeddingServiceId = (await chooseEmbeddingService(
         context,
-        input.embeddingProvider ?? runtimeConfig.embedding.provider,
+        input.embeddingProvider ?? defaultEmbeddingTarget().provider,
         parsed.data.embeddingServiceId,
         "create",
       )) ?? undefined;

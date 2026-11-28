@@ -12,7 +12,6 @@ import {
   resolveBuiltinThreads,
   type EmbeddingProvider,
 } from "./embeddings/models.js";
-import { defaultChatApiKeyFilePath, defaultEmbeddingApiKeyFilePath, readSecretFile } from "./secrets.js";
 
 function readFileOrNull(filePath: string): string | null {
   try {
@@ -63,24 +62,13 @@ const adminAuthSchema = z.object({
 }).strict();
 
 /**
- * Optional chat LLM used only by /query (answer generation), reached through any OpenAI-compatible
- * chat completions endpoint. Empty baseUrl or model means /query is disabled (retrieve-only).
- * Model parameters are not sent unless set here, so the provider/model defaults apply.
- * The API key is never stored here; see resolveChatConfig.
+ * Model parameters of answer generation (/query). They are only sent when set; otherwise the provider's defaults
+ * apply. The chat LLM itself is a chat service chosen in the admin panel.
  */
 const chatSchema = z.object({
-  baseUrl: z.string().trim().default("").refine(isEmptyOrUrl, {
-    message: "must be empty (retrieve-only) or a valid URL",
-  }),
-  model: z.string().trim().default(""),
   temperature: z.number().min(0).max(2).optional(),
   maxTokens: z.number().int().positive().optional(),
   maxContextTokens: z.number().int().positive().optional(),
-  /**
-   * How many answers the server chat LLM generates at once (RAG_CHAT_MAX_PARALLEL_REQUESTS). Set it to what that LLM
-   * server really handles; RAGStation cannot check it. More requests wait in RAGStation's queue.
-   */
-  maxParallelRequests: z.number().int().min(1).max(64).default(1),
 }).strict();
 
 function isEmptyOrUrl(value: string): boolean {
@@ -99,38 +87,14 @@ function isEmptyOrHttpBaseUrl(value: string): boolean {
 }
 
 /**
- * Embedding provider and model used as the default for NEW collections. Each collection stores its own
- * provider and model; changing this never touches existing collections.
- * - builtin: in-process model, downloaded on first use into cacheDir.
- * - openai-compatible: any OpenAI-compatible /v1/embeddings API at baseUrl (API key from env or .local).
+ * The built-in embedding model's machine settings. A new collection uses the built-in model unless it names an
+ * embedding service (added in the admin panel); every collection stores its own provider and model.
  */
 const embeddingSchema = z.object({
-  provider: z.enum(EMBEDDING_PROVIDERS).default("builtin"),
-  model: z.string().trim().min(1).default(DEFAULT_BUILTIN_EMBEDDING_MODEL),
-  baseUrl: z.string().trim().default("").refine(isEmptyOrUrl, {
-    message: "must be empty or a valid URL (an OpenAI-compatible API such as http://localhost:11434/v1)",
-  }),
   cacheDir: z.string().trim().min(1).default("models"),
   /** onnxruntime threads of the built-in model; 0 = automatic (half of the available CPUs, container CPU limit included, 1 to 8). */
   builtinThreads: z.number().int().min(0).max(256).default(0),
-  /** Index calls the server embedding service (baseUrl) handles at once (RAG_EMBEDDING_MAX_PARALLEL_REQUESTS). */
-  maxParallelRequests: z.number().int().min(1).max(64).default(1),
-}).strict().superRefine((value, ctx) => {
-  if (value.provider === "openai-compatible" && value.baseUrl === "") {
-    ctx.addIssue({
-      code: z.ZodIssueCode.custom,
-      path: ["baseUrl"],
-      message: "is required when provider is openai-compatible",
-    });
-  }
-  if (value.provider === "builtin" && !BUILTIN_EMBEDDING_MODELS[value.model]) {
-    ctx.addIssue({
-      code: z.ZodIssueCode.custom,
-      path: ["model"],
-      message: `is not a built-in model; supported: ${Object.keys(BUILTIN_EMBEDDING_MODELS).join(", ")}`,
-    });
-  }
-});
+}).strict();
 
 /**
  * Every setting has a default, so the config file is optional: a missing file (for example the prebuilt
@@ -233,8 +197,8 @@ export function readConfigFile(configPath = defaultConfigPath): unknown {
  */
 const REMOVED_CONFIG_KEYS: ReadonlyArray<{ path: [string, string]; replacement: string }> = [
   { path: ["limits", "maxConcurrentEmbeddings"], replacement: "nothing: searches are queued and merged per embedding model; bound the wait with limits.queueTimeoutMs" },
-  { path: ["limits", "maxConcurrentGenerations"], replacement: "the chat service's maxParallelRequests (RAG_CHAT_MAX_PARALLEL_REQUESTS / chat.maxParallelRequests for the server one)" },
-  { path: ["limits", "maxConcurrentDocumentBatches"], replacement: "the embedding service's maxParallelRequests (RAG_EMBEDDING_MAX_PARALLEL_REQUESTS / embedding.maxParallelRequests for the server one)" },
+  { path: ["limits", "maxConcurrentGenerations"], replacement: "the chat service's maxParallelRequests (admin panel: Chat services)" },
+  { path: ["limits", "maxConcurrentDocumentBatches"], replacement: "the embedding service's maxParallelRequests (admin panel: Embedding services)" },
   { path: ["rateLimit", "enabled"], replacement: "rateLimit.maxRequestsPerMinute (0 = off)" },
   { path: ["rateLimit", "windowMs"], replacement: "rateLimit.maxRequestsPerMinute (the window is always one minute)" },
   { path: ["rateLimit", "maxRequestsPerWindow"], replacement: "rateLimit.maxRequestsPerMinute" },
@@ -242,6 +206,13 @@ const REMOVED_CONFIG_KEYS: ReadonlyArray<{ path: [string, string]; replacement: 
   { path: ["collectionDefaults", "ozelgeDataPath"], replacement: "nothing (removed)" },
   { path: ["collectionDefaults", "indexSampleSize"], replacement: "nothing (removed)" },
   { path: ["collectionDefaults", "sourcePath"], replacement: "nothing: every collection's documents are uploaded (data/collections/<collection id>)" },
+  { path: ["embedding", "provider"], replacement: "nothing: a new collection uses the built-in model unless it names an embedding service (admin panel: Embedding services)" },
+  { path: ["embedding", "model"], replacement: "nothing: a new collection uses the built-in model unless it names an embedding service (admin panel: Embedding services)" },
+  { path: ["embedding", "baseUrl"], replacement: "an embedding service added in the admin panel (Embedding services)" },
+  { path: ["embedding", "maxParallelRequests"], replacement: "the embedding service's maxParallelRequests (admin panel: Embedding services)" },
+  { path: ["chat", "baseUrl"], replacement: "a chat service added in the admin panel (Chat services)" },
+  { path: ["chat", "model"], replacement: "the model chosen with the chat service in the admin panel (Chat services)" },
+  { path: ["chat", "maxParallelRequests"], replacement: "the chat service's maxParallelRequests (admin panel: Chat services)" },
 ];
 
 function removedConfigKeysIn(rawConfig: unknown): string[] {
@@ -289,48 +260,9 @@ export interface ResolveConfigOptions {
   fileConfig?: unknown;
 }
 
-/**
- * Resolves an API key: the env var, then the local secret file.
- * Keys are never read from or written to the YAML config.
- */
-function resolveApiKey(input: {
-  env: NodeJS.ProcessEnv;
-  envVar: string;
-  filePath: string;
-  label: string;
-  cwd: string;
-}): { apiKey: string | undefined; apiKeySource: ApiKeySource } {
-  const envKey = input.env[input.envVar]?.trim() ?? "";
-  const fileKey = envKey ? "" : readSecretFile(input.filePath, input.label, input.cwd);
+/** Model parameters of answer generation (sent only when set). */
+function resolveChatConfig(rawChat: RawConfig["chat"]) {
   return {
-    apiKey: envKey || fileKey || undefined,
-    apiKeySource: envKey ? "env" : fileKey ? "file" : "none",
-  };
-}
-
-/**
- * Resolves the optional chat LLM. The API key comes from RAG_CHAT_API_KEY, else from the local secret
- * file written by onboarding; it is never read from or written to the YAML config.
- */
-function resolveChatConfig(rawChat: RawConfig["chat"], cwd: string, options: ResolveConfigOptions) {
-  const baseUrl = (rawChat?.baseUrl ?? "").replace(/\/+$/, "");
-  const model = rawChat?.model ?? "";
-  const { apiKey, apiKeySource } = resolveApiKey({
-    env: options.env ?? process.env,
-    envVar: "RAG_CHAT_API_KEY",
-    filePath: options.chatApiKeyFilePath ?? defaultChatApiKeyFilePath,
-    label: "chat API key",
-    cwd,
-  });
-
-  return {
-    enabled: baseUrl !== "" && model !== "",
-    baseUrl,
-    model,
-    apiKey,
-    apiKeySource,
-    /** Answers the server chat LLM generates at once; more wait in RAGStation's queue. */
-    maxParallelRequests: rawChat?.maxParallelRequests ?? 1,
     temperature: rawChat?.temperature,
     maxTokens: rawChat?.maxTokens,
     maxContextTokens: rawChat?.maxContextTokens,
@@ -339,32 +271,13 @@ function resolveChatConfig(rawChat: RawConfig["chat"], cwd: string, options: Res
 
 export type ChatConfig = ReturnType<typeof resolveChatConfig>;
 
-/** Resolves the embedding defaults for new collections and the openai-compatible connection. */
-function resolveEmbeddingConfig(rawEmbedding: RawConfig["embedding"], cwd: string, options: ResolveConfigOptions) {
-  const baseUrl = rawEmbedding.baseUrl.replace(/\/+$/, "");
-  const { apiKey, apiKeySource } = resolveApiKey({
-    env: options.env ?? process.env,
-    envVar: "RAG_EMBEDDING_API_KEY",
-    filePath: options.embeddingApiKeyFilePath ?? defaultEmbeddingApiKeyFilePath,
-    label: "embedding API key",
-    cwd,
-  });
-
+/** Resolves the built-in embedding model's machine settings. */
+function resolveEmbeddingConfig(rawEmbedding: RawConfig["embedding"], cwd: string) {
   return {
-    /** Default provider for NEW collections. */
-    provider: rawEmbedding.provider as EmbeddingProvider,
-    /** Default model for NEW collections. */
-    model: rawEmbedding.model,
-    /** The openai-compatible API, shared by every collection that uses that provider. Empty = not configured. */
-    baseUrl,
-    apiKey,
-    apiKeySource,
     /** Where built-in models are downloaded and cached. */
     cacheDir: path.resolve(cwd, rawEmbedding.cacheDir),
     /** onnxruntime intra-op threads of the built-in model, resolved (embedding.builtinThreads 0 = automatic). */
     builtinThreads: resolveBuiltinThreads(rawEmbedding.builtinThreads, availableCpus()),
-    /** Index calls in flight at once on the server embedding service. */
-    maxParallelRequests: rawEmbedding.maxParallelRequests,
   };
 }
 
@@ -397,8 +310,8 @@ export function resolveConfig(
     publicApiSources: resolvePublicApiSources(options.fileConfig, options.env ?? process.env),
     registryPath: path.resolve(cwd, rawConfig.registry.path),
     chromaUrl: rawConfig.chroma.url,
-    embedding: resolveEmbeddingConfig(rawConfig.embedding, cwd, options),
-    chat: resolveChatConfig(rawConfig.chat, cwd, options),
+    embedding: resolveEmbeddingConfig(rawConfig.embedding, cwd),
+    chat: resolveChatConfig(rawConfig.chat),
     collectionDefaults,
     chunkSize: collectionDefaults.chunkSize,
     chunkOverlap: collectionDefaults.chunkOverlap,
@@ -447,15 +360,8 @@ export const CONFIG_ENV_OVERRIDES = [
   { env: "RAG_REQUIRE_ACCESS_KEY", path: ["ragApi", "requireAccessKey"], type: "boolean" },
   { env: "RAG_REGISTRY_PATH", path: ["registry", "path"], type: "string" },
   { env: "RAG_CHROMA_URL", path: ["chroma", "url"], type: "string" },
-  { env: "RAG_EMBEDDING_PROVIDER", path: ["embedding", "provider"], type: "string" },
-  { env: "RAG_EMBEDDING_MODEL", path: ["embedding", "model"], type: "string" },
-  { env: "RAG_EMBEDDING_BASE_URL", path: ["embedding", "baseUrl"], type: "string" },
   { env: "RAG_EMBEDDING_CACHE_DIR", path: ["embedding", "cacheDir"], type: "string" },
   { env: "RAG_EMBEDDING_BUILTIN_THREADS", path: ["embedding", "builtinThreads"], type: "integer" },
-  { env: "RAG_EMBEDDING_MAX_PARALLEL_REQUESTS", path: ["embedding", "maxParallelRequests"], type: "integer" },
-  { env: "RAG_CHAT_BASE_URL", path: ["chat", "baseUrl"], type: "string" },
-  { env: "RAG_CHAT_MODEL", path: ["chat", "model"], type: "string" },
-  { env: "RAG_CHAT_MAX_PARALLEL_REQUESTS", path: ["chat", "maxParallelRequests"], type: "integer" },
   { env: "RAG_QUEUE_TIMEOUT_MS", path: ["limits", "queueTimeoutMs"], type: "integer" },
   { env: "RAG_MAX_CONCURRENT_INDEX_JOBS", path: ["limits", "maxConcurrentIndexJobs"], type: "integer" },
   { env: "RAG_RATE_LIMIT_PER_MINUTE", path: ["rateLimit", "maxRequestsPerMinute"], type: "integer" },
@@ -516,8 +422,6 @@ export const SERVER_WIDE_SETTINGS = [
   { key: "maxConcurrentIndexJobs", path: ["limits", "maxConcurrentIndexJobs"], env: "RAG_MAX_CONCURRENT_INDEX_JOBS" },
   { key: "builtinThreads", path: ["embedding", "builtinThreads"], env: "RAG_EMBEDDING_BUILTIN_THREADS" },
   { key: "rateLimitPerMinute", path: ["rateLimit", "maxRequestsPerMinute"], env: "RAG_RATE_LIMIT_PER_MINUTE" },
-  { key: "serverEmbeddingMaxParallelRequests", path: ["embedding", "maxParallelRequests"], env: "RAG_EMBEDDING_MAX_PARALLEL_REQUESTS" },
-  { key: "serverChatMaxParallelRequests", path: ["chat", "maxParallelRequests"], env: "RAG_CHAT_MAX_PARALLEL_REQUESTS" },
 ] as const;
 
 export type ServerWideSettingKey = (typeof SERVER_WIDE_SETTINGS)[number]["key"];

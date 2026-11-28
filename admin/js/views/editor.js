@@ -21,7 +21,7 @@ export function emptyModelDiscovery() {
         defaultProvider: "",
         defaultModel: "",
         builtinModels: [],
-        /** GET /v1/admin/models embeddingServices: [{ id, name, reachable, authOk, models, error }] ("server" first when configured). */
+        /** GET /v1/admin/models embeddingServices: [{ id, name, reachable, authOk, models, error }]. */
         services: [],
         /** GET /v1/admin/models chatServices: the same shape, for choosing the chat model. */
         chatServices: [],
@@ -163,10 +163,9 @@ export function syncEmbeddingReindexNote() {
         : `${changed.map(formatValidationFieldLabel).join(", ")}: applies after a re-index; until then searches use the current index.`;
 }
 
-// External embedding services are managed in the "Embedding services" view (or set in .env / config as "server").
+// External embedding services are managed in the "Embedding services" view.
 export const EXTERNAL_EMBEDDING_SETUP_HINT = "No external embedding service yet. "
-    + "Add one under Embedding services in the left menu, "
-    + "or set an embedding URL in the server settings. Then pick it and its model here.";
+    + "Add one under Embedding services in the left menu, then pick it and its model here.";
 
 /** Disable "openai-compatible" while there is no embedding service, unless the collection already uses it. */
 export function syncExternalProviderOption() {
@@ -230,12 +229,6 @@ export function embeddingServiceName(id) {
     const known = state.modelDiscovery.services.find((service) => service.id === id)
         || state.embeddingServices.items.find((service) => service.id === id);
     return known?.name || id;
-}
-
-export function describeChatLlm(chat) {
-    if (!chat) return "Chat LLM status unavailable.";
-    if (!chat.enabled) return "Not configured: Query is disabled (retrieve-only).";
-    return `${chat.model} @ ${chat.baseUrl}${chat.apiKeyConfigured ? " (API key set)" : ""}`;
 }
 
 /** The chat LLM that answers Query for this tenant (GET /v1/admin/chat-settings), shown in the collection form. */
@@ -339,7 +332,6 @@ export function syncConfigDefaultsPanel() {
         `Retrieval K: ${formatConfigDefault(collectionDefaults.retrievalK)}`,
         `Threshold: ${formatConfigDefault(collectionDefaults.retrievalDistanceThreshold)}`,
         `Embedding: ${formatConfigDefault(modelDefaults.embeddingProvider)} / ${formatConfigDefault(modelDefaults.embeddingModel)}`,
-        `Server chat LLM: ${describeChatLlm(state.configDefaults.chat)}`,
     ];
 
     if (elements.configDefaultsStatus) {
@@ -385,12 +377,6 @@ export async function loadConfigDefaults() {
                 embeddingProvider: typeof data?.modelDefaults?.embeddingProvider === "string" ? data.modelDefaults.embeddingProvider : "",
                 embeddingModel: typeof data?.modelDefaults?.embeddingModel === "string" ? data.modelDefaults.embeddingModel : "",
             },
-            chat: {
-                enabled: data?.chat?.enabled === true,
-                baseUrl: typeof data?.chat?.baseUrl === "string" ? data.chat.baseUrl : "",
-                model: typeof data?.chat?.model === "string" ? data.chat.model : "",
-                apiKeyConfigured: data?.chat?.apiKeyConfigured === true,
-            },
         };
     } catch (_error) {
         if (token !== loadTokens.configDefaults) return;
@@ -398,7 +384,6 @@ export async function loadConfigDefaults() {
             loaded: true,
             collectionDefaults: null,
             modelDefaults: null,
-            chat: null,
         };
     }
 
@@ -492,8 +477,7 @@ export function setupEditorTab(collection) {
         elements.editEmbeddingProvider.dataset.value = collection.embeddingProvider || "";
     }
     if (elements.editEmbeddingService) elements.editEmbeddingService.dataset.savedProvider = collection.embeddingProvider || "";
-    // An openai-compatible collection without a service id uses "server" (.env / config).
-    syncEmbeddingServiceField(collection.embeddingProvider === "openai-compatible" ? collection.embeddingServiceId || "server" : "");
+    syncEmbeddingServiceField(collection.embeddingProvider === "openai-compatible" ? collection.embeddingServiceId || "" : "");
     elements.editEmbeddingModel.value = fieldValueFromCollection(collection, "embeddingModel");
     state.editorInitialSnapshot = readEditorValues();
     syncUnsavedNote();

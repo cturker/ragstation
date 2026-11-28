@@ -47,12 +47,12 @@ describe("config environment overrides", () => {
     const overridden = parseConfig(applyConfigEnvOverrides(raw, {
       RAG_PORT: "8080",
       RAG_CHROMA_URL: "http://chroma:8000",
+      RAG_EMBEDDING_CACHE_DIR: "/models",
+      // Removed: no longer read (server folder collections; the server embedding and chat services).
+      RAG_SOURCE_PATH: "/data",
       RAG_EMBEDDING_PROVIDER: "openai-compatible",
       RAG_EMBEDDING_BASE_URL: "http://host.docker.internal:11434/v1",
       RAG_EMBEDDING_MODEL: "nomic-embed-text",
-      RAG_EMBEDDING_CACHE_DIR: "/models",
-      // Removed with server folder collections: no longer read.
-      RAG_SOURCE_PATH: "/data",
       RAG_CHAT_BASE_URL: "http://ollama:11434/v1",
       RAG_CHAT_MODEL: "gemma3:4b",
     }));
@@ -60,16 +60,9 @@ describe("config environment overrides", () => {
     assert.equal(overridden.server.port, 8080);
     assert.equal(overridden.chroma.url, "http://chroma:8000");
     // The embedding section does not exist in the file; the overrides create it.
-    assert.deepEqual(overridden.embedding, {
-      provider: "openai-compatible",
-      baseUrl: "http://host.docker.internal:11434/v1",
-      model: "nomic-embed-text",
-      cacheDir: "/models",
-      builtinThreads: 0,
-      maxParallelRequests: 1,
-    });
-    // The chat section does not exist in the file; the override creates it.
-    assert.deepEqual(overridden.chat, { baseUrl: "http://ollama:11434/v1", model: "gemma3:4b", maxParallelRequests: 1 });
+    assert.deepEqual(overridden.embedding, { cacheDir: "/models", builtinThreads: 0 });
+    // No chat service comes from the environment any more.
+    assert.equal(JSON.stringify(overridden.chat ?? {}).includes("ollama"), false);
     assert.equal("sourcePath" in overridden.collectionDefaults, false);
     assert.equal(raw.server.port, 3010);
   });

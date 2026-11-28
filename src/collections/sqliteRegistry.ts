@@ -10,7 +10,6 @@ import {
   buildCollectionIndexState,
   normalizeEmbeddingServiceId,
   parseCollectionIndexSnapshot,
-  SERVER_EMBEDDING_SERVICE_ID,
 } from "./indexState.js";
 import { BUILTIN_EMBEDDING_SERVICE_ID } from "../embeddings/models.js";
 import type { OperationalLogEvent } from "../observability/logger.js";
@@ -450,15 +449,6 @@ function migrateSchema(db: SqliteDatabase): void {
   }
   dropColumnIfExists(db, "collections", "source_path");
   dropColumnIfExists(db, "collections", "source_kind");
-  // The last release stored no id for an openai-compatible collection on the "server" service; every one now names it.
-  db.exec(`
-    UPDATE collections SET embedding_service_id = 'server'
-    WHERE embedding_provider = 'openai-compatible' AND embedding_service_id IS NULL;
-    UPDATE collections SET active_embedding_service_id = 'server'
-    WHERE active_embedding_provider = 'openai-compatible' AND active_embedding_service_id IS NULL;
-    UPDATE index_jobs SET target_embedding_service_id = 'server'
-    WHERE target_embedding_provider = 'openai-compatible' AND target_embedding_service_id IS NULL;
-  `);
 }
 
 function ensureColumn(db: SqliteDatabase, tableName: string, columnName: string, definition: string): void {
@@ -666,8 +656,8 @@ class SqliteCollectionRegistry implements CollectionRegistry {
     let id = "";
     for (let attempt = 0; attempt < 5 && !id; attempt += 1) {
       const candidate = generateCollectionId(input.displayName);
-      // "server" and "builtin" are reserved ids of the read-only entries the API lists.
-      const taken = candidate === SERVER_EMBEDDING_SERVICE_ID || candidate === BUILTIN_EMBEDDING_SERVICE_ID
+      // "builtin" is the reserved id of the read-only entry the API lists.
+      const taken = candidate === BUILTIN_EMBEDDING_SERVICE_ID
         || this.db.prepare(`SELECT id FROM ${table} WHERE id = ?`).get(candidate);
       if (!taken) id = candidate;
     }
@@ -2353,10 +2343,10 @@ class SqliteCollectionRegistry implements CollectionRegistry {
 
 }
 
-/** An openai-compatible collection always names its embedding service ("server" for the one from .env / config). */
+/** An openai-compatible collection always names its embedding service. */
 function assertEmbeddingServiceChosen(provider: EmbeddingProvider, serviceId: string | null | undefined): void {
   if (provider === "openai-compatible" && !serviceId) {
-    throw new Error("An openai-compatible collection needs an embeddingServiceId (\"server\" or an embedding service id).");
+    throw new Error("An openai-compatible collection needs an embeddingServiceId (the id of an embedding service).");
   }
 }
 

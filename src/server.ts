@@ -8,7 +8,7 @@ import { cleanupRetiredPhysicalCollections } from "./indexing/cleanup.js";
 import { STALE_JOB_THRESHOLD_MS } from "./indexing/jobs.js";
 import { config, type ResolvedConfig } from "./config.js";
 import { ensureSampleCollection } from "./samples/sampleCollection.js";
-import { closeBuiltinModels } from "./embeddings/index.js";
+import { closeBuiltinModels, defaultEmbeddingTarget } from "./embeddings/index.js";
 import { closeParsingWorker } from "./ingestion/parsingWorkerHost.js";
 import {
   createConsoleLogSink,
@@ -153,17 +153,11 @@ export function formatStartupLinks(runtimeConfig: Pick<ResolvedConfig, "port">):
   ].join("\n");
 }
 
-/** Startup lines: the embedding default for new collections and whether /query is available. */
-export function formatChatStatus(runtimeConfig: Pick<ResolvedConfig, "chat" | "embedding">): string {
-  const embedding = runtimeConfig.embedding;
-  const embeddingLine = embedding.provider === "builtin"
-    ? `  Embedding:     builtin / ${embedding.model} (default for new collections; downloaded on first use)`
-    : `  Embedding:     openai-compatible / ${embedding.model} @ ${embedding.baseUrl} (default for new collections)`;
-  const chat = runtimeConfig.chat;
-  const chatLine = chat.enabled
-    ? `  Chat LLM:      ${chat.model} @ ${chat.baseUrl} (server default for /query; tenants can choose another under Chat services)`
-    : "  Chat LLM:      none on the server (retrieve-only until a chat LLM is chosen under Chat services in the admin panel, "
-      + "PUT /v1/admin/chat-settings, or set RAG_CHAT_BASE_URL + RAG_CHAT_MODEL).";
+/** Startup lines: the embedding of new collections and where the chat LLM is chosen. */
+export function formatChatStatus(): string {
+  const embeddingLine = `  Embedding:     built-in / ${defaultEmbeddingTarget().model} for new collections (downloaded on first use); `
+    + "add embedding services in the admin panel";
+  const chatLine = "  Chat LLM:      chosen in the admin panel (Chat services); without one, /query is off (retrieve-only)";
   return ["Models:", embeddingLine, chatLine].join("\n");
 }
 
@@ -198,7 +192,7 @@ export async function startServer(input: {
     const startedServer = app.listen(runtimeConfig.port, () => {
       log.log(`RAGStation listening on http://localhost:${runtimeConfig.port}`);
       log.log(formatStartupLinks(runtimeConfig));
-      log.log(formatChatStatus(runtimeConfig));
+      log.log(formatChatStatus());
       if (!existsSync(runtimeConfig.configPath)) {
         log.log(`No config file at ${runtimeConfig.configPath}; using the defaults (and any RAG_* environment variables).`);
       }

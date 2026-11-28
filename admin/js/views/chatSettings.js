@@ -38,8 +38,7 @@ export function describeChatSettings(data) {
     if (!data) return "Chat LLM status unavailable.";
     if (data.source === "none") return "Not configured: Query is disabled (retrieve-only).";
     const service = data.serviceName || data.serviceId || "unknown service";
-    const origin = data.source === "server" ? " (server default)" : "";
-    return `${data.model} via ${service}${origin}`;
+    return `${data.model} via ${service}`;
 }
 
 export function chatServiceName(id) {
@@ -60,7 +59,6 @@ export function renderChatSettings() {
     const sourceLabel = document.getElementById("csSettingsSource");
     sourceLabel.textContent = !data ? "" : {
         tenant: "Your choice",
-        server: "Server default (.env / config)",
         none: "Off: retrieve-only",
     }[data.source] || "";
 
@@ -83,7 +81,7 @@ export function renderChatSettings() {
         statusBox.textContent = status.message;
     }
 
-    // Service choices: every configured chat service (the server one only when .env / config sets it).
+    // Service choices: every chat service added in the panel.
     const select = document.getElementById("csSettingsService");
     const previous = select.value;
     clearNode(select);
@@ -94,7 +92,7 @@ export function renderChatSettings() {
         select.appendChild(option);
     }
     choices.forEach((service) => {
-        const option = createEl("option", "", service.source === "server" ? `${service.name}` : service.name);
+        const option = createEl("option", "", service.name);
         option.value = service.id;
         select.appendChild(option);
     });

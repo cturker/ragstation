@@ -51,7 +51,7 @@ describe("removed config keys", () => {
           "observability.includeDebugTimings",
         ]) assert.match(message, new RegExp(key.replace(".", "\\.")), key);
         assert.match(message, /rateLimit\.maxRequestsPerMinute/);
-        assert.match(message, /RAG_CHAT_MAX_PARALLEL_REQUESTS/);
+        assert.match(message, /admin panel: Chat services/);
         assert.match(message, /Changed in this version/);
         return true;
       },
@@ -70,28 +70,31 @@ describe("removed config keys", () => {
 });
 
 describe("embedding config", () => {
-  it("defaults to the built-in model when the embedding section is missing", () => {
+  it("has only the built-in model's machine settings", () => {
     const resolved = resolveConfig(parseConfig(baseRawConfig), "test.yaml", process.cwd(), { env: {} });
-    assert.equal(resolved.embedding.provider, "builtin");
-    assert.equal(resolved.embedding.model, "onnx-community/embeddinggemma-2-ONNX");
-    assert.equal(resolved.embedding.baseUrl, "");
     assert.ok(resolved.embedding.cacheDir.endsWith("models"));
+    assert.deepEqual(Object.keys(resolved.embedding).sort(), ["builtinThreads", "cacheDir"]);
   });
 
-  it("requires a base URL for openai-compatible and a catalog model for builtin", () => {
-    assert.throws(
-      () => parseConfig({ ...baseRawConfig, embedding: { provider: "openai-compatible", model: "nomic-embed-text" } }),
-      /embedding\.baseUrl/,
-    );
-    assert.throws(
-      () => parseConfig({ ...baseRawConfig, embedding: { provider: "builtin", model: "not-in-catalog" } }),
-      /embedding\.model/,
-    );
-    const external = parseConfig({
-      ...baseRawConfig,
-      embedding: { provider: "openai-compatible", model: "nomic-embed-text", baseUrl: "http://localhost:11434/v1/" },
-    });
-    assert.equal(resolveConfig(external, "test.yaml", process.cwd(), { env: {} }).embedding.baseUrl, "http://localhost:11434/v1");
+  it("refuses the removed server services and names where they went (the admin panel)", () => {
+    const error = (() => {
+      try {
+        parseConfig({
+          ...baseRawConfig,
+          embedding: { provider: "openai-compatible", model: "nomic-embed-text", baseUrl: "http://localhost:11434/v1", maxParallelRequests: 2 },
+          chat: { baseUrl: "http://localhost:11434/v1", model: "gemma3", maxParallelRequests: 2 },
+        });
+      } catch (caught) {
+        return caught as Error;
+      }
+      return null;
+    })();
+    assert.ok(error, "the removed keys are refused");
+    for (const key of ["embedding.provider", "embedding.model", "embedding.baseUrl", "embedding.maxParallelRequests", "chat.baseUrl", "chat.model", "chat.maxParallelRequests"]) {
+      assert.match(error.message, new RegExp(`- ${key.replace(".", "\.")}: removed`), key);
+    }
+    assert.match(error.message, /admin panel: Embedding services/);
+    assert.match(error.message, /admin panel \(Chat services\)/);
   });
 
   it("rejects the removed ollama section instead of silently ignoring it (no backward compatibility)", () => {
@@ -99,19 +102,5 @@ describe("embedding config", () => {
       () => parseConfig({ ...baseRawConfig, ollama: { baseUrl: "http://localhost:11434", embeddingModel: "bge-m3" } }),
       /Invalid config file/,
     );
-  });
-
-  it("reads the embedding API key from RAG_EMBEDDING_API_KEY and never from the YAML", () => {
-    const raw = parseConfig({
-      ...baseRawConfig,
-      embedding: { provider: "openai-compatible", model: "m", baseUrl: "https://api.example.com/v1" },
-    });
-    const resolved = resolveConfig(raw, "test.yaml", process.cwd(), {
-      env: { RAG_EMBEDDING_API_KEY: "env-key" },
-      embeddingApiKeyFilePath: "does-not-exist.secret",
-    });
-    assert.equal(resolved.embedding.apiKey, "env-key");
-    assert.equal(resolved.embedding.apiKeySource, "env");
-    assert.throws(() => parseConfig({ ...baseRawConfig, embedding: { provider: "builtin", apiKey: "x" } }));
   });
 });

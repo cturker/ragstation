@@ -220,14 +220,6 @@ export function createRagRouter(deps: AppDependencies, runtimeConfig: ResolvedCo
     let stream: StageStream | null = null;
     try {
       const context = res.locals.requestContext as RequestContext;
-      // Answer generation is optional; without a chat LLM the API is retrieve-only. The chat LLM is the
-      // tenant's choice (PUT /v1/admin/chat-settings), else the server's (.env / config).
-      // No Retry-After: this is a configuration state, not a transient overload.
-      const chatTarget = await resolveChatTarget({ registry: deps.registry, runtimeConfig, context });
-      if (!isChatTargetReady(chatTarget)) {
-        throw new HttpError(503, "CHAT_NOT_CONFIGURED", chatNotConfiguredMessage(chatTarget));
-      }
-
       const parsed = querySchema.safeParse(req.body);
       if (!parsed.success) {
         throw new HttpError(400, "INVALID_REQUEST_BODY", "Invalid query payload", { issues: parsed.error.issues });
@@ -243,6 +235,13 @@ export function createRagRouter(deps: AppDependencies, runtimeConfig: ResolvedCo
       });
       res.locals.collectionId = collection.id;
       res.locals.physicalCollection = collection.activePhysicalCollection;
+      // Answer generation is optional; without a chat LLM the API is retrieve-only. The chat LLM is the tenant's
+      // choice (admin panel: Chat services). Checked after the collection, so another tenant's collection is
+      // always 403/404. No Retry-After: this is a configuration state, not a transient overload.
+      const chatTarget = await resolveChatTarget({ registry: deps.registry, runtimeConfig, context });
+      if (!isChatTargetReady(chatTarget)) {
+        throw new HttpError(503, "CHAT_NOT_CONFIGURED", chatNotConfiguredMessage(chatTarget));
+      }
       const embedding = await resolveEmbeddingTarget({
         registry: deps.registry,
         runtimeConfig,

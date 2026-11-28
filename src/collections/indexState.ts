@@ -1,7 +1,5 @@
 import type { DistanceMetric } from "../config.js";
-import { isEmbeddingProvider, SERVER_EMBEDDING_SERVICE_ID, type EmbeddingProvider } from "../embeddings/models.js";
-
-export { SERVER_EMBEDDING_SERVICE_ID };
+import { isEmbeddingProvider, type EmbeddingProvider } from "../embeddings/models.js";
 import type { CollectionIndexSnapshot, CollectionIndexState, RagCollection } from "./types.js";
 
 const INDEX_SNAPSHOT_FIELDS = [
@@ -15,7 +13,7 @@ const INDEX_SNAPSHOT_FIELDS = [
 
 /**
  * One value per embedding connection: builtin has no service; an openai-compatible collection names its service
- * ("server" for the one from .env / config). A missing id stays null; it never defaults to "server".
+ * (one added in the admin panel). A missing id stays null.
  */
 export function normalizeEmbeddingServiceId(provider: EmbeddingProvider, serviceId: string | null | undefined): string | null {
   if (provider !== "openai-compatible") return null;

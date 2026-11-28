@@ -62,14 +62,6 @@ export type ServiceKind = {
   /** The label with its article: "an embedding service", "a chat service". */
   labelWithArticle: string;
   codes: { notFound: ApiErrorCode; readOnly: ApiErrorCode; inUse: ApiErrorCode };
-  /** The read-only service from .env / config. */
-  server: {
-    id: string;
-    name: string;
-    connection: () => ServiceConnectionLike | null;
-    readOnlyMessage: string;
-    notConfiguredMessage: string;
-  };
   /** Names no stored service may take (the read-only entries). */
   reservedNames: string[];
   /** Shown in `warnings` while admin auth is off. */
@@ -118,7 +110,6 @@ export function createServiceKindHelpers(kind: ServiceKind, adminAuthEnabled: ()
     const names = (await kind.store.list(context))
       .filter((service) => service.id !== exceptId && same(service.baseUrl))
       .map((service) => `"${service.displayName}"`);
-    if (same(kind.server.connection()?.baseUrl)) names.unshift(`"${kind.server.name}"`);
     return names.length === 0
       ? []
       : [`${baseUrl} is also used by ${names.join(", ")}. That is fine with a different API key; otherwise use the existing service.`];
@@ -137,19 +128,13 @@ export function createServiceKindHelpers(kind: ServiceKind, adminAuthEnabled: ()
   async function requireWritable(context: RequestContext, serviceId: string): Promise<ServiceConnection> {
     const special = kind.specialEntry?.(serviceId);
     if (special) throw new HttpError(409, kind.codes.readOnly, special.readOnlyMessage);
-    if (serviceId === kind.server.id) throw new HttpError(409, kind.codes.readOnly, kind.server.readOnlyMessage);
     const service = await kind.store.get(context, serviceId);
     if (!service) throw notFound(serviceId);
     return service;
   }
 
-  /** The connection of a stored service or of the server service; 404 when there is none. */
+  /** The connection of a stored service; 404 when there is none. */
   async function requireConnection(context: RequestContext, serviceId: string): Promise<{ connection: ServiceConnectionLike; name: string }> {
-    if (serviceId === kind.server.id) {
-      const server = kind.server.connection();
-      if (!server) throw new HttpError(404, kind.codes.notFound, kind.server.notConfiguredMessage);
-      return { connection: server, name: kind.server.name };
-    }
     const service = await kind.store.get(context, serviceId);
     if (!service) throw notFound(serviceId);
     return { connection: kind.connectionOf(service), name: service.displayName };

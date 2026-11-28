@@ -24,9 +24,6 @@ export { redactSecret };
  * do not implement.
  */
 
-export const SERVER_CHAT_SERVICE_ID = "server";
-export const SERVER_CHAT_SERVICE_NAME = "Server (.env / config)";
-
 /** A resolved connection to an OpenAI-compatible chat API. */
 /**
  * The limit of answer generation, stated the same way in the API (server-info), the docs, .env.example
@@ -51,11 +48,10 @@ export type ChatConnection = {
 /**
  * The chat LLM that answers /query for a tenant (see resolveChatTarget in chatServices.ts).
  * - tenant: the tenant chose a chat service and model (PUT /v1/admin/chat-settings);
- * - server: no choice, the chat LLM from .env / config is used;
- * - none: no chat LLM at all (retrieve-only).
+ * - none: no chat LLM (retrieve-only).
  */
 export type ChatTarget = {
-  source: "tenant" | "server" | "none";
+  source: "tenant" | "none";
   serviceId: string | null;
   model: string | null;
   /** null when there is no usable connection: none, or the chosen service is gone (never a fallback). */
@@ -66,38 +62,17 @@ export type ChatTarget = {
 
 export type ReadyChatTarget = ChatTarget & { connection: ChatConnection; model: string };
 
-/** The "server" chat service (chat.baseUrl / RAG_CHAT_BASE_URL), or null when none is configured. */
-export function serverChatConnection(runtimeConfig: ResolvedConfig): ChatConnection | null {
-  const chat = runtimeConfig.chat;
-  if (!chat.baseUrl) return null;
-  return {
-    serviceId: SERVER_CHAT_SERVICE_ID,
-    baseUrl: chat.baseUrl,
-    apiKey: chat.apiKey,
-    maxParallelRequests: chat.maxParallelRequests,
-    version: `config:${chat.apiKeySource}`,
-  };
-}
-
-/** The chat LLM from .env / config, used when the tenant has not chosen one. */
-export function serverChatTarget(runtimeConfig: ResolvedConfig): ChatTarget {
-  if (!runtimeConfig.chat.enabled) {
-    return { source: "none", serviceId: null, model: null, connection: null };
-  }
-  return {
-    source: "server",
-    serviceId: SERVER_CHAT_SERVICE_ID,
-    model: runtimeConfig.chat.model,
-    connection: serverChatConnection(runtimeConfig),
-  };
+/** No chat LLM: /query answers 503 CHAT_NOT_CONFIGURED (retrieve-only). */
+export function noChatTarget(): ChatTarget {
+  return { source: "none", serviceId: null, model: null, connection: null };
 }
 
 export function isChatTargetReady(target: ChatTarget): target is ReadyChatTarget {
   return Boolean(target.connection && target.model);
 }
 
-export const CHAT_SETUP_HINT = "choose a chat service and model with PUT /v1/admin/chat-settings (admin panel: Chat services), "
-  + "or set RAG_CHAT_BASE_URL and RAG_CHAT_MODEL.";
+export const CHAT_SETUP_HINT = "add a chat service and choose it with a model in the admin panel (Chat services), "
+  + "or with POST /v1/admin/chat-services and PUT /v1/admin/chat-settings.";
 
 /** The CHAT_NOT_CONFIGURED message for a target that cannot generate. */
 export function chatNotConfiguredMessage(target: ChatTarget): string {
@@ -111,9 +86,9 @@ export function createChatModel(
   runtimeConfig: ResolvedConfig,
   options: { fetch?: FetchLike; target?: ChatTarget } = {},
 ): ChatOpenAICompletions {
-  const target = options.target ?? serverChatTarget(runtimeConfig);
+  const target = options.target ?? noChatTarget();
   if (!isChatTargetReady(target)) {
-    throw new Error(target.connectionError ?? "Chat LLM is not configured (chat.baseUrl and chat.model are required).");
+    throw new Error(target.connectionError ?? "No chat LLM is chosen (admin panel: Chat services).");
   }
   const chat = runtimeConfig.chat;
   const baseFetch = options.fetch ?? fetch;
@@ -132,7 +107,7 @@ export function createChatModel(
     // LangChain's default 6 retries, and never wait longer than a RAG request may take.
     maxRetries: 1,
     timeout: runtimeConfig.ragTimeoutMs,
-    // Model parameters are only sent when set explicitly in config; otherwise the provider defaults apply.
+    // Model parameters are only sent when set (admin panel: Settings); otherwise the provider defaults apply.
     ...(chat.temperature !== undefined ? { temperature: chat.temperature } : {}),
     ...(chat.maxTokens !== undefined ? { maxTokens: chat.maxTokens } : {}),
   });
@@ -156,11 +131,9 @@ export async function checkChatProvider(
   runtimeConfig: ResolvedConfig,
   options: { fetch?: FetchLike; useCache?: boolean; target?: ChatTarget } = {},
 ): Promise<ChatProviderStatus> {
-  const target = options.target ?? serverChatTarget(runtimeConfig);
+  const target = options.target ?? noChatTarget();
   if (!isChatTargetReady(target)) {
-    const status = target.source === "none"
-      ? notConfiguredStatus(runtimeConfig.chat.baseUrl, runtimeConfig.chat.model)
-      : notConfiguredStatus(target.connection?.baseUrl ?? "", target.model ?? "");
+    const status = notConfiguredStatus(target.connection?.baseUrl ?? "", target.model ?? "");
     return target.connectionError ? { ...status, error: target.connectionError } : status;
   }
 

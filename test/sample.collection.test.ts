@@ -52,7 +52,7 @@ describe("first-run sample collection", () => {
       projectRoot,
       uploadsDir: path.join(projectRoot, "data", "collections"),
       sampleCollectionEnabled: true,
-      embedding: { ...config.embedding, provider: "builtin", model: DEFAULT_BUILTIN_EMBEDDING_MODEL, baseUrl: "" },
+      embedding: { ...config.embedding },
     };
   });
 
@@ -114,22 +114,17 @@ describe("first-run sample collection", () => {
     const result = await ensureSampleCollection({
       registry,
       jobRunner: recordingRunner(started),
-      runtimeConfig: {
-        ...runtimeConfig,
-        embedding: { ...runtimeConfig.embedding, provider: "openai-compatible", model: "nomic-embed-text", baseUrl: "http://embed.test/v1" },
-      },
+      runtimeConfig,
       log: silentLog,
-      checkEmbedding: async () => ({
-        provider: "openai-compatible",
-        model: "nomic-embed-text",
+      // The built-in model cannot be used here (for example an unsupported model in a test double).
+      checkEmbedding: async (_runtimeConfig, target) => ({
+        provider: "builtin",
+        model: target.model,
         configured: true,
-        supported: true,
-        reachable: false,
-        authOk: false,
-        modelListed: "unknown",
+        supported: false,
         ok: false,
         latencyMs: 1,
-        error: "connect ECONNREFUSED",
+        error: "not available",
       }),
     });
 

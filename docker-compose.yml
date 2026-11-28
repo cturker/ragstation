@@ -16,20 +16,10 @@
 # Settings go in a .env file next to this file (.env.example in the repository lists them):
 #   BACKEND_HOST_PORT / CHROMA_HOST_PORT   host ports (default 3010 / 8000)
 #
-# Embedding services: add them in the admin panel (Embedding services) without editing this file or
-# restarting. The variables below define the read-only "server" service and the default for NEW collections:
-#   built-in (default):    nothing to set
-#   Ollama on the host:    RAG_EMBEDDING_PROVIDER=openai-compatible
-#                          RAG_EMBEDDING_BASE_URL=http://host.docker.internal:11434/v1
-#                          RAG_EMBEDDING_MODEL=embeddinggemma-2:270m
-#   cloud provider:        RAG_EMBEDDING_PROVIDER=openai-compatible  RAG_EMBEDDING_BASE_URL=https://api.openai.com/v1
-#                          RAG_EMBEDDING_MODEL=text-embedding-3-small  RAG_EMBEDDING_API_KEY=...
-#
-# Answer generation (/query) is optional; without it the backend is retrieve-only. Enable it in the admin
-# panel (Chat services: add a service, then choose it and a model) without editing this file or restarting.
-# The variables below define the read-only "server" chat service, used until another one is chosen:
-#   Ollama on the host:    RAG_CHAT_BASE_URL=http://host.docker.internal:11434/v1  RAG_CHAT_MODEL=gemma3:4b
-#   cloud provider:        RAG_CHAT_BASE_URL=https://api.openai.com/v1  RAG_CHAT_MODEL=gpt-4o-mini  RAG_CHAT_API_KEY=...
+# Embedding and chat services (Ollama, OpenAI, ...) are added in the admin panel (Embedding services, Chat services),
+# without editing this file or restarting. New collections use the built-in model unless they name a service.
+# Answer generation (/query) is optional: choose a chat service and a model under Chat services. From a container,
+# Ollama on the host is http://host.docker.internal:11434/v1.
 
 services:
   chroma:
@@ -47,20 +37,8 @@ services:
       - "${BACKEND_HOST_PORT:-3010}:3010"
     environment:
       RAG_CHROMA_URL: http://chroma:8000
-      # Embedding default for new collections (empty = the config file's default: built-in).
-      RAG_EMBEDDING_PROVIDER: ${RAG_EMBEDDING_PROVIDER:-}
-      RAG_EMBEDDING_MODEL: ${RAG_EMBEDDING_MODEL:-}
-      RAG_EMBEDDING_BASE_URL: ${RAG_EMBEDDING_BASE_URL:-}
-      RAG_EMBEDDING_API_KEY: ${RAG_EMBEDDING_API_KEY:-}
-      RAG_EMBEDDING_MAX_PARALLEL_REQUESTS: ${RAG_EMBEDDING_MAX_PARALLEL_REQUESTS:-}
+      # CPU threads of the built-in embedding model (empty or 0 = automatic).
       RAG_EMBEDDING_BUILTIN_THREADS: ${RAG_EMBEDDING_BUILTIN_THREADS:-}
-      # Optional chat LLM for /query (any OpenAI-compatible API). Empty = retrieve-only.
-      RAG_CHAT_BASE_URL: ${RAG_CHAT_BASE_URL:-}
-      RAG_CHAT_MODEL: ${RAG_CHAT_MODEL:-}
-      RAG_CHAT_API_KEY: ${RAG_CHAT_API_KEY:-}
-      # Answers that LLM server generates at once (default 1). The LLM runs outside RAGStation: it decides how many
-      # answers are generated at once and how fast; RAGStation sends at most this many and queues the rest.
-      RAG_CHAT_MAX_PARALLEL_REQUESTS: ${RAG_CHAT_MAX_PARALLEL_REQUESTS:-}
       # Server-wide limits (every tenant): queue wait before 503 (ms), index jobs at once, requests per minute (0 = off).
       RAG_QUEUE_TIMEOUT_MS: ${RAG_QUEUE_TIMEOUT_MS:-}
       RAG_MAX_CONCURRENT_INDEX_JOBS: ${RAG_MAX_CONCURRENT_INDEX_JOBS:-}
@@ -79,8 +57,8 @@ services:
       # Built-in embedding models, downloaded once on the first indexing and kept across restarts.
       - ./models:/app/models
       # Optional config (config/rag.config.yaml); an empty or missing folder means the defaults.
-      # chroma.url is always overridden above; non-empty RAG_EMBEDDING_* / RAG_CHAT_* values override the
-      # file too. Inside the container localhost is the container itself: use host.docker.internal.
+      # chroma.url is always overridden above. Inside the container localhost is the container itself:
+      # use host.docker.internal.
       - ./config:/app/config:ro
     extra_hosts:
       - "host.docker.internal:host-gateway"

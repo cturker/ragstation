@@ -4,7 +4,6 @@ import path from "node:path";
 import type { CollectionRegistry, RequestContext } from "../collections/types.js";
 import type { ResolvedConfig } from "../config.js";
 import { checkUploadName, collectionFolder } from "../documents/collectionFiles.js";
-import { SERVER_EMBEDDING_SERVICE_ID } from "../embeddings/models.js";
 import { buildCreateCollectionInput } from "../http/collectionValidation.js";
 import { assertEmbeddingAvailable } from "../http/modelAvailability.js";
 import type { IndexJobRunner } from "../indexing/jobRunner.js";
@@ -67,8 +66,8 @@ export async function ensureSampleCollection(input: {
   const collection = await registry.createCollection(SAMPLE_CONTEXT, buildCreateCollectionInput({
     displayName: SAMPLE_COLLECTION_NAME,
     description: "English documents about this backend and how RAG works. Created on the first start; delete it any time.",
-    // The default embedding comes from .env / config, so an external default is the "server" service.
-    ...(runtimeConfig.embedding.provider === "openai-compatible" ? { embeddingServiceId: SERVER_EMBEDDING_SERVICE_ID } : {}),
+    // The built-in model: it needs no setup, so the sample works on the very first start.
+    embeddingProvider: "builtin",
   }, runtimeConfig));
 
   // The collection exists now, and an existing collection stops every later start from trying again. So a failed

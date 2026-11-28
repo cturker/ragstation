@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { retrieveSources, RagQueryError, checkChromaHealth } from "../../src/rag.js";
 import { config } from "../../src/config.js";
+import { defaultEmbeddingTarget } from "../../src/embeddings/index.js";
 import { createPhysicalChromaCollection, deletePhysicalChromaCollection } from "../../src/collections/chromaCollections.js";
 import { randomUUID } from "node:crypto";
 
@@ -24,8 +25,8 @@ describe("rag core", () => {
       await retrieveSources("test question", { 
         collectionName: missingCollectionName,
         runtimeConfig: config,
-        embeddingProvider: config.embedding.provider,
-        embeddingModel: config.embedding.model,
+        embeddingProvider: defaultEmbeddingTarget().provider,
+        embeddingModel: defaultEmbeddingTarget().model,
       });
       assert.fail("Should have thrown an error");
     } catch (error) {

@@ -32,7 +32,7 @@ const openaiInput = (extra: Partial<CreateCollectionInput> = {}): CreateCollecti
   displayName: "External",
   embeddingProvider: "openai-compatible",
   embeddingModel: "bge-m3",
-  embeddingServiceId: "server",
+  embeddingServiceId: "ollama-default",
   distanceMetric: "l2",
   chunkSize: 500,
   chunkOverlap: 100,
@@ -89,12 +89,12 @@ describe("embedding services in the registry", () => {
     assert.deepEqual(await registry.listEmbeddingServices(tenantA), []);
   });
 
-  it("finds the collections that use a service, 'server' included", async () => {
+  it("finds the collections that use a service", async () => {
     const registry = createSqliteCollectionRegistry({ dbPath: ":memory:" });
     const service = await registry.createEmbeddingService(tenantA, { displayName: "OpenAI", baseUrl: "https://api.openai.com/v1" });
     const withService = await registry.createCollection(tenantA, openaiInput({ displayName: "Uses service", embeddingServiceId: service.id }));
-    const viaServer = await registry.createCollection(tenantA, openaiInput({ displayName: "Server" }));
-    // An openai-compatible collection always names its service; none means none, never "server".
+    const viaServer = await registry.createCollection(tenantA, openaiInput({ displayName: "Other service" }));
+    // An openai-compatible collection always names its service; none means none.
     await assert.rejects(
       registry.createCollection(tenantA, openaiInput({ displayName: "No service", embeddingServiceId: undefined })),
       /needs an embeddingServiceId/,
@@ -102,9 +102,9 @@ describe("embedding services in the registry", () => {
     await registry.createCollection(tenantA, openaiInput({ displayName: "Builtin", embeddingProvider: "builtin", embeddingModel: "m" }));
 
     assert.equal(withService.embeddingServiceId, service.id);
-    assert.equal(viaServer.embeddingServiceId, "server");
+    assert.equal(viaServer.embeddingServiceId, "ollama-default");
     assert.deepEqual((await registry.listCollectionsUsingEmbeddingService(tenantA, service.id)).map((c) => c.id), [withService.id]);
-    assert.deepEqual((await registry.listCollectionsUsingEmbeddingService(tenantA, "server")).map((c) => c.id), [viaServer.id]);
+    assert.deepEqual((await registry.listCollectionsUsingEmbeddingService(tenantA, "ollama-default")).map((c) => c.id), [viaServer.id]);
     assert.deepEqual(await registry.listCollectionsUsingEmbeddingService(tenantB, service.id), []);
 
     // The active embedding also counts: switching a collection away keeps the old service in use until re-index.
@@ -125,16 +125,15 @@ describe("embedding services in the registry", () => {
     assert.equal(indexed?.indexState?.status, "synced");
 
     // Switching the service needs a re-index, like switching the model.
-    await registry.updateCollection(tenantA, collection.id, { embeddingServiceId: "server" });
+    await registry.updateCollection(tenantA, collection.id, { embeddingServiceId: "ollama-default" });
     const switched = await registry.getVisibleCollection(tenantA, collection.id);
     assert.equal(switched?.indexState?.status, "reindex_required");
     assert.deepEqual(switched?.indexState?.changedFields, ["embeddingServiceId"]);
   });
 
-  it("normalizes service ids: builtin has none, a missing id stays missing (never 'server')", () => {
+  it("normalizes service ids: builtin has none, a missing id stays missing", () => {
     assert.equal(normalizeEmbeddingServiceId("builtin", "anything"), null);
     assert.equal(normalizeEmbeddingServiceId("openai-compatible", undefined), null);
-    assert.equal(normalizeEmbeddingServiceId("openai-compatible", "server"), "server");
     assert.equal(normalizeEmbeddingServiceId("openai-compatible", "ollama-1"), "ollama-1");
     const parsed = parseCollectionIndexSnapshot({
       distanceMetric: "l2",
@@ -156,7 +155,7 @@ describe("embedding services in the registry", () => {
 describe("embedding service connections", () => {
   const runtimeConfig: ResolvedConfig = {
     ...config,
-    embedding: { ...config.embedding, provider: "builtin", baseUrl: "http://server.test/v1", apiKey: "server-key", apiKeySource: "env" },
+    embedding: { ...config.embedding },
   };
 
   afterEach(() => {
@@ -179,15 +178,16 @@ describe("embedding service connections", () => {
     }) as typeof fetch;
   }
 
-  it("resolves 'server', a stored service, and a missing service (never falling back to 'server')", async () => {
+  it("resolves a stored service and a missing one (never another service)", async () => {
     const registry = createSqliteCollectionRegistry({ dbPath: ":memory:" });
     const service = await registry.createEmbeddingService(tenantA, { displayName: "OpenAI", baseUrl: "https://api.openai.test/v1", apiKey: "sk-service" });
 
+    // "server" is not a service any more: like any unknown id, it has no connection.
     const server = await resolveEmbeddingTarget({ registry, runtimeConfig, context: tenantA, target: { provider: "openai-compatible", model: "m", serviceId: "server" } });
-    assert.equal(server.serviceId, "server");
-    assert.equal(server.connection?.baseUrl, "http://server.test/v1");
+    assert.equal(server.connection, null);
+    assert.match(server.connectionError ?? "", /does not exist/);
 
-    // No service id: no connection (and no silent "server").
+    // No service id: no connection.
     const none = await resolveEmbeddingTarget({ registry, runtimeConfig, context: tenantA, target: { provider: "openai-compatible", model: "m" } });
     assert.equal(none.connection, null);
     assert.equal(connectionForTarget(runtimeConfig, { provider: "openai-compatible", model: "m" }), null);
@@ -204,30 +204,15 @@ describe("embedding service connections", () => {
     assert.equal(status.configured, false);
     assert.match(status.error ?? "", /does not exist/);
 
-    // An unresolved named service is never sent to "server" either.
+    // An unresolved target has no connection.
     assert.equal(connectionForTarget(runtimeConfig, { provider: "openai-compatible", model: "m", serviceId: service.id }), null);
 
     const builtin = await resolveEmbeddingTarget({ registry, runtimeConfig, context: tenantA, target: { provider: "builtin", model: "x", serviceId: service.id } });
     assert.equal(builtin.connection, undefined);
   });
 
-  it("treats an openai-compatible default embedding as the 'server' service (readiness and onboarding checks)", async () => {
-    const openaiDefault: ResolvedConfig = {
-      ...runtimeConfig,
-      embedding: { ...runtimeConfig.embedding, provider: "openai-compatible", model: "bge-m3" },
-    };
-    const target = defaultEmbeddingTarget(openaiDefault);
-    assert.equal(target.serviceId, "server");
-    assert.equal(connectionForTarget(openaiDefault, target)?.baseUrl, "http://server.test/v1");
-
-    const requests: Array<{ url: string; auth: string | null; redirect?: RequestInit["redirect"] }> = [];
-    const status = await checkEmbeddingTarget(openaiDefault, target, { fetch: recordingFetch(requests), useCache: false });
-    assert.equal(status.configured, true);
-    assert.equal(status.ok, true);
-    assert.deepEqual(requests.map((request) => request.url), ["http://server.test/v1/models"]);
-
-    // A built-in default carries no service.
-    assert.equal(defaultEmbeddingTarget(runtimeConfig).serviceId, undefined);
+  it("uses the built-in model for a new collection that names no embedding", () => {
+    assert.deepEqual(defaultEmbeddingTarget(), { provider: "builtin", model: "onnx-community/embeddinggemma-2-ONNX" });
   });
 
   it("embeds and checks through the service's own URL and key, without following redirects", async () => {
@@ -299,7 +284,6 @@ describe("embedding services API", () => {
   });
 
   async function start(options: {
-    serverBaseUrl?: string;
     adminAuth?: ReturnType<typeof createAdminAuthService>;
     authConfig?: any;
     ragHandlers?: any;
@@ -309,7 +293,7 @@ describe("embedding services API", () => {
       ...config,
       rateLimitEnabled: false,
       adminAuth: options.authConfig ?? { ...config.adminAuth, enabled: false },
-      embedding: { ...config.embedding, provider: "builtin", baseUrl: options.serverBaseUrl ?? "", apiKey: undefined, apiKeySource: "none" },
+      embedding: { ...config.embedding },
     };
     const app = createApp({
       runtimeConfig,
@@ -374,12 +358,12 @@ describe("embedding services API", () => {
   }
 
   it("manages services over the API and never returns an API key", async () => {
-    await start({ serverBaseUrl: "http://server.test/v1" });
+    await start();
     const initial = await call("GET", "/v1/admin/embedding-services");
     assert.equal(initial.status, 200);
+    // Only the built-in model is listed read-only; no service comes from .env / config.
     assert.deepEqual(initial.body.services.map((s: any) => [s.id, s.source, s.readOnly, s.configured]), [
       ["builtin", "builtin", true, true],
-      ["server", "server", true, true],
     ]);
     assert.equal(initial.body.warnings.length, 1, "auth is off: the API warns every client");
 
@@ -391,7 +375,7 @@ describe("embedding services API", () => {
 
     assert.equal((await call("POST", "/v1/admin/embedding-services", { name: "openai", baseUrl: "http://x.test" })).status, 400, "names are unique per tenant");
     assert.equal((await call("POST", "/v1/admin/embedding-services", { name: "Bad", baseUrl: "ftp://x.test" })).status, 400);
-    assert.equal((await call("PATCH", "/v1/admin/embedding-services/server", { name: "x" })).body.code, "EMBEDDING_SERVICE_READ_ONLY");
+    assert.equal((await call("PATCH", "/v1/admin/embedding-services/server", { name: "x" })).body.code, "EMBEDDING_SERVICE_NOT_FOUND");
     assert.equal((await call("DELETE", "/v1/admin/embedding-services/nope")).body.code, "EMBEDDING_SERVICE_NOT_FOUND");
 
     const cleared = await call("PATCH", `/v1/admin/embedding-services/${id}`, { name: "OpenAI cloud", apiKey: null });
@@ -413,12 +397,8 @@ describe("embedding services API", () => {
     assert.equal(bodies.some((text) => /"apiKey"\s*:/.test(text)), false, "no response has an apiKey field");
   });
 
-  it("validates and returns maxParallelRequests (1-64, default 1); the server row names its env variable", async () => {
-    await start({ serverBaseUrl: "http://server.test/v1" });
-    const initial = await call("GET", "/v1/admin/embedding-services");
-    const server = initial.body.services.find((s: any) => s.id === "server");
-    assert.equal(server.maxParallelRequests, 1);
-    assert.equal(server.maxParallelRequestsEnv, "RAG_EMBEDDING_MAX_PARALLEL_REQUESTS");
+  it("validates and returns maxParallelRequests (1-64, default 1)", async () => {
+    await start();
     const created = await call("POST", "/v1/admin/embedding-services", { name: "Ollama", baseUrl: "http://ollama.test/v1" });
     assert.equal(created.status, 201);
     assert.equal(created.body.service.maxParallelRequests, 1);
@@ -442,7 +422,7 @@ describe("embedding services API", () => {
     // Clients learn the default from the API instead of re-implementing the rule.
     assert.equal((await call("GET", "/v1/admin/models")).body.defaultEmbeddingServiceId, one);
 
-    // No server service configured and exactly one stored service: the server picks it.
+    // Exactly one stored service: the server picks it.
     const auto = await call("POST", "/v1/admin/collections", { displayName: "Auto", embeddingProvider: "openai-compatible", embeddingModel: "bge-m3" });
     assert.equal(auto.status, 201);
     assert.equal(auto.body.collection.embeddingServiceId, one);
@@ -486,12 +466,13 @@ describe("embedding services API", () => {
   });
 
   it("answers 400, never 500, when an update would leave an openai-compatible collection without a service", async () => {
-    const registry = await start({ serverBaseUrl: "http://server.test/v1" });
+    const registry = await start();
+    const service = (await call("POST", "/v1/admin/embedding-services", { name: "Ollama", baseUrl: "http://ollama.test/v1" })).body.service.id;
     const created = await call("POST", "/v1/admin/collections", {
-      displayName: "On the server service",
+      displayName: "On a service",
       embeddingProvider: "openai-compatible",
       embeddingModel: "m",
-      embeddingServiceId: "server",
+      embeddingServiceId: service,
     });
     assert.equal(created.status, 201);
     // A collection whose stored service id is missing (the registry guard would otherwise throw a plain Error).
@@ -507,15 +488,6 @@ describe("embedding services API", () => {
     assert.equal(patched.status, 400);
     assert.equal(patched.body.code, "INVALID_REQUEST_BODY");
     assert.match(patched.body.message, /embeddingServiceId/);
-  });
-
-  it("reports the server service as the default when .env / config sets one", async () => {
-    await start({ serverBaseUrl: "http://server.test/v1" });
-    await call("POST", "/v1/admin/embedding-services", { name: "Ollama", baseUrl: "http://ollama.test/v1" });
-    await call("POST", "/v1/admin/embedding-services", { name: "Second", baseUrl: "http://second.test/v1" });
-    assert.equal((await call("GET", "/v1/admin/models")).body.defaultEmbeddingServiceId, "server");
-    const created = await call("POST", "/v1/admin/collections", { displayName: "Auto", embeddingProvider: "openai-compatible", embeddingModel: "bge-m3" });
-    assert.equal(created.body.collection.embeddingServiceId, "server");
   });
 
   it("lists the built-in model read-only, with its models and the collections that use it", async () => {
@@ -545,17 +517,17 @@ describe("embedding services API", () => {
   });
 
   it("warns, without refusing, when another service already uses the same URL", async () => {
-    await start({ serverBaseUrl: "http://host.docker.internal:11434/v1" });
-    const sameAsServer = await call("POST", "/v1/admin/embedding-services", { name: "Ollama", baseUrl: "http://HOST.docker.internal:11434/v1/" });
-    assert.equal(sameAsServer.status, 201);
-    assert.ok(sameAsServer.body.warnings.some((warning: string) => warning.includes('"Server (.env / config)"')));
+    await start();
+    const first = await call("POST", "/v1/admin/embedding-services", { name: "Ollama", baseUrl: "http://HOST.docker.internal:11434/v1/" });
+    assert.equal(first.status, 201);
+    assert.equal(first.body.warnings.some((warning: string) => warning.includes("also used by")), false);
 
     const other = await call("POST", "/v1/admin/embedding-services", { name: "Cloud", baseUrl: "https://cloud.test/v1" });
     assert.equal(other.body.warnings.some((warning: string) => warning.includes("also used by")), false);
 
     const moved = await call("PATCH", `/v1/admin/embedding-services/${other.body.service.id}`, { baseUrl: "http://host.docker.internal:11434/v1" });
     assert.equal(moved.status, 200);
-    assert.ok(moved.body.warnings.some((warning: string) => warning.includes('"Ollama"') && warning.includes('"Server (.env / config)"')));
+    assert.ok(moved.body.warnings.some((warning: string) => warning.includes('also used by "Ollama"')));
     // Renaming alone does not repeat the warning; a service never warns about itself.
     const renamed = await call("PATCH", `/v1/admin/embedding-services/${other.body.service.id}`, { name: "Cloud 2" });
     assert.equal(renamed.body.warnings.some((warning: string) => warning.includes("also used by")), false);

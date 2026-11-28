@@ -1,7 +1,4 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile, mkdir } from "node:fs/promises";
-import os from "node:os";
-import path from "node:path";
 import { describe, it, beforeEach } from "node:test";
 import { HumanMessage } from "@langchain/core/messages";
 import {
@@ -9,7 +6,9 @@ import {
   classifyChatError,
   clearChatProviderCache,
   createChatModel,
+  noChatTarget,
   redactSecret,
+  type ChatTarget,
 } from "../src/chat.js";
 import { config, parseConfig, resolveConfig, type ResolvedConfig } from "../src/config.js";
 import { Semaphore } from "../src/http/semaphore.js";
@@ -30,20 +29,22 @@ const baseRawConfig = {
   readiness: { timeoutMs: 30000, embeddingProbeText: "Merhaba" },
 };
 
+/** The model parameters (admin panel: Settings); the chat LLM itself is the target's chat service. */
 function chatConfig(chat: Partial<ResolvedConfig["chat"]> = {}): ResolvedConfig {
+  return { ...config, chat: { temperature: undefined, maxTokens: undefined, maxContextTokens: undefined, ...chat } };
+}
+
+/** A chat service chosen in the admin panel, with a model. */
+function chatTarget(overrides: { model?: string; apiKey?: string | undefined } = {}): ChatTarget {
   return {
-    ...config,
-    chat: {
-      enabled: true,
+    source: "tenant",
+    serviceId: "llm-1",
+    model: overrides.model ?? "test-model",
+    connection: {
+      serviceId: "llm-1",
       baseUrl: "http://chat.test/v1",
-      model: "test-model",
-      apiKey: "secret-key-123",
-      apiKeySource: "env",
-      maxParallelRequests: 1,
-      temperature: undefined,
-      maxTokens: undefined,
-      maxContextTokens: undefined,
-      ...chat,
+      apiKey: "apiKey" in overrides ? overrides.apiKey : "secret-key-123",
+      version: "v1",
     },
   };
 }
@@ -68,64 +69,18 @@ function completionFetch(captured: Captured[]): typeof fetch {
 }
 
 describe("chat config", () => {
-  it("is disabled when the chat section is missing or empty", () => {
-    const missing = resolveConfig(parseConfig(baseRawConfig), "test.yaml", process.cwd(), { env: {} });
-    assert.equal(missing.chat.enabled, false);
-
-    const empty = resolveConfig(parseConfig({ ...baseRawConfig, chat: { baseUrl: "", model: "" } }), "test.yaml", process.cwd(), { env: {} });
-    assert.equal(empty.chat.enabled, false);
-
-    const onlyUrl = resolveConfig(parseConfig({ ...baseRawConfig, chat: { baseUrl: "http://x/v1", model: "" } }), "test.yaml", process.cwd(), { env: {} });
-    assert.equal(onlyUrl.chat.enabled, false);
-  });
-
-  it("is enabled with a base URL and a model, strips a trailing slash and sends no model parameters by default", () => {
-    const resolved = resolveConfig(
-      parseConfig({ ...baseRawConfig, chat: { baseUrl: "http://localhost:11434/v1/", model: "gemma3:4b" } }),
-      "test.yaml",
-      process.cwd(),
-      { env: {}, chatApiKeyFilePath: "does-not-exist.secret" },
-    );
-
-    assert.equal(resolved.chat.enabled, true);
-    assert.equal(resolved.chat.baseUrl, "http://localhost:11434/v1");
-    assert.equal(resolved.chat.temperature, undefined);
-    assert.equal(resolved.chat.maxTokens, undefined);
-    assert.equal(resolved.chat.maxContextTokens, undefined);
-    assert.equal(resolved.chat.apiKeySource, "none");
-  });
-
-  it("rejects a base URL that is neither empty nor a URL", () => {
-    assert.throws(() => parseConfig({ ...baseRawConfig, chat: { baseUrl: "localhost", model: "m" } }), /chat\.baseUrl/);
-  });
-
-  it("reads the API key from RAG_CHAT_API_KEY first, then the local secret file, never from the YAML", async () => {
-    const dir = await mkdtemp(path.join(os.tmpdir(), "rag-chat-key-"));
-    try {
-      await mkdir(path.join(dir, ".local"), { recursive: true });
-      await writeFile(path.join(dir, ".local", "rag_chat_api_key.secret"), "file-key\n");
-      const raw = parseConfig({ ...baseRawConfig, chat: { baseUrl: "https://api.example.com/v1", model: "m" } });
-
-      const fromEnv = resolveConfig(raw, "test.yaml", dir, { env: { RAG_CHAT_API_KEY: "env-key" } });
-      assert.equal(fromEnv.chat.apiKey, "env-key");
-      assert.equal(fromEnv.chat.apiKeySource, "env");
-
-      const fromFile = resolveConfig(raw, "test.yaml", dir, { env: {} });
-      assert.equal(fromFile.chat.apiKey, "file-key");
-      assert.equal(fromFile.chat.apiKeySource, "file");
-
-      assert.throws(() => parseConfig({ ...baseRawConfig, chat: { baseUrl: "https://a/v1", model: "m", apiKey: "x" } }));
-    } finally {
-      await rm(dir, { recursive: true, force: true });
-    }
+  it("has only the model parameters, none set by default (the provider's defaults apply)", () => {
+    const resolved = resolveConfig(parseConfig(baseRawConfig), "test.yaml", process.cwd(), { env: {} });
+    assert.deepEqual(resolved.chat, { temperature: undefined, maxTokens: undefined, maxContextTokens: undefined });
+    assert.throws(() => parseConfig({ ...baseRawConfig, chat: { apiKey: "x" } }));
   });
 });
 
 describe("createChatModel", () => {
   it("calls /chat/completions without temperature or max tokens unless they are configured", async () => {
     const captured: Captured[] = [];
-    await createChatModel(chatConfig(), { fetch: completionFetch(captured) }).invoke([new HumanMessage("q")]);
-    await createChatModel(chatConfig({ temperature: 0.2, maxTokens: 64 }), { fetch: completionFetch(captured) })
+    await createChatModel(chatConfig(), { fetch: completionFetch(captured), target: chatTarget() }).invoke([new HumanMessage("q")]);
+    await createChatModel(chatConfig({ temperature: 0.2, maxTokens: 64 }), { fetch: completionFetch(captured), target: chatTarget() })
       .invoke([new HumanMessage("q")]);
 
     assert.equal(captured[0].url, "http://chat.test/v1/chat/completions");
@@ -141,18 +96,19 @@ describe("createChatModel", () => {
 
   it("stays on chat completions for model names that ChatOpenAI would route to the Responses API", async () => {
     const captured: Captured[] = [];
-    await createChatModel(chatConfig({ model: "gpt-5.5-pro-codex" }), { fetch: completionFetch(captured) })
+    await createChatModel(chatConfig(), { fetch: completionFetch(captured), target: chatTarget({ model: "gpt-5.5-pro-codex" }) })
       .invoke([new HumanMessage("q")]);
     assert.equal(captured[0].url, "http://chat.test/v1/chat/completions");
   });
 
   it("uses a placeholder key for local servers and refuses to build without configuration", async () => {
     const captured: Captured[] = [];
-    await createChatModel(chatConfig({ apiKey: undefined, apiKeySource: "none" }), { fetch: completionFetch(captured) })
+    await createChatModel(chatConfig(), { fetch: completionFetch(captured), target: chatTarget({ apiKey: undefined }) })
       .invoke([new HumanMessage("q")]);
     assert.equal(captured[0].headers.authorization, "Bearer not-needed");
 
-    assert.throws(() => createChatModel(chatConfig({ enabled: false })), /not configured/);
+    assert.throws(() => createChatModel(chatConfig(), { target: noChatTarget() }), /No chat LLM is chosen/);
+    assert.throws(() => createChatModel(chatConfig()), /No chat LLM is chosen/);
   });
 });
 
@@ -168,7 +124,7 @@ describe("checkChatProvider", () => {
 
   it("makes no request when chat is not configured", async () => {
     const calls: Captured[] = [];
-    const status = await checkChatProvider(chatConfig({ enabled: false, baseUrl: "", model: "" }), { fetch: jsonFetch(200, {}, calls) });
+    const status = await checkChatProvider(chatConfig(), { fetch: jsonFetch(200, {}, calls), target: noChatTarget() });
     assert.equal(status.configured, false);
     assert.equal(status.ok, false);
     assert.equal(calls.length, 0);
@@ -176,7 +132,8 @@ describe("checkChatProvider", () => {
 
   it("checks GET /models with the API key and reports whether the model is offered", async () => {
     const calls: Captured[] = [];
-    const listed = await checkChatProvider(chatConfig({ model: "gemma3:4b" }), {
+    const listed = await checkChatProvider(chatConfig(), {
+      target: chatTarget({ model: "gemma3:4b" }),
       fetch: jsonFetch(200, { data: [{ id: "gemma3:4b" }, { id: "other" }] }, calls),
     });
     assert.equal(calls[0].url, "http://chat.test/v1/models");
@@ -185,23 +142,23 @@ describe("checkChatProvider", () => {
     assert.equal(listed.modelListed, true);
 
     clearChatProviderCache();
-    const latest = await checkChatProvider(chatConfig({ model: "gemma3" }), { fetch: jsonFetch(200, { data: [{ id: "gemma3:latest" }] }, []) });
+    const latest = await checkChatProvider(chatConfig(), { target: chatTarget({ model: "gemma3" }), fetch: jsonFetch(200, { data: [{ id: "gemma3:latest" }] }, []) });
     assert.equal(latest.modelListed, true);
 
     clearChatProviderCache();
-    const missing = await checkChatProvider(chatConfig({ model: "absent" }), { fetch: jsonFetch(200, { data: [{ id: "other" }] }, []) });
+    const missing = await checkChatProvider(chatConfig(), { target: chatTarget({ model: "absent" }), fetch: jsonFetch(200, { data: [{ id: "other" }] }, []) });
     assert.equal(missing.ok, false);
     assert.equal(missing.modelListed, false);
     assert.deepEqual(missing.availableModels, ["other"]);
   });
 
   it("separates rejected keys, missing listings and unreachable endpoints", async () => {
-    const auth = await checkChatProvider(chatConfig(), { fetch: jsonFetch(401, { error: "bad key" }, []), useCache: false });
+    const auth = await checkChatProvider(chatConfig(), { target: chatTarget(), fetch: jsonFetch(401, { error: "bad key" }, []), useCache: false });
     assert.equal(auth.reachable, true);
     assert.equal(auth.authOk, false);
     assert.equal(auth.ok, false);
 
-    const noListing = await checkChatProvider(chatConfig(), { fetch: jsonFetch(404, {}, []), useCache: false });
+    const noListing = await checkChatProvider(chatConfig(), { target: chatTarget(), fetch: jsonFetch(404, {}, []), useCache: false });
     assert.equal(noListing.modelListed, "unknown");
     assert.equal(noListing.ok, true);
 
@@ -217,11 +174,11 @@ describe("checkChatProvider", () => {
   it("caches the result for repeated readiness calls", async () => {
     const calls: Captured[] = [];
     const fetchImpl = jsonFetch(200, { data: [{ id: "test-model" }] }, calls);
-    await checkChatProvider(chatConfig(), { fetch: fetchImpl });
-    await checkChatProvider(chatConfig(), { fetch: fetchImpl });
+    await checkChatProvider(chatConfig(), { target: chatTarget(), fetch: fetchImpl });
+    await checkChatProvider(chatConfig(), { target: chatTarget(), fetch: fetchImpl });
     assert.equal(calls.length, 1);
 
-    await checkChatProvider(chatConfig(), { fetch: fetchImpl, useCache: false });
+    await checkChatProvider(chatConfig(), { target: chatTarget(), fetch: fetchImpl, useCache: false });
     assert.equal(calls.length, 2);
   });
 });

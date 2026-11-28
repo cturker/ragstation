@@ -46,7 +46,7 @@ describe("document management model", () => {
       projectRoot,
       registryPath: path.join(projectRoot, "data", "registry.sqlite"),
       uploadsDir: path.join(projectRoot, "data", "collections"),
-      embedding: { ...config.embedding, provider: "builtin", model: DEFAULT_BUILTIN_EMBEDDING_MODEL, baseUrl: "" },
+      embedding: { ...config.embedding },
     };
     registry = createSqliteCollectionRegistry({ dbPath: ":memory:" });
   });

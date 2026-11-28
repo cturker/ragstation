@@ -96,7 +96,7 @@ describe("collection files API", () => {
       uploadMaxFileSizeBytes: 1024,
       rateLimitEnabled: false,
       adminAuth: { ...config.adminAuth, enabled: false },
-      embedding: { ...config.embedding, provider: "builtin", model: DEFAULT_BUILTIN_EMBEDDING_MODEL, baseUrl: "" },
+      embedding: { ...config.embedding },
     };
     registry = createSqliteCollectionRegistry({ dbPath: ":memory:" });
   });

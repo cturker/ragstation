@@ -7,7 +7,7 @@ import {
   classifyChatError,
   createChatModel,
   isChatTargetReady,
-  serverChatTarget,
+  noChatTarget,
   type ReadyChatTarget,
   type ChatTarget,
 } from "./chat.js";
@@ -15,7 +15,6 @@ import { config, type DistanceMetric, type ResolvedConfig } from "./config.js";
 import {
   BuiltinModelLoadError,
   connectionForTarget,
-  defaultEmbeddingTarget,
   embedQueryWithStages,
   EmbeddingProviderNotConfiguredError,
   getEmbeddings,
@@ -360,7 +359,6 @@ export function resolveCollectionRuntimeSettings(
   return {
     embeddingProvider: overrides.embeddingProvider,
     embeddingModel: overrides.embeddingModel,
-    chatModel: runtimeConfig.chat.model,
     retrievalDistanceThreshold: overrides.retrievalDistanceThreshold ?? runtimeConfig.retrievalDistanceThreshold,
   };
 }
@@ -541,10 +539,10 @@ function toEmbeddingError(
   details: Record<string, unknown>,
   target?: EmbeddingTarget,
 ): unknown {
-  // The collection's own service, not only the one from config: its key is redacted and its URL named.
+  // The collection's own service: its key is redacted and its URL named.
   const connection = target ? connectionForTarget(runtimeConfig, target) : null;
-  const apiKey = connection?.apiKey ?? runtimeConfig.embedding.apiKey;
-  const baseUrl = connection?.baseUrl ?? runtimeConfig.embedding.baseUrl;
+  const apiKey = connection?.apiKey;
+  const baseUrl = connection?.baseUrl ?? "";
   if (error instanceof EmbeddingProviderNotConfiguredError) {
     return new RagQueryError("EMBEDDING_PROVIDER_NOT_CONFIGURED", error.message, 503, details);
   }
@@ -812,7 +810,7 @@ export async function answerQuestion(question: string, options: {
 }> {
   const runtimeConfig = options.runtimeConfig;
   const startedAt = options.requestStartedAt ?? Date.now();
-  const chatTarget = options.chatTarget ?? serverChatTarget(runtimeConfig);
+  const chatTarget = options.chatTarget ?? noChatTarget();
   if (!isChatTargetReady(chatTarget)) {
     throw new RagQueryError("CHAT_NOT_CONFIGURED", chatNotConfiguredMessage(chatTarget), 503);
   }

@@ -76,7 +76,6 @@ export let state = {
         loaded: false,
         collectionDefaults: null,
         modelDefaults: null,
-        chat: null,
     },
     playgroundMode: "retrieve",
     jobList: [],

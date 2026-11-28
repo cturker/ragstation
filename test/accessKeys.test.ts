@@ -124,7 +124,7 @@ describe("the public RAG API with access keys", () => {
     const adminAuthConfig = options.adminAuth ? authConfig(await hashPassword("secret")) : undefined;
     const runtimeConfig: ResolvedConfig = {
       ...config,
-      chat: { ...config.chat, enabled: false, baseUrl: "", model: "" },
+      chat: { ...config.chat },
       ...(adminAuthConfig ? { adminAuth: adminAuthConfig } : {}),
       ...(options.overrides ?? {}),
     };

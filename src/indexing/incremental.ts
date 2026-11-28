@@ -45,7 +45,7 @@ export function decideIndexMode(input: {
   ) {
     return full("embedding_changed");
   }
-  // Same service id and model, but another server behind it (an edited service, a changed RAG_EMBEDDING_BASE_URL):
+  // Same service id and model, but another server behind it (an edited service):
   // the stored vectors may come from a different model build, so they are not copied.
   if (
     input.target.provider === "openai-compatible"

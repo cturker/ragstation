@@ -57,7 +57,7 @@ export async function assertEmbeddingAvailable(input: {
       ...details,
       recommendedActions: [
         "Add an embedding service in the admin panel (Embedding services) or with POST /v1/admin/embedding-services, "
-          + "or set RAG_EMBEDDING_BASE_URL / embedding.baseUrl; or use the builtin provider.",
+          + "or use the builtin provider.",
       ],
     });
   }
@@ -65,7 +65,7 @@ export async function assertEmbeddingAvailable(input: {
   if (!status.reachable || status.authOk === false) {
     throw new HttpError(503, "EMBEDDING_PROVIDER_UNREACHABLE", `${action} ${status.error ?? "The embedding service is not reachable."}`, {
       ...details,
-      embeddingBaseUrl: connectionForTarget(runtimeConfig, target)?.baseUrl ?? runtimeConfig.embedding.baseUrl,
+      embeddingBaseUrl: connectionForTarget(runtimeConfig, target)?.baseUrl ?? null,
       ...(status.httpStatus !== undefined ? { httpStatus: status.httpStatus } : {}),
     });
   }
