@@ -1,4 +1,3 @@
-import { HumanMessage, SystemMessage } from "@langchain/core/messages";
 import { ChatOpenAICompletions } from "@langchain/openai";
 import type { ResolvedConfig } from "./config.js";
 import { withTimeoutAndAbort } from "./observability/timeout.js";
@@ -30,7 +29,7 @@ export const SERVER_CHAT_SERVICE_NAME = "Server (.env / config)";
 
 /** A resolved connection to an OpenAI-compatible chat API. */
 /**
- * The limit of answer generation, stated the same way in the API (server-info), the docs, .env.example, onboarding
+ * The limit of answer generation, stated the same way in the API (server-info), the docs, .env.example
  * and the admin panel: the LLM is outside RAGStation, so RAGStation can promise its own queue, not the LLM's speed.
  */
 export const LLM_CONCURRENCY_NOTE = "RAGStation manages retrieval for many collections, users and jobs itself. "
@@ -98,7 +97,7 @@ export function isChatTargetReady(target: ChatTarget): target is ReadyChatTarget
 }
 
 export const CHAT_SETUP_HINT = "choose a chat service and model with PUT /v1/admin/chat-settings (admin panel: Chat services), "
-  + "or set RAG_CHAT_BASE_URL and RAG_CHAT_MODEL (npm run onboard).";
+  + "or set RAG_CHAT_BASE_URL and RAG_CHAT_MODEL.";
 
 /** The CHAT_NOT_CONFIGURED message for a target that cannot generate. */
 export function chatNotConfiguredMessage(target: ChatTarget): string {
@@ -210,48 +209,6 @@ export async function listChatConnectionModels(
     models: status.availableModels ?? [],
     ...(status.error ? { error: status.error } : {}),
   };
-}
-
-export type ChatGenerationCheck = {
-  ok: boolean;
-  latencyMs: number;
-  error?: string;
-  details?: Record<string, unknown>;
-};
-
-/** Real generation smoke test (costs a request on paid APIs). Used by onboarding only. */
-export async function checkChatGeneration(
-  runtimeConfig: ResolvedConfig,
-  options: { fetch?: FetchLike } = {},
-): Promise<ChatGenerationCheck> {
-  const startedAt = Date.now();
-
-  try {
-    const model = createChatModel(runtimeConfig, options);
-    const response = await withTimeoutAndAbort({
-      promise: model.invoke([
-        new SystemMessage("Reply with one short sentence."),
-        new HumanMessage(runtimeConfig.readyChatProbeText),
-      ]),
-      timeoutMs: runtimeConfig.readyTimeoutMs,
-      label: "Chat generation smoke test",
-    });
-    const content = typeof response.content === "string" ? response.content.trim() : JSON.stringify(response.content);
-
-    return {
-      ok: content.length > 0,
-      latencyMs: Date.now() - startedAt,
-      error: content.length > 0 ? undefined : "Chat generation smoke test returned an empty response.",
-      details: { probeText: runtimeConfig.readyChatProbeText, responseLength: content.length },
-    };
-  } catch (error) {
-    return {
-      ok: false,
-      latencyMs: Date.now() - startedAt,
-      error: redactSecret(errorMessage(error), runtimeConfig.chat.apiKey),
-      details: { probeText: runtimeConfig.readyChatProbeText },
-    };
-  }
 }
 
 export type ChatErrorClassification = ProviderErrorClassification;

@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import fs from "node:fs/promises";
 
 /**
- * Local secret files live under the gitignored `.local/` folder (onboarding writes them there).
+ * Local secret files live under the gitignored `.local/` folder.
  * Secrets are never stored in config/rag.config.yaml, which is tracked by git.
  */
 export const defaultChatApiKeyFilePath = ".local/rag_chat_api_key.secret";

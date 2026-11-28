@@ -281,37 +281,25 @@ export type ApiKeySource = "env" | "file" | "none";
 
 export interface ResolveConfigOptions {
   env?: NodeJS.ProcessEnv;
-  /** Where onboarding stores the chat API key; relative to cwd. */
+  /** Where the chat API key file is; relative to cwd. */
   chatApiKeyFilePath?: string;
-  /** Where onboarding stores the embedding API key; relative to cwd. */
+  /** Where the embedding API key file is; relative to cwd. */
   embeddingApiKeyFilePath?: string;
-  /**
-   * Onboarding only: the API key the user just entered (string) or removed (null), used before the
-   * secret file is written. Overrides the env var and the file.
-   */
-  chatApiKeyOverride?: string | null;
-  embeddingApiKeyOverride?: string | null;
   /** The config file as read (before env overrides), to tell "config" from "default" in settingSources. */
   fileConfig?: unknown;
 }
 
 /**
- * Resolves an API key: an onboarding override first, then the env var, then the local secret file.
+ * Resolves an API key: the env var, then the local secret file.
  * Keys are never read from or written to the YAML config.
  */
 function resolveApiKey(input: {
-  override: string | null | undefined;
   env: NodeJS.ProcessEnv;
   envVar: string;
   filePath: string;
   label: string;
   cwd: string;
 }): { apiKey: string | undefined; apiKeySource: ApiKeySource } {
-  if (input.override !== undefined) {
-    const apiKey = input.override?.trim() || undefined;
-    return { apiKey, apiKeySource: apiKey ? "file" : "none" };
-  }
-
   const envKey = input.env[input.envVar]?.trim() ?? "";
   const fileKey = envKey ? "" : readSecretFile(input.filePath, input.label, input.cwd);
   return {
@@ -328,7 +316,6 @@ function resolveChatConfig(rawChat: RawConfig["chat"], cwd: string, options: Res
   const baseUrl = (rawChat?.baseUrl ?? "").replace(/\/+$/, "");
   const model = rawChat?.model ?? "";
   const { apiKey, apiKeySource } = resolveApiKey({
-    override: options.chatApiKeyOverride,
     env: options.env ?? process.env,
     envVar: "RAG_CHAT_API_KEY",
     filePath: options.chatApiKeyFilePath ?? defaultChatApiKeyFilePath,
@@ -356,7 +343,6 @@ export type ChatConfig = ReturnType<typeof resolveChatConfig>;
 function resolveEmbeddingConfig(rawEmbedding: RawConfig["embedding"], cwd: string, options: ResolveConfigOptions) {
   const baseUrl = rawEmbedding.baseUrl.replace(/\/+$/, "");
   const { apiKey, apiKeySource } = resolveApiKey({
-    override: options.embeddingApiKeyOverride,
     env: options.env ?? process.env,
     envVar: "RAG_EMBEDDING_API_KEY",
     filePath: options.embeddingApiKeyFilePath ?? defaultEmbeddingApiKeyFilePath,

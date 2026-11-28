@@ -5,7 +5,6 @@
   "type": "module",
   "scripts": {
     "dev": "tsx watch src/server.ts",
-    "onboard": "tsx src/admin/onboard.ts",
     "admin:hash-password": "tsx src/admin/passwordHash.ts",
     "index": "tsx src/index.ts",
     "build": "tsc",

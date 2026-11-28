@@ -114,10 +114,6 @@ describe("chat config", () => {
       assert.equal(fromFile.chat.apiKey, "file-key");
       assert.equal(fromFile.chat.apiKeySource, "file");
 
-      const overridden = resolveConfig(raw, "test.yaml", dir, { env: { RAG_CHAT_API_KEY: "env-key" }, chatApiKeyOverride: null });
-      assert.equal(overridden.chat.apiKey, undefined);
-      assert.equal(overridden.chat.apiKeySource, "none");
-
       assert.throws(() => parseConfig({ ...baseRawConfig, chat: { baseUrl: "https://a/v1", model: "m", apiKey: "x" } }));
     } finally {
       await rm(dir, { recursive: true, force: true });

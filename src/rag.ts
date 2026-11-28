@@ -117,12 +117,6 @@ export type ChromaHealthDetails = {
   collectionCount?: number;
 };
 
-export type EmbeddingHealthDetails = {
-  probeText: string;
-  vectorLength?: number;
-  finiteValues?: boolean;
-};
-
 export type RagQueryErrorCode =
   | "NO_RELEVANT_CONTEXT"
   | "ANSWER_NOT_IN_RETRIEVED_CONTEXT"
@@ -330,46 +324,6 @@ export async function checkChromaHealth(
   }
 }
 
-/**
- * Real embedding smoke test (one short text). Used by onboarding only: for a built-in model it would
- * trigger the download, and on a paid API it costs a request, so /ready never calls it.
- */
-export async function checkEmbeddingHealth(
-  runtimeConfig = config,
-  target: EmbeddingTarget = defaultEmbeddingTarget(runtimeConfig),
-): Promise<DependencyHealth> {
-  const startedAt = Date.now();
-
-  try {
-    const embeddings = getEmbeddings(runtimeConfig, target);
-    const vector = await withTimeout(
-      embeddings.embedQuery(runtimeConfig.readyEmbedProbeText),
-      runtimeConfig.readyTimeoutMs,
-      "Embedding smoke test",
-    );
-    const finiteValues = vector.length > 0 && vector.every((value) => Number.isFinite(value));
-
-    return {
-      ok: finiteValues,
-      latencyMs: Date.now() - startedAt,
-      details: {
-        probeText: runtimeConfig.readyEmbedProbeText,
-        vectorLength: vector.length,
-        finiteValues,
-      } satisfies EmbeddingHealthDetails,
-      error: finiteValues ? undefined : "Embedding smoke test returned an empty or non-finite vector.",
-    };
-  } catch (error) {
-    return {
-      ok: false,
-      latencyMs: Date.now() - startedAt,
-      error: errorMessage(error),
-      details: {
-        probeText: runtimeConfig.readyEmbedProbeText,
-      } satisfies EmbeddingHealthDetails,
-    };
-  }
-}
 
 export function createVectorStore(input: {
   collectionName: string;

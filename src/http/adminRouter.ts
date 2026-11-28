@@ -484,7 +484,7 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
         // The "server" embedding service (RAG_EMBEDDING_BASE_URL / embedding.baseUrl); more via /embedding-services.
         embeddingServerConfigured: Boolean(runtimeConfig.embedding.baseUrl),
       },
-      // Global, optional chat LLM for /query (set via onboarding or RAG_CHAT_*). The API key is never returned.
+      // Global, optional chat LLM for /query (RAG_CHAT_*). The API key is never returned.
       chat: {
         enabled: runtimeConfig.chat.enabled,
         baseUrl: runtimeConfig.chat.baseUrl || null,
