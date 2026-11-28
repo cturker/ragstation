@@ -5,13 +5,14 @@ import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
-import { hashPassword } from "../src/admin/passwordHash.js";
 import { createApp, type AppDependencies } from "../src/app.js";
-import { createSqliteCollectionRegistry } from "../src/collections/sqliteRegistry.js";
+import { createSqliteCollectionRegistry, type SqliteRegistry } from "../src/collections/sqliteRegistry.js";
 import type { CollectionRegistry } from "../src/collections/types.js";
 import { config, type ResolvedConfig } from "../src/config.js";
 import { DEFAULT_BUILTIN_EMBEDDING_MODEL } from "../src/embeddings/models.js";
-import { createAdminAuthService } from "../src/http/adminAuth.js";
+import { createAdminAuthService, type AdminAuthService } from "../src/http/adminAuth.js";
+import { openTestAdminAuth } from "./helpers/testAdminAuth.js";
+import { seedAdminUsers, TEST_PASSWORD } from "./helpers/authSession.js";
 import { checkUploadName } from "../src/documents/collectionFiles.js";
 import type { IndexJobRunner } from "../src/indexing/jobRunner.js";
 
@@ -41,13 +42,13 @@ describe("collection files API", () => {
   let runtimeConfig: ResolvedConfig;
   /** The config object the running app reads (settings change on it at runtime). */
   let liveConfig: ResolvedConfig;
-  let registry: CollectionRegistry;
+  let registry: SqliteRegistry;
   let server: Server | undefined;
   let baseUrl: string;
 
   async function start(
     overrides: Partial<ResolvedConfig> = {},
-    adminAuth?: ReturnType<typeof createAdminAuthService>,
+    adminAuth: AdminAuthService = openTestAdminAuth(),
     extraDeps: Partial<AppDependencies> = {},
   ) {
     liveConfig = { ...runtimeConfig, ...overrides };
@@ -95,7 +96,6 @@ describe("collection files API", () => {
       uploadsDir: path.join(projectRoot, "data", "collections"),
       uploadMaxFileSizeBytes: 1024,
       rateLimitEnabled: false,
-      adminAuth: { ...config.adminAuth, enabled: false },
       embedding: { ...config.embedding },
     };
     registry = createSqliteCollectionRegistry({ dbPath: ":memory:" });
@@ -304,26 +304,14 @@ describe("collection files API", () => {
   });
 
   it("requires the manageDocuments capability and an action token when admin auth is on", async () => {
-    const passwordHash = hashPassword("secret");
-    const authConfig = {
-      enabled: true,
-      cookieName: "rag_admin_session",
-      sessionTtlMs: 60_000,
-      actionTokenTtlMs: 30_000,
-      sessionSecretEnvVar: "RAG_ADMIN_SESSION_SECRET",
-      users: [
-        { username: "viewer", passwordHash, role: "viewer" as const, tenantId: "default" },
-        { username: "operator", passwordHash, role: "operator" as const, tenantId: "default" },
-      ],
-    };
-    const adminAuth = createAdminAuthService({ config: authConfig, env: { RAG_ADMIN_SESSION_SECRET: "session-secret" } });
-    await start({ adminAuth: authConfig }, adminAuth);
+    await seedAdminUsers(registry, [{ username: "viewer", role: "viewer" }, { username: "operator", role: "operator" }]);
+    await start({}, createAdminAuthService({ users: registry }));
 
     async function login(username: string): Promise<string> {
       const response = await fetch(`${baseUrl}/v1/admin/auth/login`, {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ username, password: "secret" }),
+        body: JSON.stringify({ username, password: TEST_PASSWORD }),
       });
       assert.equal(response.status, 200);
       return response.headers.get("set-cookie")!.split(";")[0];

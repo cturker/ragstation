@@ -3,35 +3,29 @@ import { readFileSync } from "node:fs";
 import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterEach, describe, it } from "node:test";
-import { hashPassword } from "../src/admin/passwordHash.js";
 import { createApp } from "../src/app.js";
-import { createSqliteCollectionRegistry } from "../src/collections/sqliteRegistry.js";
-import type { CollectionRegistry } from "../src/collections/types.js";
+import { createSqliteCollectionRegistry, type SqliteRegistry } from "../src/collections/sqliteRegistry.js";
 import { config, type ResolvedConfig } from "../src/config.js";
 import { MAX_FILES_PER_UPLOAD } from "../src/documents/collectionFiles.js";
-import { allAdminCapabilities, createAdminAuthService } from "../src/http/adminAuth.js";
+import { capabilitiesForRole, createAdminAuthService } from "../src/http/adminAuth.js";
+import { openTestAdminAuth } from "./helpers/testAdminAuth.js";
+import { seedAdminUsers, TEST_PASSWORD } from "./helpers/authSession.js";
 import { SUPPORTED_EXTENSIONS } from "../src/ingestion/pipeline.js";
 import type { IndexJobRunner } from "../src/indexing/jobRunner.js";
 
 const stubJobRunner = { start: () => {}, abort: () => false, drain: async () => {}, shutdown: async () => {} } as unknown as IndexJobRunner;
 const packageVersion = (JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as { version: string }).version;
 
-const authConfig = (passwordHash: string): ResolvedConfig["adminAuth"] => ({
-  enabled: true,
-  cookieName: "rag_admin_session",
-  sessionTtlMs: 60_000,
-  actionTokenTtlMs: 30_000,
-  sessionSecretEnvVar: "RAG_ADMIN_SESSION_SECRET",
-  users: [
-    { username: "viewer", passwordHash, role: "viewer", tenantId: "tenant-a" },
-    { username: "operator", passwordHash, role: "operator", tenantId: "tenant-a" },
-    { username: "admin", passwordHash, role: "admin", tenantId: "tenant-a" },
-  ],
-});
+/** The users of the sign-in tests (tenant-a), added to the registry as in the admin panel. */
+const USERS = [
+  { username: "viewer", role: "viewer" as const, tenantId: "tenant-a" },
+  { username: "operator", role: "operator" as const, tenantId: "tenant-a" },
+  { username: "admin", role: "admin" as const, tenantId: "tenant-a" },
+];
 
 describe("server facts for API clients", () => {
   let server: Server | undefined;
-  let registry: CollectionRegistry | undefined;
+  let registry: SqliteRegistry | undefined;
   let baseUrl = "";
 
   afterEach(async () => {
@@ -44,16 +38,15 @@ describe("server facts for API clients", () => {
     registry = undefined;
   });
 
-  async function start(options: { adminAuth?: ResolvedConfig["adminAuth"]; overrides?: Partial<ResolvedConfig> } = {}) {
+  /** signIn: real sign-in with USERS; otherwise every request is an admin (openTestAdminAuth). */
+  async function start(options: { signIn?: boolean; overrides?: Partial<ResolvedConfig> } = {}) {
     registry = createSqliteCollectionRegistry({ dbPath: ":memory:" });
+    if (options.signIn) await seedAdminUsers(registry, USERS);
     const runtimeConfig: ResolvedConfig = {
       ...config,
-      ...(options.adminAuth ? { adminAuth: options.adminAuth } : {}),
       ...(options.overrides ?? {}),
     };
-    const adminAuth = options.adminAuth
-      ? createAdminAuthService({ config: options.adminAuth, env: { RAG_ADMIN_SESSION_SECRET: "session-secret" } })
-      : undefined;
+    const adminAuth = options.signIn ? createAdminAuthService({ users: registry }) : openTestAdminAuth();
     const app = createApp({ runtimeConfig, registry, jobRunner: stubJobRunner, adminAuth });
     await new Promise<void>((resolve) => {
       server = app.listen(0, () => resolve());
@@ -66,7 +59,7 @@ describe("server facts for API clients", () => {
     const response = await fetch(`${baseUrl}/v1/admin/auth/login`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ username, password: "secret" }),
+      body: JSON.stringify({ username, password: TEST_PASSWORD }),
     });
     assert.equal(response.status, 200);
     const cookie = (response.headers.get("set-cookie") ?? "").split(";")[0];
@@ -131,16 +124,8 @@ describe("server facts for API clients", () => {
     }
   });
 
-  it("returns every capability in the session when admin auth is off", async () => {
-    await start();
-    const body = await (await fetch(`${baseUrl}/v1/admin/auth/session`)).json() as any;
-    assert.equal(body.enabled, false);
-    assert.equal(body.session, null);
-    assert.deepEqual(body.capabilities, allAdminCapabilities());
-  });
-
   it("returns the role's capabilities with login and session", async () => {
-    await start({ adminAuth: authConfig(hashPassword("secret")) });
+    await start({ signIn: true });
 
     const viewer = await login("viewer");
     assert.deepEqual(viewer.body.capabilities, ["read"]);
@@ -156,7 +141,8 @@ describe("server facts for API clients", () => {
     ]);
 
     const admin = await login("admin");
-    assert.deepEqual(admin.body.capabilities, allAdminCapabilities());
+    assert.deepEqual(admin.body.capabilities, capabilitiesForRole("admin"));
+    assert.ok(admin.body.capabilities.includes("manageUsers") && admin.body.capabilities.includes("manageSettings"));
 
     // Without a session both new routes are protected like the rest of the admin API.
     assert.equal((await fetch(`${baseUrl}/v1/admin/server-info`)).status, 401);
@@ -164,7 +150,7 @@ describe("server facts for API clients", () => {
   });
 
   it("audit operations are empty for a new log and follow the session's tenant when auth is on", async () => {
-    await start({ adminAuth: authConfig(hashPassword("secret")) });
+    await start({ signIn: true });
     const admin = await login("admin");
     const empty = await (await fetch(`${baseUrl}/v1/admin/audit-log/operations`, { headers: { cookie: admin.cookie } })).json() as any;
     // Signing in may itself be logged; nothing from another tenant may appear.

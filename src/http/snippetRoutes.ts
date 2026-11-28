@@ -32,11 +32,10 @@ export function clientBaseUrl(req: Request, runtimeConfig: ResolvedConfig): { ba
 export function registerSnippetRoutes(
   router: Router,
   deps: SnippetRouteDeps,
-  options: { middleware: RequestHandler[]; adminAuthEnabled: () => boolean },
+  options: { middleware: RequestHandler[] },
 ) {
-  /** Whether the caller may see access keys (admins; everyone while admin auth is off). */
+  /** Whether the caller may see access keys (admins). */
   function canSeeKeys(res: Response): boolean {
-    if (!options.adminAuthEnabled()) return true;
     const role = (res.locals.adminSession as { role?: AdminRole } | undefined)?.role;
     return role !== undefined && hasAdminCapability(role, "manageAccessKeys");
   }

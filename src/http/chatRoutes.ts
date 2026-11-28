@@ -39,7 +39,7 @@ const chatSettingsSchema = z.object({
 export function registerChatRoutes(
   router: Router,
   deps: ChatRouteDeps,
-  options: { middleware: RequestHandler[]; adminAuthEnabled: () => boolean },
+  options: { middleware: RequestHandler[] },
 ) {
   const { registry, runtimeConfig } = deps;
   const checkProvider = deps.healthChecks?.checkChatProvider ?? checkChatProvider;
@@ -57,8 +57,6 @@ export function registerChatRoutes(
     reservedNames: [],
     onLimitChanged: (serviceId, maxParallelRequests) => setGenerationLimit(serviceId, maxParallelRequests),
     onDeleted: (serviceId) => forgetGenerationLimit(serviceId),
-    managementWarning: "Admin auth is off: anyone who can reach this server can change where questions and document text are "
-      + "sent for answer generation. Turn on admin auth before other people can reach it.",
     store: {
       list: (context) => registry.listChatServices(context),
       get: (context, serviceId) => registry.getChatService(context, serviceId),
@@ -184,7 +182,7 @@ export function registerChatRoutes(
       await registry.setChatSettings(context, { serviceId: parsed.data.serviceId, model: parsed.data.model });
       res.json({
         settings: (await describeSettings(context)).settings,
-        warnings: [...helpers.managementWarnings(), ...warnings],
+        warnings,
       });
     } catch (error) {
       next(error);

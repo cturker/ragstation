@@ -88,12 +88,11 @@ export function serializeAccessKey(key: AccessKey, collectionName: string, serve
 export function registerAccessKeyRoutes(
   router: Router,
   deps: AccessKeyRouteDeps,
-  options: { middleware: RequestHandler[]; adminAuthEnabled: () => boolean },
+  options: { middleware: RequestHandler[] },
 ) {
   const context = (res: Response) => res.locals.requestContext as RequestContext;
   // Besides the admin route guard: only a session whose role may manage keys gets past (fail closed).
   const requireManageKeys: RequestHandler = (_req: Request, res: Response, next: NextFunction) => {
-    if (!options.adminAuthEnabled()) return next();
     const role = (res.locals.adminSession as { role?: AdminRole } | undefined)?.role;
     if (role && hasAdminCapability(role, "manageAccessKeys")) return next();
     next(new HttpError(403, "FORBIDDEN", "Admin role does not allow this operation."));
@@ -119,7 +118,6 @@ export function registerAccessKeyRoutes(
   /** What every key of this server is subject to (and whether the collection has keys at all). */
   function serverWarnings(keyCount: number) {
     return accessKeyServerWarnings({
-      adminAuthEnabled: options.adminAuthEnabled(),
       requireAccessKey: deps.runtimeConfig.requireAccessKey,
       keyCount,
     });

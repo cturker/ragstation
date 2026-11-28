@@ -3,6 +3,7 @@ import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { after, before, describe, it } from "node:test";
 import { createApp } from "../../src/app.js";
+import { openTestAdminAuth } from "../helpers/testAdminAuth.js";
 import { createSqliteCollectionRegistry } from "../../src/collections/sqliteRegistry.js";
 import type { CollectionRegistry, IndexJob } from "../../src/collections/types.js";
 import { config as loadedConfig, type ResolvedConfig } from "../../src/config.js";
@@ -15,7 +16,6 @@ import type { buildPhysicalCollection } from "../../src/indexing/buildPhysicalCo
 const runtimeConfig: ResolvedConfig = {
   ...loadedConfig,
   rateLimitEnabled: false,
-  adminAuth: { ...loadedConfig.adminAuth, enabled: false },
   maxConcurrentIndexJobs: 1,
 };
 const context = { tenantId: "default", userId: "u", requestId: "r" };
@@ -59,7 +59,7 @@ async function waitFor(check: () => boolean, label: string) {
 before(async () => {
   registry = createSqliteCollectionRegistry({ dbPath: ":memory:" });
   runner = createIndexJobRunner({ registry, runtimeConfig, log: () => {}, jobDeps: { buildPhysicalCollection: build } });
-  const app = createApp({ runtimeConfig, registry, jobRunner: runner, logEvent: () => {} });
+  const app = createApp({ runtimeConfig, registry, jobRunner: runner, logEvent: () => {}, adminAuth: openTestAdminAuth() });
   server = await new Promise((resolve) => { const s = app.listen(0, () => resolve(s)); });
   baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 });

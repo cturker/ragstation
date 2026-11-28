@@ -26,6 +26,7 @@ import { RagQueryError } from "../../src/rag.js";
 import { INDEX_FORMAT_VERSION } from "../../src/ingestion/chunking.js";
 import { writeCollectionFiles } from "../helpers/collections.js";
 import { addTestEmbeddingService, chooseTestChat } from "../helpers/chatChoice.js";
+import { openTestAdminAuth } from "../helpers/testAdminAuth.js";
 
 // These tests exercise the API contract, so they must not depend on settings of this machine (rate limit, admin
 // auth). Admin auth itself is covered in test/admin.auth.test.ts. Every `config.*` reference below uses this pinned
@@ -42,7 +43,6 @@ const config = {
   uploadsDir: path.join(TEST_ROOT, "data", "collections"),
   registryPath: path.join(TEST_ROOT, "data", "registry.sqlite"),
   rateLimitEnabled: true,
-  adminAuth: { ...loadedConfig.adminAuth, enabled: false },
 };
 const testRuntimeConfig = config;
 
@@ -197,6 +197,7 @@ before(async () => {
     runtimeConfig: testRuntimeConfig,
     registry,
     jobRunner,
+    adminAuth: openTestAdminAuth(),
     ragHandlers: {
       retrieveSources: async (question, options) => {
         if (retrieveOverride) {
@@ -306,6 +307,7 @@ async function request(path: string, init?: RequestInit): Promise<Response> {
 async function startEphemeralApp(deps: AppDependencies): Promise<{ server: Server; baseUrl: string }> {
   const app = createApp({
     runtimeConfig: testRuntimeConfig,
+    adminAuth: openTestAdminAuth(),
     ...deps,
     // Never let model checks reach a real embedding service or chat LLM from tests.
     healthChecks: {

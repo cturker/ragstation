@@ -27,7 +27,9 @@ import {
   buildUpdateValidationDraft,
   validateCollectionDraft,
 } from "./collectionValidation.js";
-import { allAdminCapabilities, capabilitiesForRole, createAdminAuthService, type AdminAuthService } from "./adminAuth.js";
+import { createAdminAuthService, NO_ADMIN_USERS, requireCapability, type AdminAuthService, type AdminSessionRecord } from "./adminAuth.js";
+import { isAdminUserStore } from "../admin/users.js";
+import { registerSetupRoutes, registerUserRoutes, sessionResponse } from "./userRoutes.js";
 import {
   BUILTIN_EMBEDDING_SERVICE_ID,
   BUILTIN_EMBEDDING_SERVICE_NAME,
@@ -157,10 +159,8 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
       maxConcurrent: status?.maxConcurrent ?? null,
     };
   }
-  const adminAuth: AdminAuthService = deps.adminAuth ?? createAdminAuthService({
-    config: runtimeConfig.adminAuth,
-    env: process.env,
-  });
+  const adminUsers = isAdminUserStore(deps.registry) ? deps.registry : NO_ADMIN_USERS;
+  const adminAuth: AdminAuthService = deps.adminAuth ?? createAdminAuthService({ users: adminUsers });
   const adminLoginSchema = z.object({
     username: z.string().trim().min(1),
     password: z.string().min(1),
@@ -186,15 +186,15 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
     next();
   };
 
-  const requireRead = adminAuth.requireCapability("read");
-  const requireCreateCollection = adminAuth.requireCapability("createCollection");
-  const requireValidateCollection = adminAuth.requireCapability("validateCollection");
-  const requireUpdateCollection = adminAuth.requireCapability("updateCollection");
-  const requireReindexCollection = adminAuth.requireCapability("reindexCollection");
-  const requireCancelJob = adminAuth.requireCapability("cancelJob");
-  const requireDeleteCollection = adminAuth.requireCapability("deleteCollection");
-  const requireDeleteJob = adminAuth.requireCapability("deleteJob");
-  const requireBulkDeleteJobs = adminAuth.requireCapability("bulkDeleteJobs");
+  const requireRead = requireCapability("read");
+  const requireCreateCollection = requireCapability("createCollection");
+  const requireValidateCollection = requireCapability("validateCollection");
+  const requireUpdateCollection = requireCapability("updateCollection");
+  const requireReindexCollection = requireCapability("reindexCollection");
+  const requireCancelJob = requireCapability("cancelJob");
+  const requireDeleteCollection = requireCapability("deleteCollection");
+  const requireDeleteJob = requireCapability("deleteJob");
+  const requireBulkDeleteJobs = requireCapability("bulkDeleteJobs");
 
   async function requireVisibleCollection(context: RequestContext, collectionId: string) {
     const collection = await deps.registry!.getVisibleCollection(context, collectionId);
@@ -315,10 +315,6 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
 
   router.post("/auth/login", async (req, res, next) => {
     try {
-      if (!adminAuth.isEnabled()) {
-        throw new HttpError(404, "ROUTE_NOT_FOUND", "Admin auth is disabled.");
-      }
-
       const parsed = adminLoginSchema.safeParse(req.body);
       if (!parsed.success) {
         throw new HttpError(400, "INVALID_REQUEST_BODY", "Invalid admin login payload.", {
@@ -326,23 +322,19 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
         });
       }
 
-      const session = adminAuth.login(parsed.data.username, parsed.data.password);
+      const session = await adminAuth.login(parsed.data.username, parsed.data.password, req.ip ?? req.socket.remoteAddress ?? "");
       if (!session) {
         throw new HttpError(401, "UNAUTHORIZED", "Invalid admin credentials.");
       }
 
       adminAuth.setSessionCookie(res, session.sessionId);
       res.setHeader("Cache-Control", "no-store");
-      res.json({
-        session: {
-          username: session.username,
-          role: session.role,
-          tenantId: session.tenantId,
-          expiresAt: session.expiresAt,
-        },
-        capabilities: capabilitiesForRole(session.role),
-      });
+      res.json(sessionResponse(session));
     } catch (error) {
+      if (error instanceof HttpError && error.statusCode === 429) {
+        const retryAfterMs = Number((error.details as { retryAfterMs?: number } | undefined)?.retryAfterMs ?? 60_000);
+        res.setHeader("Retry-After", String(Math.max(1, Math.ceil(retryAfterMs / 1000))));
+      }
       next(error);
     }
   });
@@ -358,39 +350,20 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
 
   router.get("/auth/session", async (req, res, next) => {
     try {
-      if (!adminAuth.isEnabled()) {
-        res.json({
-          enabled: false,
-          authenticated: false,
-          session: null,
-          capabilities: allAdminCapabilities(),
-        });
-        return;
-      }
-
-      const session = adminAuth.getSessionSummaryFromRequest(req);
+      const session = await adminAuth.getSessionRecordFromRequest(req);
       if (!session) {
         throw new HttpError(401, "UNAUTHORIZED", "Admin session required.");
       }
 
       res.setHeader("Cache-Control", "no-store");
-      res.json({
-        enabled: true,
-        authenticated: true,
-        session,
-        capabilities: capabilitiesForRole(session.role),
-      });
+      res.json({ authenticated: true, ...sessionResponse(session) });
     } catch (error) {
       next(error);
     }
   });
 
-  router.post("/auth/action-token", requireSessionIfEnabled, async (req, res, next) => {
+  router.post("/auth/action-token", requireSession, async (req, res, next) => {
     try {
-      if (!adminAuth.isEnabled()) {
-        throw new HttpError(404, "ROUTE_NOT_FOUND", "Admin auth is disabled.");
-      }
-
       const parsed = adminActionTokenSchema.safeParse(req.body);
       if (!parsed.success) {
         throw new HttpError(400, "INVALID_REQUEST_BODY", "Invalid admin action token payload.", {
@@ -411,17 +384,15 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
     }
   });
 
-  function requireSessionIfEnabled(req: Request, res: Response, next: NextFunction): void {
+  function requireSession(req: Request, res: Response, next: NextFunction): void {
     adminAuth.requireSession(req, res, next);
   }
 
-  router.use(requireSessionIfEnabled);
-  router.use((req, res, next) => {
-    if (!adminAuth.isEnabled()) {
-      next();
-      return;
-    }
+  // The first admin is created before anyone can sign in.
+  registerSetupRoutes(router, adminAuth);
 
+  router.use(requireSession);
+  router.use((req, res, next) => {
     const requestPath = req.originalUrl.split("?")[0] || req.path;
     const match = adminAuth.matchAdminRoute(req.method, requestPath);
     if (!match) {
@@ -429,8 +400,7 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
       return;
     }
 
-    const session = (res.locals.adminSessionRecord as ReturnType<AdminAuthService["getSessionRecordFromRequest"]> | undefined)
-      ?? adminAuth.getSessionRecordFromRequest(req);
+    const session = res.locals.adminSessionRecord as AdminSessionRecord | undefined;
     if (!session) {
       next(new HttpError(401, "UNAUTHORIZED", "Admin session required."));
       return;
@@ -481,9 +451,11 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
     };
   }
 
-  // ---- Embedding services (/v1/admin/embedding-services, routes shared with chat services) ----
+  // ---- Users and one's own password (/v1/admin/users, /v1/admin/account/password) ----
 
-  const adminAuthEnabled = () => runtimeConfig.adminAuth.enabled;
+  registerUserRoutes(router, { users: adminUsers, adminAuth });
+
+  // ---- Embedding services (/v1/admin/embedding-services, routes shared with chat services) ----
 
   const embeddingServiceKind: ServiceKind = {
     label: "embedding service",
@@ -492,8 +464,6 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
     reservedNames: [BUILTIN_EMBEDDING_SERVICE_NAME],
     onLimitChanged: (serviceId, maxParallelRequests) => setServiceDocumentLimit(serviceId, maxParallelRequests),
     onDeleted: (serviceId) => forgetEmbeddingService(serviceId),
-    managementWarning: "Admin auth is off: anyone who can reach this server can change where documents are sent for embedding. "
-      + "Turn on admin auth before other people can reach it.",
     store: {
       list: (context) => deps.registry!.listEmbeddingServices(context),
       get: (context, serviceId) => deps.registry!.getEmbeddingService(context, serviceId),
@@ -565,7 +535,6 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
 
   registerServiceConnectionRoutes(router, "/embedding-services", embeddingServiceKind, {
     middleware: [requireRegistry],
-    adminAuthEnabled,
   });
 
   // ---- Chat services and the tenant's chat choice (/v1/admin/chat-services, /v1/admin/chat-settings) ----
@@ -574,7 +543,7 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
     registry: deps.registry!,
     runtimeConfig,
     healthChecks: deps.healthChecks,
-  }, { middleware: [requireRegistry], adminAuthEnabled });
+  }, { middleware: [requireRegistry] });
 
   // ---- Collection access keys (/v1/admin/collections/:id/access-keys, /v1/admin/access-keys/:keyId) ----
 
@@ -582,7 +551,7 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
     registry: deps.registry!,
     runtimeConfig,
     requireVisibleCollection,
-  }, { middleware: [requireRegistry], adminAuthEnabled });
+  }, { middleware: [requireRegistry] });
 
   // ---- Code samples that use a collection through /v1/rag (/v1/admin/collections/:id/snippets) ----
 
@@ -590,7 +559,7 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
     registry: deps.registry!,
     runtimeConfig,
     requireVisibleCollection,
-  }, { middleware: [requireRegistry], adminAuthEnabled });
+  }, { middleware: [requireRegistry] });
 
   /**
    * The embedding service a new openai-compatible collection gets when the request names none: the tenant's only

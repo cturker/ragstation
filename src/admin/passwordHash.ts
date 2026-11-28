@@ -1,13 +1,19 @@
-import { randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
-import { fileURLToPath } from "node:url";
-import { stdin as input, stdout as output } from "node:process";
-import { createInterface } from "node:readline/promises";
+import { randomBytes, scrypt, timingSafeEqual, type ScryptOptions } from "node:crypto";
+
+/**
+ * scrypt password hashes of the admin users ("scrypt$N$r$p$keyLen$salt$key", base64url). Hashing runs on the
+ * libuv thread pool (async), so a login never blocks the event loop and other requests keep being answered.
+ */
 
 const SCRYPT_PREFIX = "scrypt";
 const DEFAULT_SCRYPT_COST = 16384;
 const DEFAULT_SCRYPT_BLOCK_SIZE = 8;
 const DEFAULT_SCRYPT_PARALLELIZATION = 1;
 const DEFAULT_KEY_LENGTH = 64;
+
+/** Passwords of admin users: long enough to resist guessing, short enough to hash cheaply. */
+export const MIN_PASSWORD_LENGTH = 12;
+export const MAX_PASSWORD_LENGTH = 256;
 
 export type PasswordHashParts = {
   cost: number;
@@ -40,23 +46,25 @@ export function parsePasswordHash(passwordHash: string): PasswordHashParts {
   return { cost, blockSize, parallelization, keyLength, salt, derivedKey };
 }
 
-export function hashPassword(password: string, options: {
+function derive(password: string, salt: Buffer, keyLength: number, options: ScryptOptions): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    scrypt(password, salt, keyLength, { ...options, maxmem: 64 * 1024 * 1024 }, (error, key) => (error ? reject(error) : resolve(key)));
+  });
+}
+
+export async function hashPassword(password: string, options: {
   salt?: Buffer;
   cost?: number;
   blockSize?: number;
   parallelization?: number;
   keyLength?: number;
-} = {}): string {
+} = {}): Promise<string> {
   const salt = options.salt ?? randomBytes(16);
   const cost = options.cost ?? DEFAULT_SCRYPT_COST;
   const blockSize = options.blockSize ?? DEFAULT_SCRYPT_BLOCK_SIZE;
   const parallelization = options.parallelization ?? DEFAULT_SCRYPT_PARALLELIZATION;
   const keyLength = options.keyLength ?? DEFAULT_KEY_LENGTH;
-  const derivedKey = scryptSync(password, salt, keyLength, {
-    N: cost,
-    r: blockSize,
-    p: parallelization,
-  });
+  const derivedKey = await derive(password, salt, keyLength, { N: cost, r: blockSize, p: parallelization });
 
   return [
     SCRYPT_PREFIX,
@@ -69,44 +77,17 @@ export function hashPassword(password: string, options: {
   ].join("$");
 }
 
-export function verifyPasswordHash(password: string, passwordHash: string): boolean {
+export async function verifyPasswordHash(password: string, passwordHash: string): Promise<boolean> {
   const parsed = parsePasswordHash(passwordHash);
-  const candidate = scryptSync(password, parsed.salt, parsed.keyLength, {
+  const candidate = await derive(password, parsed.salt, parsed.keyLength, {
     N: parsed.cost,
     r: parsed.blockSize,
     p: parsed.parallelization,
   });
-
-  if (candidate.length !== parsed.derivedKey.length) {
-    return false;
-  }
-
-  return timingSafeEqual(candidate, parsed.derivedKey);
+  return candidate.length === parsed.derivedKey.length && timingSafeEqual(candidate, parsed.derivedKey);
 }
 
-async function promptPassword(label: string): Promise<string> {
-  const rl = createInterface({ input, output });
-  try {
-    const answer = await rl.question(`${label}: `);
-    return answer;
-  } finally {
-    rl.close();
-  }
-}
-
-async function main(): Promise<void> {
-  const password = process.argv[2] ?? await promptPassword("Password");
-  if (!password) {
-    throw new Error("Password is required.");
-  }
-
-  process.stdout.write(`${hashPassword(password)}\n`);
-}
-
-if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
-  void main().catch((error) => {
-    const message = error instanceof Error ? error.message : String(error);
-    console.error(message);
-    process.exit(1);
-  });
+/** A random password for a reset (shown once): 18 random bytes, 24 characters. */
+export function generatePassword(): string {
+  return randomBytes(18).toString("base64url");
 }

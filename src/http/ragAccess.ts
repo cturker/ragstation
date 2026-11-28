@@ -158,7 +158,7 @@ export function createRagAccessMiddleware(deps: {
       }
 
       if (deps.runtimeConfig.requireAccessKey) {
-        const session = deps.adminAuth?.getSessionSummaryFromRequest(req);
+        const session = await deps.adminAuth?.getSessionSummaryFromRequest(req);
         if (!session) {
           throw new HttpError(401, "ACCESS_KEY_REQUIRED",
             "This server needs a collection access key: send 'Authorization: Bearer <access key>'.");

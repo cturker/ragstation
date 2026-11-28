@@ -20,7 +20,7 @@ describe("config defaults (the config file is optional)", () => {
     // No embedding or chat service comes from the config: both are added in the admin panel.
     assert.deepEqual(Object.keys(resolved.embedding).sort(), ["builtinThreads", "cacheDir"]);
     assert.deepEqual(resolved.chat, { temperature: undefined, maxTokens: undefined, maxContextTokens: undefined });
-    assert.equal(resolved.adminAuth.enabled, false);
+    assert.equal("adminAuth" in resolved, false, "admin users live in the registry; sign-in is always on");
     assert.equal(resolved.sampleCollectionEnabled, true);
   });
 

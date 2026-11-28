@@ -6,6 +6,7 @@ import { after, before, describe, it } from "node:test";
 import { createApp, type AppDependencies } from "../src/app.js";
 import type { CollectionRegistry, RequestContext } from "../src/collections/types.js";
 import type { ChatProviderStatus, ChatTarget } from "../src/chat.js";
+import { openTestAdminAuth } from "./helpers/testAdminAuth.js";
 import type { EmbeddingTarget, EmbeddingTargetStatus } from "../src/embeddings/index.js";
 import { config as loadedConfig, type ResolvedConfig } from "../src/config.js";
 import { DEFAULT_BUILTIN_EMBEDDING_MODEL } from "../src/embeddings/models.js";
@@ -130,7 +131,7 @@ async function startServer(
   healthChecks: HealthChecks = createHealthyHealthChecks(),
   runtimeConfig = config,
 ): Promise<{ server: Server; baseUrl: string }> {
-  const app = createApp({ registry, healthChecks, runtimeConfig });
+  const app = createApp({ registry, healthChecks, runtimeConfig, adminAuth: openTestAdminAuth() });
   let startedServer!: Server;
 
   await new Promise<void>((resolve) => {

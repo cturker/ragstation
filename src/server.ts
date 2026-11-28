@@ -1,6 +1,8 @@
 import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { createApp } from "./app.js";
+import { createAdminAuthService, NO_ADMIN_USERS } from "./http/adminAuth.js";
+import { isAdminUserStore } from "./admin/users.js";
 import type { CollectionRegistry } from "./collections/types.js";
 import { createSqliteCollectionRegistry } from "./collections/sqliteRegistry.js";
 import { createIndexJobRunner, type IndexJobRunner } from "./indexing/jobRunner.js";
@@ -153,6 +155,19 @@ export function formatStartupLinks(runtimeConfig: Pick<ResolvedConfig, "port">):
   ].join("\n");
 }
 
+/** The lines that tell whoever installed the server how to create the first admin. */
+export function formatSetupCode(runtimeConfig: Pick<ResolvedConfig, "port">, code: string): string {
+  return [
+    "",
+    "  No admin user yet. Open the admin panel and create the first admin with this setup code:",
+    "",
+    `      ${code}`,
+    "",
+    `  http://localhost:${runtimeConfig.port}/admin (with Docker: docker compose logs backend shows this again)`,
+    "",
+  ].join("\n");
+}
+
 /** Startup lines: the embedding of new collections and where the chat LLM is chosen. */
 export function formatChatStatus(): string {
   const embeddingLine = `  Embedding:     built-in / ${defaultEmbeddingTarget().model} for new collections (downloaded on first use); `
@@ -187,7 +202,8 @@ export async function startServer(input: {
   const startupMaintenance = input.startupMaintenance ?? runStartupMaintenance;
   const startupSampleCollection = input.startupSampleCollection ?? ensureSampleCollection;
 
-  const app = createApp({ registry, jobRunner, runtimeConfig, logEvent: rawLogEvent });
+  const adminAuth = createAdminAuthService({ users: isAdminUserStore(registry) ? registry : NO_ADMIN_USERS });
+  const app = createApp({ registry, jobRunner, runtimeConfig, logEvent: rawLogEvent, adminAuth });
   const server = await new Promise<ReturnType<typeof app.listen>>((resolve) => {
     const startedServer = app.listen(runtimeConfig.port, () => {
       log.log(`RAGStation listening on http://localhost:${runtimeConfig.port}`);
@@ -199,6 +215,12 @@ export async function startServer(input: {
       resolve(startedServer);
     });
   });
+
+  // No admin yet: the code for the setup page. Printed to the console only (never to the operational log, which
+  // the audit log shows), and again on every start until the first admin exists.
+  if (await adminAuth.setup.isRequired()) {
+    log.log(formatSetupCode(runtimeConfig, adminAuth.setup.code()));
+  }
 
   // Maintenance first (fails stale running jobs), then the jobs still queued from before the restart are queued
   // again (in their order), then the first-run sample collection. None of it blocks serving.

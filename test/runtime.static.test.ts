@@ -58,10 +58,13 @@ describe("runtime static contract", () => {
     assert.doesNotMatch(architecture, /includeDebugTimings|debug\.latency/);
   });
 
-  it("keeps the admin session secret file and the admin auth config check", async () => {
+  it("keeps no admin secret or user list outside the registry: the session secret is made per process", async () => {
     const adminAuth = await fs.readFile(path.resolve(process.cwd(), "src/http/adminAuth.ts"), "utf8");
-    assert.match(adminAuth, /defaultAdminSessionSecretFilePath = "\.local\/rag_admin_session\.secret"/);
-    assert.match(adminAuth, /export function validateAdminAuthConfig/);
+    assert.match(adminAuth, /const secret = randomBytes\(32\)/);
+    assert.doesNotMatch(adminAuth, /\.local\/|RAG_ADMIN_SESSION_SECRET|readSecretFile/);
+    const pkg = JSON.parse(await fs.readFile(path.resolve(process.cwd(), "package.json"), "utf8"));
+    assert.equal(pkg.scripts["admin:hash-password"], undefined);
+    assert.equal(typeof pkg.scripts["admin:reset-password"], "string");
   });
 
   it("has no onboarding CLI: setup happens in the admin panel", async () => {

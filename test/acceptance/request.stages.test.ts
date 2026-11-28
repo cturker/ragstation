@@ -15,6 +15,7 @@ import { HttpError } from "../../src/http/errors.js";
 import type { OperationalLogEvent } from "../../src/observability/logger.js";
 import { answerQuestion, retrieveSources } from "../../src/rag.js";
 import { chooseTestChat } from "../helpers/chatChoice.js";
+import { openTestAdminAuth } from "../helpers/testAdminAuth.js";
 
 // The real retrieveSources / answerQuestion run here; only the edges are stubbed: Chroma, the built-in query
 // embedding and the chat LLM. Nothing touches the network or downloads a model.
@@ -22,7 +23,6 @@ const MODEL = "onnx-community/embeddinggemma-2-ONNX";
 const baseConfig: ResolvedConfig = {
   ...loadedConfig,
   rateLimitEnabled: false,
-  adminAuth: { ...loadedConfig.adminAuth, enabled: false },
 };
 
 const collection = {
@@ -63,6 +63,7 @@ async function startApp(overrides: Partial<ResolvedConfig> = {}, deps: Partial<A
   const app = createApp({
     runtimeConfig: { ...baseConfig, ...overrides },
     registry,
+    adminAuth: openTestAdminAuth(),
     logEvent: (event) => { operationalLogs.push(event); },
     ragHandlers: {
       resolveReadableCollection: async (req) => {

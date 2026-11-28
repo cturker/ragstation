@@ -6,10 +6,11 @@ import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, it } from "node:test";
-import { hashPassword } from "../src/admin/passwordHash.js";
+import { openTestAdminAuth } from "./helpers/testAdminAuth.js";
+import { seedAdminUsers, TEST_PASSWORD } from "./helpers/authSession.js";
 import { createApp } from "../src/app.js";
 import { requireVisibleRagCollection } from "../src/collections/resolveReadableCollection.js";
-import { createSqliteCollectionRegistry } from "../src/collections/sqliteRegistry.js";
+import { createSqliteCollectionRegistry, type SqliteRegistry } from "../src/collections/sqliteRegistry.js";
 import type { CollectionRegistry } from "../src/collections/types.js";
 import { config, type ResolvedConfig } from "../src/config.js";
 import { DEFAULT_BUILTIN_EMBEDDING_MODEL } from "../src/embeddings/models.js";
@@ -128,7 +129,7 @@ describe("generated code samples", () => {
 
 describe("GET /v1/admin/collections/:id/snippets", () => {
   let server: Server | undefined;
-  let registry: CollectionRegistry | undefined;
+  let registry: SqliteRegistry | undefined;
   let baseUrl = "";
 
   afterEach(async () => {
@@ -143,24 +144,12 @@ describe("GET /v1/admin/collections/:id/snippets", () => {
 
   async function start(options: { overrides?: Partial<ResolvedConfig>; adminAuth?: boolean } = {}) {
     registry = createSqliteCollectionRegistry({ dbPath: ":memory:" });
-    const adminAuthConfig: ResolvedConfig["adminAuth"] | undefined = options.adminAuth
-      ? {
-        enabled: true,
-        cookieName: "rag_admin_session",
-        sessionTtlMs: 60_000,
-        actionTokenTtlMs: 30_000,
-        sessionSecretEnvVar: "RAG_ADMIN_SESSION_SECRET",
-        users: (["viewer", "admin"] as const).map((role) => ({ username: role, passwordHash: "", role, tenantId: "tenant-a" })),
-      }
-      : undefined;
-    if (adminAuthConfig) {
-      const hash = await hashPassword("secret");
-      adminAuthConfig.users = adminAuthConfig.users.map((user) => ({ ...user, passwordHash: hash }));
+    if (options.adminAuth) {
+      await seedAdminUsers(registry, [{ username: "viewer", role: "viewer", tenantId: "tenant-a" }, { username: "admin", role: "admin", tenantId: "tenant-a" }]);
     }
     const runtimeConfig: ResolvedConfig = {
       ...config,
       chat: { ...config.chat },
-      ...(adminAuthConfig ? { adminAuth: adminAuthConfig } : {}),
       ...(options.overrides ?? {}),
     };
     const reg = registry;
@@ -168,7 +157,7 @@ describe("GET /v1/admin/collections/:id/snippets", () => {
       runtimeConfig,
       registry: reg,
       jobRunner: stubJobRunner,
-      adminAuth: adminAuthConfig ? createAdminAuthService({ config: adminAuthConfig, env: { RAG_ADMIN_SESSION_SECRET: "s" } }) : undefined,
+      adminAuth: options.adminAuth ? createAdminAuthService({ users: registry }) : openTestAdminAuth(),
       logEvent: () => {},
       ragHandlers: {
         resolveReadableCollection: async (req) =>
@@ -278,7 +267,7 @@ describe("GET /v1/admin/collections/:id/snippets", () => {
       const response = await fetch(`${baseUrl}/v1/admin/auth/login`, {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ username, password: "secret" }),
+        body: JSON.stringify({ username, password: TEST_PASSWORD }),
       });
       return (response.headers.get("set-cookie") ?? "").split(";")[0]!;
     };

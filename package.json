@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "tsx watch src/server.ts",
-    "admin:hash-password": "tsx src/admin/passwordHash.ts",
+    "admin:reset-password": "tsx src/admin/resetPassword.ts",
     "index": "tsx src/index.ts",
     "build": "tsc",
     "test": "node --import tsx --test test/*.test.ts test/acceptance/*.test.ts",

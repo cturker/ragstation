@@ -61,14 +61,8 @@ export function describeAccessKey(
 }
 
 /** What every key of this server is subject to: shown once, above the keys. */
-export function accessKeyServerWarnings(input: { adminAuthEnabled: boolean; requireAccessKey: boolean; keyCount: number }): Notice[] {
+export function accessKeyServerWarnings(input: { requireAccessKey: boolean; keyCount: number }): Notice[] {
   const warnings: Notice[] = [];
-  if (!input.adminAuthEnabled) {
-    warnings.push({
-      code: "ADMIN_AUTH_OFF",
-      message: "Admin auth is off: anyone who can reach this server can create, read and delete access keys. Turn it on before other people can reach the server: set adminAuth.enabled: true with its users in config/rag.config.yaml (password hashes from npm run admin:hash-password; with Docker, put the file in ./config) and restart the server. It is set only in the config file, not in the admin panel or .env.",
-    });
-  }
   if (!input.requireAccessKey) {
     warnings.push({
       code: "ACCESS_KEY_NOT_REQUIRED",

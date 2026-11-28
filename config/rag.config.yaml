@@ -69,28 +69,14 @@ rateLimit:
   # Requests per minute per tenant, user, collection and operation; 0 = off (env RAG_RATE_LIMIT_PER_MINUTE).
   maxRequestsPerMinute: 60
 
-adminAuth:
-  # Require login for /v1/admin and the admin panel.
-  enabled: false
-  # Session cookie name.
-  cookieName: rag_admin_session
-  # Session lifetime, in ms (8 hours).
-  sessionTtlMs: 28800000
-  # Lifetime of a single-use CSRF action token, in ms (5 minutes).
-  actionTokenTtlMs: 300000
-  # Env var holding the session signing secret (else .local/rag_admin_session.secret).
-  sessionSecretEnvVar: RAG_ADMIN_SESSION_SECRET
-  # Admin users: username, passwordHash (npm run admin:hash-password), role (viewer|operator|admin), tenantId.
-  users: []
-
 observability:
   # Delete operational/audit log entries older than this many days; null = keep all.
   logRetentionDays: null
 
 # Public RAG API (/v1/rag).
 ragApi:
-  # Every request needs a collection access key or an admin session (RAG_REQUIRE_ACCESS_KEY). Needs adminAuth
-  # enabled. false: requests without a key use the x-tenant-id header.
+  # Every request needs a collection access key or an admin session (RAG_REQUIRE_ACCESS_KEY). false: requests
+  # without a key use the x-tenant-id header.
   requireAccessKey: false
 
 sampleCollection:

@@ -42,6 +42,12 @@ export type ApiErrorCode =
   | "ACCESS_KEY_REQUIRED"
   | "ACCESS_KEY_ORIGIN_NOT_ALLOWED"
   | "ACCESS_KEY_NOT_FOUND"
+  | "SETUP_DONE"
+  | "SETUP_CODE_INVALID"
+  | "USER_EXISTS"
+  | "USER_NOT_FOUND"
+  | "LAST_ADMIN"
+  | "PASSWORD_INVALID"
   | "INTERNAL_ERROR";
 
 export type ApiErrorResponse = {

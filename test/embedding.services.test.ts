@@ -23,7 +23,9 @@ import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { createApp } from "../src/app.js";
 import { createAdminAuthService } from "../src/http/adminAuth.js";
-import { hashPassword } from "../src/admin/passwordHash.js";
+import { openTestAdminAuth } from "./helpers/testAdminAuth.js";
+import { seedAdminUsers, TEST_PASSWORD } from "./helpers/authSession.js";
+import type { AdminRole } from "../src/admin/users.js";
 
 const tenantA = { tenantId: "tenant-a", userId: "admin", requestId: "r1" };
 const tenantB = { tenantId: "tenant-b", userId: "admin", requestId: "r2" };
@@ -284,21 +286,21 @@ describe("embedding services API", () => {
   });
 
   async function start(options: {
-    adminAuth?: ReturnType<typeof createAdminAuthService>;
-    authConfig?: any;
+    /** Real sign-in with these users (role checks); otherwise every request is an admin. */
+    users?: Array<{ username: string; role: AdminRole }>;
     ragHandlers?: any;
   } = {}) {
     const registry = createSqliteCollectionRegistry({ dbPath: ":memory:" });
+    if (options.users) await seedAdminUsers(registry, options.users);
     const runtimeConfig: ResolvedConfig = {
       ...config,
       rateLimitEnabled: false,
-      adminAuth: options.authConfig ?? { ...config.adminAuth, enabled: false },
       embedding: { ...config.embedding },
     };
     const app = createApp({
       runtimeConfig,
       registry,
-      adminAuth: options.adminAuth,
+      adminAuth: options.users ? createAdminAuthService({ users: registry }) : openTestAdminAuth(),
       ragHandlers: options.ragHandlers,
       jobRunner: { start: () => {}, abort: () => false, drain: async () => {}, shutdown: async () => {} } as any,
       healthChecks: {
@@ -365,7 +367,7 @@ describe("embedding services API", () => {
     assert.deepEqual(initial.body.services.map((s: any) => [s.id, s.source, s.readOnly, s.configured]), [
       ["builtin", "builtin", true, true],
     ]);
-    assert.equal(initial.body.warnings.length, 1, "auth is off: the API warns every client");
+    assert.deepEqual(initial.body.warnings, [], "sign-in is always on: no warning");
 
     const created = await call("POST", "/v1/admin/embedding-services", { name: "OpenAI", baseUrl: "https://api.openai.test/v1/", apiKey: SECRET });
     assert.equal(created.status, 201);
@@ -587,25 +589,13 @@ describe("embedding services API", () => {
   });
 
   it("lets only admins manage services when admin auth is on", async () => {
-    const passwordHash = hashPassword("secret");
-    const authConfig = {
-      enabled: true,
-      cookieName: "rag_admin_session",
-      sessionTtlMs: 60_000,
-      actionTokenTtlMs: 30_000,
-      sessionSecretEnvVar: "RAG_ADMIN_SESSION_SECRET",
-      users: [
-        { username: "operator", passwordHash, role: "operator" as const, tenantId: "default" },
-        { username: "admin", passwordHash, role: "admin" as const, tenantId: "default" },
-      ],
-    };
-    const adminAuth = createAdminAuthService({ config: authConfig, env: { RAG_ADMIN_SESSION_SECRET: "s" } });
-    await start({ adminAuth, authConfig });
+    const users: Array<{ username: string; role: AdminRole }> = [{ username: "operator", role: "operator" }, { username: "admin", role: "admin" }];
+    await start({ users });
     const login = async (username: string) => {
       const response = await fetch(`${baseUrl}/v1/admin/auth/login`, {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ username, password: "secret" }),
+        body: JSON.stringify({ username, password: TEST_PASSWORD }),
       });
       return response.headers.get("set-cookie")!.split(";")[0];
     };
@@ -618,7 +608,7 @@ describe("embedding services API", () => {
 
     const admin = await login("admin");
     const list = await call("GET", "/v1/admin/embedding-services", undefined, { cookie: admin });
-    assert.deepEqual(list.body.warnings, [], "no warning once admin auth is on");
+    assert.deepEqual(list.body.warnings, [], "no warning");
     assert.equal((await call("POST", "/v1/admin/embedding-services", { name: "A", baseUrl: "http://a.test/v1" }, { cookie: admin })).status, 403, "action token required");
     const createToken = (await token(admin, "POST", "/v1/admin/embedding-services")).body.actionToken;
     const created = await call("POST", "/v1/admin/embedding-services", { name: "A", baseUrl: "http://a.test/v1" }, { cookie: admin, "x-admin-action-token": createToken });

@@ -15,8 +15,10 @@ import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import type { Request } from "express";
 import { createApp } from "../src/app.js";
-import { hashPassword } from "../src/admin/passwordHash.js";
 import { createAdminAuthService } from "../src/http/adminAuth.js";
+import { openTestAdminAuth } from "./helpers/testAdminAuth.js";
+import { seedAdminUsers, TEST_PASSWORD } from "./helpers/authSession.js";
+import type { AdminRole } from "../src/admin/users.js";
 import { getHttpOperationTarget } from "../src/observability/logger.js";
 import { RagQueryError, toChatGenerationError } from "../src/rag.js";
 
@@ -280,21 +282,21 @@ describe("chat services API", () => {
   }
 
   async function start(options: {
-    adminAuth?: ReturnType<typeof createAdminAuthService>;
-    authConfig?: any;
+    /** Real sign-in with these users (role checks); otherwise every request is an admin. */
+    users?: Array<{ username: string; role: AdminRole }>;
     answers?: Array<Record<string, any>>;
   } = {}) {
     const registry = createSqliteCollectionRegistry({ dbPath: ":memory:" });
+    if (options.users) await seedAdminUsers(registry, options.users);
     const runtimeConfig: ResolvedConfig = {
       ...config,
       rateLimitEnabled: false,
-      adminAuth: options.authConfig ?? { ...config.adminAuth, enabled: false },
       embedding: { ...config.embedding },
     };
     const app = createApp({
       runtimeConfig,
       registry,
-      adminAuth: options.adminAuth,
+      adminAuth: options.users ? createAdminAuthService({ users: registry }) : openTestAdminAuth(),
       jobRunner: { start: () => {}, abort: () => false, drain: async () => {}, shutdown: async () => {} } as any,
       ragHandlers: {
         resolveReadableCollection: async (req: any) =>
@@ -375,7 +377,7 @@ describe("chat services API", () => {
     const initial = await call("GET", "/v1/admin/chat-services");
     assert.equal(initial.status, 200);
     assert.deepEqual(initial.body.services, [], "no chat service comes from the config: every one is added here");
-    assert.equal(initial.body.warnings.length, 1, "auth is off: the API warns every client");
+    assert.deepEqual(initial.body.warnings, [], "sign-in is always on: no warning");
 
     const created = await call("POST", "/v1/admin/chat-services", { name: "Cloud", baseUrl: "https://cloud.test/v1/", apiKey: SECRET });
     assert.equal(created.status, 201);
@@ -534,27 +536,14 @@ describe("chat services API", () => {
   });
 
   it("lets only admins manage chat services and the chat choice when admin auth is on", async () => {
-    const passwordHash = hashPassword("secret");
-    const authConfig = {
-      enabled: true,
-      cookieName: "rag_admin_session",
-      sessionTtlMs: 60_000,
-      actionTokenTtlMs: 30_000,
-      sessionSecretEnvVar: "RAG_ADMIN_SESSION_SECRET",
-      users: [
-        { username: "viewer", passwordHash, role: "viewer" as const, tenantId: "default" },
-        { username: "operator", passwordHash, role: "operator" as const, tenantId: "default" },
-        { username: "admin", passwordHash, role: "admin" as const, tenantId: "default" },
-      ],
-    };
-    const adminAuth = createAdminAuthService({ config: authConfig, env: { RAG_ADMIN_SESSION_SECRET: "s" } });
-    const registry = await start({ adminAuth, authConfig });
+    const users: Array<{ username: string; role: AdminRole }> = [{ username: "viewer", role: "viewer" }, { username: "operator", role: "operator" }, { username: "admin", role: "admin" }];
+    const registry = await start({ users });
     const service = await registry.createChatService({ tenantId: "default", userId: "admin", requestId: "r" }, { displayName: "Ollama", baseUrl: "http://ollama.test/v1" });
     const login = async (username: string) => {
       const response = await fetch(`${baseUrl}/v1/admin/auth/login`, {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ username, password: "secret" }),
+        body: JSON.stringify({ username, password: TEST_PASSWORD }),
       });
       return response.headers.get("set-cookie")!.split(";")[0];
     };

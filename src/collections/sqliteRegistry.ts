@@ -13,6 +13,7 @@ import {
 } from "./indexState.js";
 import { BUILTIN_EMBEDDING_SERVICE_ID } from "../embeddings/models.js";
 import type { OperationalLogEvent } from "../observability/logger.js";
+import { AdminUserError, type AdminRole, type AdminUser, type AdminUserStore } from "../admin/users.js";
 import type {
   AccessKey,
   AuditLogRecord,
@@ -149,6 +150,17 @@ type AccessKeyRow = {
 /** Tables of service connections; the name is never taken from input. */
 type ServiceConnectionTable = "embedding_services" | "chat_services";
 
+type AdminUserRow = {
+  username: string;
+  password_hash: string;
+  role: string;
+  tenant_id: string;
+  credential_epoch: number;
+  created_at: string;
+  created_by: string;
+  updated_at: string;
+};
+
 type ChatSettingsRow = {
   tenant_id: string;
   service_id: string;
@@ -216,7 +228,10 @@ type OperationalLogRow = {
 
 type SqliteDatabase = Database.Database;
 
-export function createSqliteCollectionRegistry(options: SqliteRegistryOptions): CollectionRegistry {
+/** The SQLite registry: collections, jobs, services and the admin users. */
+export type SqliteRegistry = CollectionRegistry & AdminUserStore;
+
+export function createSqliteCollectionRegistry(options: SqliteRegistryOptions): SqliteRegistry {
   const db = openDatabase(options.dbPath);
   initializeSchema(db);
 
@@ -369,6 +384,17 @@ function initializeSchema(db: SqliteDatabase): void {
       updated_at TEXT NOT NULL
     );
 
+    CREATE TABLE IF NOT EXISTS admin_users (
+      username TEXT PRIMARY KEY,
+      password_hash TEXT NOT NULL,
+      role TEXT NOT NULL,
+      tenant_id TEXT NOT NULL,
+      credential_epoch INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL,
+      created_by TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
     CREATE TABLE IF NOT EXISTS access_keys (
       id TEXT PRIMARY KEY,
       tenant_id TEXT NOT NULL,
@@ -470,8 +496,96 @@ function dropColumnIfExists(db: SqliteDatabase, tableName: string, columnName: s
   db.exec(`ALTER TABLE ${tableName} DROP COLUMN ${columnName}`);
 }
 
-class SqliteCollectionRegistry implements CollectionRegistry {
+class SqliteCollectionRegistry implements CollectionRegistry, AdminUserStore {
   constructor(private readonly db: SqliteDatabase) {}
+
+  // ---- Admin users (one organisation per server; see src/admin/users.ts) ----
+
+  async countAdminUsers(): Promise<number> {
+    return (this.db.prepare("SELECT COUNT(*) AS count FROM admin_users").get() as { count: number }).count;
+  }
+
+  async getAdminUser(username: string): Promise<AdminUser | null> {
+    const row = this.db.prepare("SELECT * FROM admin_users WHERE username = ?").get(username) as AdminUserRow | undefined;
+    return row ? mapAdminUserRow(row) : null;
+  }
+
+  async listAdminUsers(tenantId: string): Promise<AdminUser[]> {
+    const rows = this.db
+      .prepare("SELECT * FROM admin_users WHERE tenant_id = ? ORDER BY created_at, username")
+      .all(tenantId) as AdminUserRow[];
+    return rows.map(mapAdminUserRow);
+  }
+
+  async createFirstAdminUser(input: { username: string; passwordHash: string; tenantId: string }): Promise<AdminUser | null> {
+    const now = new Date().toISOString();
+    // One statement: only while there is no user at all, so two setup requests can never both succeed.
+    const result = this.db.prepare(`
+      INSERT INTO admin_users (username, password_hash, role, tenant_id, credential_epoch, created_at, created_by, updated_at)
+      SELECT @username, @passwordHash, 'admin', @tenantId, 0, @now, 'setup', @now
+      WHERE NOT EXISTS (SELECT 1 FROM admin_users)
+    `).run({ ...input, now });
+    return result.changes === 1 ? this.getAdminUser(input.username) : null;
+  }
+
+  async createAdminUser(input: { username: string; passwordHash: string; role: AdminRole; tenantId: string; createdBy: string }): Promise<AdminUser> {
+    const now = new Date().toISOString();
+    try {
+      this.db.prepare(`
+        INSERT INTO admin_users (username, password_hash, role, tenant_id, credential_epoch, created_at, created_by, updated_at)
+        VALUES (@username, @passwordHash, @role, @tenantId, 0, @now, @createdBy, @now)
+      `).run({ ...input, now });
+    } catch (error) {
+      if (error instanceof Error && /UNIQUE|PRIMARY KEY/i.test(error.message)) {
+        throw new AdminUserError("USER_EXISTS", `A user named ${input.username} already exists.`);
+      }
+      throw error;
+    }
+    return (await this.getAdminUser(input.username))!;
+  }
+
+  async updateAdminUser(tenantId: string, username: string, patch: { role?: AdminRole; passwordHash?: string }): Promise<AdminUser> {
+    const update = this.db.transaction(() => {
+      const row = this.db.prepare("SELECT * FROM admin_users WHERE tenant_id = ? AND username = ?").get(tenantId, username) as AdminUserRow | undefined;
+      if (!row) throw new AdminUserError("USER_NOT_FOUND", `User ${username} was not found.`);
+      if (patch.role && patch.role !== "admin" && row.role === "admin") this.assertAnotherAdmin(tenantId, username);
+      this.db.prepare(`
+        UPDATE admin_users SET
+          role = COALESCE(@role, role),
+          password_hash = COALESCE(@passwordHash, password_hash),
+          credential_epoch = credential_epoch + @epochStep,
+          updated_at = @now
+        WHERE username = @username
+      `).run({
+        role: patch.role ?? null,
+        passwordHash: patch.passwordHash ?? null,
+        epochStep: patch.passwordHash ? 1 : 0,
+        now: new Date().toISOString(),
+        username,
+      });
+    });
+    update();
+    return (await this.getAdminUser(username))!;
+  }
+
+  async deleteAdminUser(tenantId: string, username: string): Promise<void> {
+    this.db.transaction(() => {
+      const row = this.db.prepare("SELECT * FROM admin_users WHERE tenant_id = ? AND username = ?").get(tenantId, username) as AdminUserRow | undefined;
+      if (!row) throw new AdminUserError("USER_NOT_FOUND", `User ${username} was not found.`);
+      if (row.role === "admin") this.assertAnotherAdmin(tenantId, username);
+      this.db.prepare("DELETE FROM admin_users WHERE username = ?").run(username);
+    })();
+  }
+
+  /** Inside a transaction: some other admin of the tenant remains, or LAST_ADMIN. */
+  private assertAnotherAdmin(tenantId: string, username: string): void {
+    const others = (this.db
+      .prepare("SELECT COUNT(*) AS count FROM admin_users WHERE tenant_id = ? AND role = 'admin' AND username != ?")
+      .get(tenantId, username) as { count: number }).count;
+    if (others === 0) {
+      throw new AdminUserError("LAST_ADMIN", "This is the last admin: make another user an admin first.");
+    }
+  }
 
   async listVisibleCollections(context: RequestContext): Promise<RagCollection[]> {
     const rows = this.db
@@ -2460,6 +2574,19 @@ function mapServiceConnectionRow(row: ServiceConnectionRow): ServiceConnection {
     maxParallelRequests: row.max_parallel_requests,
     createdBy: row.created_by,
     createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+function mapAdminUserRow(row: AdminUserRow): AdminUser {
+  return {
+    username: row.username,
+    passwordHash: row.password_hash,
+    role: row.role as AdminRole,
+    tenantId: row.tenant_id,
+    credentialEpoch: row.credential_epoch,
+    createdAt: row.created_at,
+    createdBy: row.created_by,
     updatedAt: row.updated_at,
   };
 }

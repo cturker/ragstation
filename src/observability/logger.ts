@@ -185,6 +185,14 @@ export function getHttpOperationTarget(req: Request): { operation: string; colle
       };
     }
 
+    if (/^\/v1\/admin\/users$/.test(req.path)) {
+      return { operation: "user_create" };
+    }
+
+    if (/^\/v1\/admin\/setup$/.test(req.path)) {
+      return { operation: "admin_setup" };
+    }
+
     const jobDeleteMatch = /^\/v1\/admin\/jobs\/bulk-delete$/.exec(req.path);
     if (jobDeleteMatch) {
       return {
@@ -220,6 +228,18 @@ export function getHttpOperationTarget(req: Request): { operation: string; colle
     return { operation: "chat_settings_update" };
   }
 
+  if (req.method === "PATCH" && /^\/v1\/admin\/users\/[^/]+$/.test(req.path)) {
+    return { operation: "user_update" };
+  }
+
+  if (req.method === "PUT" && /^\/v1\/admin\/account\/password$/.test(req.path)) {
+    return { operation: "password_change" };
+  }
+
+  if (req.method === "PUT" && /^\/v1\/admin\/settings$/.test(req.path)) {
+    return { operation: "settings_update" };
+  }
+
   if (req.method === "DELETE") {
     if (/^\/v1\/admin\/embedding-services\/[^/]+$/.test(req.path)) {
       return { operation: "embedding_service_delete" };
@@ -235,6 +255,10 @@ export function getHttpOperationTarget(req: Request): { operation: string; colle
 
     if (/^\/v1\/admin\/access-keys\/[^/]+$/.test(req.path)) {
       return { operation: "access_key_delete" };
+    }
+
+    if (/^\/v1\/admin\/users\/[^/]+$/.test(req.path)) {
+      return { operation: "user_delete" };
     }
 
     const documentMatch = /^\/v1\/admin\/collections\/([^/]+)\/files\/([^/]+)$/.exec(req.path);

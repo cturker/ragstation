@@ -2,15 +2,16 @@ import assert from "node:assert/strict";
 import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterEach, describe, it } from "node:test";
-import { hashPassword } from "../src/admin/passwordHash.js";
 import { createApp } from "../src/app.js";
 import { requireVisibleRagCollection } from "../src/collections/resolveReadableCollection.js";
-import { createSqliteCollectionRegistry } from "../src/collections/sqliteRegistry.js";
+import { createSqliteCollectionRegistry, type SqliteRegistry } from "../src/collections/sqliteRegistry.js";
 import type { CollectionRegistry, RagCollection } from "../src/collections/types.js";
 import { config, type ResolvedConfig } from "../src/config.js";
 import { DEFAULT_BUILTIN_EMBEDDING_MODEL } from "../src/embeddings/models.js";
 import { normalizeAllowedOrigin } from "../src/http/accessKeyRoutes.js";
 import { createAdminAuthService } from "../src/http/adminAuth.js";
+import { openTestAdminAuth } from "./helpers/testAdminAuth.js";
+import { seedAdminUsers, TEST_PASSWORD } from "./helpers/authSession.js";
 import type { RequestContext } from "../src/http/requestContext.js";
 import { isOriginAllowed, isSameOrigin } from "../src/http/ragAccess.js";
 import type { IndexJobRunner } from "../src/indexing/jobRunner.js";
@@ -21,18 +22,12 @@ const tenantA: RequestContext = { tenantId: "tenant-a", userId: "admin", request
 const tenantB: RequestContext = { tenantId: "tenant-b", userId: "admin", requestId: "r" };
 const SITE = "https://shop.example.com";
 
-const authConfig = (passwordHash: string): ResolvedConfig["adminAuth"] => ({
-  enabled: true,
-  cookieName: "rag_admin_session",
-  sessionTtlMs: 60_000,
-  actionTokenTtlMs: 30_000,
-  sessionSecretEnvVar: "RAG_ADMIN_SESSION_SECRET",
-  users: [
-    { username: "viewer", passwordHash, role: "viewer", tenantId: "tenant-a" },
-    { username: "operator", passwordHash, role: "operator", tenantId: "tenant-a" },
-    { username: "admin", passwordHash, role: "admin", tenantId: "tenant-a" },
-  ],
-});
+/** The users of the sign-in tests (tenant-a), added to the registry as in the admin panel. */
+const USERS = [
+  { username: "viewer", role: "viewer" as const, tenantId: "tenant-a" },
+  { username: "operator", role: "operator" as const, tenantId: "tenant-a" },
+  { username: "admin", role: "admin" as const, tenantId: "tenant-a" },
+];
 
 const builtinCollection = (displayName: string) => ({
   displayName,
@@ -104,7 +99,7 @@ describe("allowed origins and same-origin checks", () => {
 
 describe("the public RAG API with access keys", () => {
   let server: Server | undefined;
-  let registry: CollectionRegistry | undefined;
+  let registry: SqliteRegistry | undefined;
   let baseUrl = "";
   let logs: OperationalLogEvent[] = [];
 
@@ -121,16 +116,14 @@ describe("the public RAG API with access keys", () => {
 
   async function start(options: { overrides?: Partial<ResolvedConfig>; adminAuth?: boolean } = {}) {
     registry = createSqliteCollectionRegistry({ dbPath: ":memory:" });
-    const adminAuthConfig = options.adminAuth ? authConfig(await hashPassword("secret")) : undefined;
+    if (options.adminAuth) await seedAdminUsers(registry, USERS);
     const runtimeConfig: ResolvedConfig = {
       ...config,
       chat: { ...config.chat },
-      ...(adminAuthConfig ? { adminAuth: adminAuthConfig } : {}),
       ...(options.overrides ?? {}),
     };
-    const adminAuth = adminAuthConfig
-      ? createAdminAuthService({ config: adminAuthConfig, env: { RAG_ADMIN_SESSION_SECRET: "session-secret" } })
-      : undefined;
+    // adminAuth: real sign-in with USERS; otherwise every request is an admin of its x-tenant-id.
+    const adminAuth = options.adminAuth ? createAdminAuthService({ users: registry }) : openTestAdminAuth();
     const reg = registry;
     const app = createApp({
       runtimeConfig,
@@ -356,7 +349,7 @@ describe("the public RAG API with access keys", () => {
     assert.equal(keyless.body.code, "ACCESS_KEY_REQUIRED");
     assert.equal((await call("GET", "/v1/rag/collections", { headers: bearer })).status, 200);
 
-    const login = await call("POST", "/v1/admin/auth/login", { body: { username: "viewer", password: "secret" } });
+    const login = await call("POST", "/v1/admin/auth/login", { body: { username: "viewer", password: TEST_PASSWORD } });
     const cookie = (login.headers.get("set-cookie") ?? "").split(";")[0]!;
     const withSession = await call("GET", "/v1/rag/collections", { headers: { cookie, "x-tenant-id": "tenant-b" } });
     assert.equal(withSession.status, 200);
@@ -368,17 +361,10 @@ describe("the public RAG API with access keys", () => {
     assert.ok(sessionReady.body.config, "an admin session gets the full summary");
   });
 
-  it("refuses to start with requireAccessKey while admin auth is off", () => {
-    assert.throws(
-      () => createApp({ runtimeConfig: { ...config, requireAccessKey: true, adminAuth: { ...config.adminAuth, enabled: false } } }),
-      /requireAccessKey.*adminAuth/,
-    );
-  });
-
   it("admin API: only admins manage keys, with action tokens, validation, no-store and activity log entries", async () => {
     await start({ adminAuth: true });
     const login = async (username: string) => {
-      const response = await call("POST", "/v1/admin/auth/login", { body: { username, password: "secret" } });
+      const response = await call("POST", "/v1/admin/auth/login", { body: { username, password: TEST_PASSWORD } });
       return (response.headers.get("set-cookie") ?? "").split(";")[0]!;
     };
     const token = async (cookie: string, method: string, path: string) =>

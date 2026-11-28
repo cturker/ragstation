@@ -35,32 +35,6 @@ export const MAX_RETRIEVAL_K = 50;
 
 export const DISTANCE_METRICS = ["l2", "cosine", "ip"] as const;
 const distanceMetricSchema = z.enum(DISTANCE_METRICS);
-const adminRoleSchema = z.enum(["viewer", "operator", "admin"]);
-const adminAuthUserSchema = z.object({
-  username: z.string().trim().min(1),
-  passwordHash: z.string().trim().min(1),
-  role: adminRoleSchema,
-  tenantId: z.string().trim().min(1),
-}).strict();
-
-const defaultAdminAuthConfig = {
-  enabled: false,
-  cookieName: "rag_admin_session",
-  sessionTtlMs: 8 * 60 * 60 * 1000,
-  actionTokenTtlMs: 5 * 60 * 1000,
-  sessionSecretEnvVar: "RAG_ADMIN_SESSION_SECRET",
-  users: [],
-};
-
-const adminAuthSchema = z.object({
-  enabled: z.boolean().default(defaultAdminAuthConfig.enabled),
-  cookieName: z.string().trim().min(1).default(defaultAdminAuthConfig.cookieName),
-  sessionTtlMs: z.number().int().positive().default(defaultAdminAuthConfig.sessionTtlMs),
-  actionTokenTtlMs: z.number().int().positive().default(defaultAdminAuthConfig.actionTokenTtlMs),
-  sessionSecretEnvVar: z.string().trim().min(1).default(defaultAdminAuthConfig.sessionSecretEnvVar),
-  users: z.array(adminAuthUserSchema).default(defaultAdminAuthConfig.users),
-}).strict();
-
 /**
  * Model parameters of answer generation (/query). They are only sent when set; otherwise the provider's defaults
  * apply. The chat LLM itself is a chat service chosen in the admin panel.
@@ -146,7 +120,6 @@ export const configSchema = z.object({
     /** Requests per minute per tenant, user, collection and operation (query, retrieve, reindex); 0 turns it off. */
     maxRequestsPerMinute: z.number().int().nonnegative().default(60),
   }).strict().optional(),
-  adminAuth: adminAuthSchema.default(defaultAdminAuthConfig),
   observability: z.object({
     /** Delete operational log entries (which also feed the audit log) older than this many days; unset = keep all. */
     logRetentionDays: z.number().int().positive().nullable().default(null),
@@ -154,8 +127,8 @@ export const configSchema = z.object({
   /** The public RAG API (/v1/rag). */
   ragApi: z.object({
     /**
-     * Every /v1/rag request needs a collection access key (or an admin session). Needs adminAuth.enabled: with an
-     * open admin API anyone could create a key. Off: requests without a key use the x-tenant-id header.
+     * Every /v1/rag request needs a collection access key (or an admin session). Off: requests without a key use
+     * the x-tenant-id header.
      */
     requireAccessKey: z.boolean().default(false),
   }).strict().default({}),
@@ -210,6 +183,12 @@ const REMOVED_CONFIG_KEYS: ReadonlyArray<{ path: [string, string]; replacement: 
   { path: ["embedding", "model"], replacement: "nothing: a new collection uses the built-in model unless it names an embedding service (admin panel: Embedding services)" },
   { path: ["embedding", "baseUrl"], replacement: "an embedding service added in the admin panel (Embedding services)" },
   { path: ["embedding", "maxParallelRequests"], replacement: "the embedding service's maxParallelRequests (admin panel: Embedding services)" },
+  { path: ["adminAuth", "enabled"], replacement: "nothing: admin sign-in is always on; the first admin is created on the setup page (the code is in the server's log)" },
+  { path: ["adminAuth", "users"], replacement: "users managed in the admin panel (Users)" },
+  { path: ["adminAuth", "cookieName"], replacement: "nothing (fixed: rag_admin_session)" },
+  { path: ["adminAuth", "sessionTtlMs"], replacement: "nothing (fixed: 8 hours)" },
+  { path: ["adminAuth", "actionTokenTtlMs"], replacement: "nothing (fixed: 5 minutes)" },
+  { path: ["adminAuth", "sessionSecretEnvVar"], replacement: "nothing: the session secret is made at every start" },
   { path: ["chat", "baseUrl"], replacement: "a chat service added in the admin panel (Chat services)" },
   { path: ["chat", "model"], replacement: "the model chosen with the chat service in the admin panel (Chat services)" },
   { path: ["chat", "maxParallelRequests"], replacement: "the chat service's maxParallelRequests (admin panel: Chat services)" },
@@ -335,7 +314,6 @@ export function resolveConfig(
     rateLimitMaxRequestsPerWindow: rawConfig.rateLimit?.maxRequestsPerMinute ?? 60,
     /** Where each server-wide setting comes from (GET /v1/admin/server-info). */
     settingSources: resolveSettingSources(options.fileConfig, options.env ?? process.env),
-    adminAuth: rawConfig.adminAuth ?? defaultAdminAuthConfig,
     /** null: operational logs (and the audit log) are kept forever. */
     logRetentionDays: rawConfig.observability?.logRetentionDays ?? null,
     sampleCollectionEnabled: rawConfig.sampleCollection.enabled,

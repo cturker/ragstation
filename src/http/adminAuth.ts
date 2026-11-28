@@ -1,14 +1,24 @@
-import { readFileSync } from "node:fs";
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
-import path from "node:path";
 import type { NextFunction, Request, Response } from "express";
 import { HttpError } from "./errors.js";
 import type { RequestContext } from "./requestContext.js";
-import type { ResolvedConfig } from "../config.js";
-import { parsePasswordHash, verifyPasswordHash } from "../admin/passwordHash.js";
-import { readSecretFile } from "../secrets.js";
+import { hashPassword, verifyPasswordHash } from "../admin/passwordHash.js";
+import {
+  DEFAULT_TENANT_ID,
+  normalizeUsername,
+  type AdminRole,
+  type AdminUser,
+  type AdminUserStore,
+} from "../admin/users.js";
 
-export type AdminRole = "viewer" | "operator" | "admin";
+export type { AdminRole };
+
+/**
+ * Admin login is always on. Users live in the registry (admin panel: Users); the first admin is created on the
+ * setup page with the one-time code this server prints while there is no user. Sessions and action tokens live in
+ * this process's memory and are signed with a secret made at start, so a restart signs everyone out.
+ */
+
 export type AdminCapability =
   | "read"
   | "createCollection"
@@ -22,7 +32,9 @@ export type AdminCapability =
   | "manageDocuments"
   | "manageEmbeddingServices"
   | "manageChatServices"
-  | "manageAccessKeys";
+  | "manageAccessKeys"
+  | "manageUsers"
+  | "manageSettings";
 
 export type AdminSessionSummary = {
   username: string;
@@ -31,9 +43,11 @@ export type AdminSessionSummary = {
   expiresAt: string;
 };
 
-type AdminSessionRecord = AdminSessionSummary & {
+export type AdminSessionRecord = AdminSessionSummary & {
   sessionId: string;
   expiresAtMs: number;
+  /** The user's credentialEpoch at sign-in: a password change ends the session. */
+  credentialEpoch: number;
 };
 
 type AdminActionTokenPayload = {
@@ -57,9 +71,14 @@ type AdminRouteMatch = {
   actionTokenRequired: boolean;
 };
 
-type AdminUserConfig = ResolvedConfig["adminAuth"]["users"][number];
-
-type AdminAuthConfig = ResolvedConfig["adminAuth"];
+export const ADMIN_SESSION_COOKIE = "rag_admin_session";
+export const ADMIN_SESSION_TTL_MS = 8 * 60 * 60 * 1000;
+export const ADMIN_ACTION_TOKEN_TTL_MS = 5 * 60 * 1000;
+/** Failed sign-ins per client and username before a wait (then LOGIN_WINDOW_MS). */
+const MAX_FAILED_LOGINS = 10;
+const LOGIN_WINDOW_MS = 15 * 60 * 1000;
+/** At most one setup attempt per second (the code has 80 bits; this keeps guessing pointless). */
+const SETUP_ATTEMPT_INTERVAL_MS = 1000;
 
 const READ_ONLY_CAPABILITIES: AdminCapability[] = ["read"];
 const OPERATOR_CAPABILITIES: AdminCapability[] = [
@@ -72,7 +91,8 @@ const OPERATOR_CAPABILITIES: AdminCapability[] = [
   "manageDocuments",
 ];
 // Embedding and chat services (and the tenant's chat choice) decide where questions and document text are
-// sent, and access keys open a collection to other apps and websites, so only admins manage them.
+// sent, access keys open a collection to other apps and websites, users decide who signs in and settings apply to
+// the whole server, so only admins manage them.
 const ADMIN_CAPABILITIES: AdminCapability[] = [
   ...OPERATOR_CAPABILITIES,
   "deleteCollection",
@@ -81,8 +101,9 @@ const ADMIN_CAPABILITIES: AdminCapability[] = [
   "manageEmbeddingServices",
   "manageChatServices",
   "manageAccessKeys",
+  "manageUsers",
+  "manageSettings",
 ];
-export const defaultAdminSessionSecretFilePath = ".local/rag_admin_session.secret";
 
 const ADMIN_ROUTE_PATTERNS: Array<{
   method: string;
@@ -133,6 +154,15 @@ const ADMIN_ROUTE_PATTERNS: Array<{
   { method: "POST", pattern: /^\/v1\/admin\/jobs\/[^/]+\/cancel\/?$/, capability: "cancelJob", actionTokenRequired: true },
   { method: "DELETE", pattern: /^\/v1\/admin\/jobs\/[^/]+\/?$/, capability: "deleteJob", actionTokenRequired: true },
   { method: "POST", pattern: /^\/v1\/admin\/jobs\/bulk-delete\/?$/, capability: "bulkDeleteJobs", actionTokenRequired: true },
+  // Users (admins) and one's own password (every signed-in user).
+  { method: "GET", pattern: /^\/v1\/admin\/users\/?$/, capability: "manageUsers", actionTokenRequired: false },
+  { method: "POST", pattern: /^\/v1\/admin\/users\/?$/, capability: "manageUsers", actionTokenRequired: true },
+  { method: "PATCH", pattern: /^\/v1\/admin\/users\/[^/]+\/?$/, capability: "manageUsers", actionTokenRequired: true },
+  { method: "DELETE", pattern: /^\/v1\/admin\/users\/[^/]+\/?$/, capability: "manageUsers", actionTokenRequired: true },
+  { method: "PUT", pattern: /^\/v1\/admin\/account\/password\/?$/, capability: "read", actionTokenRequired: true },
+  // Server settings: everyone signed in reads them, admins change them.
+  { method: "GET", pattern: /^\/v1\/admin\/settings\/?$/, capability: "read", actionTokenRequired: false },
+  { method: "PUT", pattern: /^\/v1\/admin\/settings\/?$/, capability: "manageSettings", actionTokenRequired: true },
 ];
 
 function normalizePath(path: string): string {
@@ -159,60 +189,12 @@ function safeEqual(expected: string, actual: string): boolean {
   return timingSafeEqual(left, right);
 }
 
-function createSessionId(): string {
-  return randomBytes(32).toString("base64url");
-}
-
-function createNonce(): string {
-  return randomBytes(16).toString("base64url");
-}
-
 function toSummary(record: AdminSessionRecord): AdminSessionSummary {
   return {
     username: record.username,
     role: record.role,
     tenantId: record.tenantId,
     expiresAt: new Date(record.expiresAtMs).toISOString(),
-  };
-}
-
-function ensureValidPasswordHashes(users: AdminUserConfig[]): void {
-  for (const user of users) {
-    parsePasswordHash(user.passwordHash);
-  }
-}
-
-function readConfiguredSessionSecret(sessionSecretFilePath: string): string {
-  return readSecretFile(sessionSecretFilePath, "admin session secret");
-}
-
-export function validateAdminAuthConfig(input: {
-  config: AdminAuthConfig;
-  env?: NodeJS.ProcessEnv;
-  sessionSecretFilePath?: string;
-}): { secret: string; sessionSecretConfigured: boolean } {
-  const cfg = input.config;
-  const sessionSecretFilePath = input.sessionSecretFilePath ?? defaultAdminSessionSecretFilePath;
-  const configuredSecret = (input.env?.[cfg.sessionSecretEnvVar] ?? "").trim();
-  const fileSecret = configuredSecret.length > 0 ? "" : readConfiguredSessionSecret(sessionSecretFilePath);
-  const sessionSecretConfigured = configuredSecret.length > 0 || fileSecret.length > 0;
-  const secret = cfg.enabled ? (configuredSecret.length > 0 ? configuredSecret : fileSecret) : "";
-
-  if (cfg.enabled) {
-    if (!secret) {
-      throw new Error(
-        `Admin auth is enabled but ${cfg.sessionSecretEnvVar} is missing and no secret file was found at ${sessionSecretFilePath}.`,
-      );
-    }
-    if (!Array.isArray(cfg.users) || cfg.users.length === 0) {
-      throw new Error("Admin auth is enabled but no admin users are configured.");
-    }
-    ensureValidPasswordHashes(cfg.users);
-  }
-
-  return {
-    secret,
-    sessionSecretConfigured,
   };
 }
 
@@ -225,11 +207,6 @@ export function capabilitiesForRole(role: AdminRole): AdminCapability[] {
     return [...OPERATOR_CAPABILITIES];
   }
   return [...READ_ONLY_CAPABILITIES];
-}
-
-/** Every capability: what a request may do when admin auth is disabled. */
-export function allAdminCapabilities(): AdminCapability[] {
-  return [...ADMIN_CAPABILITIES];
 }
 
 export function hasAdminCapability(role: AdminRole, capability: AdminCapability): boolean {
@@ -250,159 +227,157 @@ export function matchAdminRoute(method: string, path: string): AdminRouteMatch |
   return null;
 }
 
+/** A route's own capability check (besides the global guard): the signed-in session must allow it. */
+export function requireCapability(capability: AdminCapability) {
+  return (_req: Request, res: Response, next: NextFunction): void => {
+    const session = res.locals.adminSessionRecord as AdminSessionRecord | undefined;
+    if (!session) {
+      next(new HttpError(401, "UNAUTHORIZED", "Admin session required."));
+      return;
+    }
+    if (!hasAdminCapability(session.role, capability)) {
+      next(new HttpError(403, "FORBIDDEN", "Admin role does not allow this operation."));
+      return;
+    }
+    next();
+  };
+}
+
 export function isAdminActionTokenRequired(method: string, path: string): boolean {
   return matchAdminRoute(method, path)?.actionTokenRequired ?? false;
 }
 
-export function createAdminAuthService(input: {
-  config: AdminAuthConfig;
-  env?: NodeJS.ProcessEnv;
-  sessionSecretFilePath?: string;
-  now?: () => number;
-}) {
-  const cfg = input.config;
-  const now = input.now ?? (() => Date.now());
-  const { secret } = validateAdminAuthConfig({
-    config: cfg,
-    env: input.env,
-    sessionSecretFilePath: input.sessionSecretFilePath,
-  });
+/** "ABCD-EFGH-…": 80 random bits in Crockford-like base32 (no 0/O, 1/I/L), easy to type from a log. */
+export function createSetupCode(): string {
+  const alphabet = "23456789ABCDEFGHJKMNPQRSTUVWXYZ";
+  const bytes = randomBytes(20);
+  const chars = [...bytes].map((byte) => alphabet[byte % alphabet.length]).join("");
+  return chars.match(/.{4}/g)!.join("-");
+}
 
-  const userMap = new Map(cfg.users.map((user) => [user.username, user]));
+function normalizeSetupCode(code: string): string {
+  return code.trim().toUpperCase().replace(/[^0-9A-Z]/g, "");
+}
+
+/** What the admin routes need from the sign-in service (the tests use an open double of it). */
+export interface AdminAuthService {
+  /** The signed-in session of the request, checked against the user (a removed user or a changed password ends it). */
+  getSessionRecordFromRequest(req: Request): Promise<AdminSessionRecord | null>;
+  getSessionSummaryFromRequest(req: Request): Promise<AdminSessionSummary | null>;
+  /** Signs in, or null for a wrong name or password. 429 after too many failures from one client for one name. */
+  login(username: string, password: string, clientKey: string): Promise<AdminSessionRecord | null>;
+  /** A new session for a user (after the first admin is created, or after a password change). */
+  startSession(user: AdminUser): AdminSessionRecord;
+  /** Ends a user's sessions (it was deleted, or its password changed), except the one given. */
+  endUserSessions(username: string, exceptSessionId?: string): void;
+  logout(req: Request, res: Response): void;
+  setSessionCookie(res: Response, sessionId: string): void;
+  clearSessionCookie(res: Response): void;
+  requireSession(req: Request, res: Response, next: NextFunction): void;
+  createActionToken(session: AdminSessionRecord, input: { method: string; path: string }): { actionToken: string; expiresAt: string };
+  requireActionTokenFor(path?: string): (req: Request, res: Response, next: NextFunction) => void;
+  matchAdminRoute: typeof matchAdminRoute;
+  hasAdminCapability: typeof hasAdminCapability;
+  setup: {
+    /** True while there is no user: the setup page asks for the code. */
+    isRequired(): Promise<boolean>;
+    /** The one-time code (printed to the server's log, never returned by the API). */
+    code(): string;
+    /** Creates the first admin; 403 for a wrong code, 409 once a user exists, 429 when tried too often. */
+    complete(input: { setupCode: string; username: string; password: string }): Promise<AdminSessionRecord>;
+  };
+}
+
+/** A user store with nobody in it and no setup: every admin route answers 401 (fail closed). */
+export const NO_ADMIN_USERS: AdminUserStore = {
+  countAdminUsers: async () => 1,
+  getAdminUser: async () => null,
+  listAdminUsers: async () => [],
+  createFirstAdminUser: async () => null,
+  createAdminUser: async () => { throw new Error("No user store."); },
+  updateAdminUser: async () => { throw new Error("No user store."); },
+  deleteAdminUser: async () => { throw new Error("No user store."); },
+};
+
+export function createAdminAuthService(input: {
+  users: AdminUserStore;
+  now?: () => number;
+  /** For tests; a random code otherwise. */
+  setupCode?: string;
+}): AdminAuthService {
+  const users = input.users;
+  const now = input.now ?? (() => Date.now());
+  // Sessions live in memory, so a secret per process is all they need (a restart signs everyone out anyway).
+  const secret = randomBytes(32).toString("base64url");
+  const setupCode = input.setupCode ?? createSetupCode();
+
   const sessions = new Map<string, AdminSessionRecord>();
   const actionTokens = new Map<string, AdminActionTokenRecord>();
-
-  function isEnabled(): boolean {
-    return cfg.enabled;
-  }
-
-  function buildClearedCookie(): string {
-    const parts = [
-      `${cfg.cookieName}=`,
-      "Path=/",
-      "HttpOnly",
-      "SameSite=Lax",
-      "Max-Age=0",
-    ];
-    if (process.env.NODE_ENV === "production") {
-      parts.push("Secure");
-    }
-    return parts.join("; ");
-  }
+  const failedLogins = new Map<string, { count: number; firstAtMs: number }>();
+  let lastSetupAttemptMs = 0;
+  // Unknown users are checked against this, so a wrong name takes as long as a wrong password.
+  let dummyHash: Promise<string> | undefined;
 
   function signCookie(sessionId: string): string {
     return `${sessionId}.${createSignature(secret, sessionId)}`;
   }
 
   function parseSignedCookie(value: string | undefined): string | null {
-    if (!value) {
-      return null;
-    }
+    if (!value) return null;
     const [sessionId, signature] = value.split(".");
-    if (!sessionId || !signature) {
-      return null;
-    }
-    if (!safeEqual(createSignature(secret, sessionId), signature)) {
-      return null;
-    }
-    return sessionId;
-  }
-
-  function getCookieHeaderValue(req: Request): string | undefined {
-    const cookieHeader = req.headers.cookie;
-    if (typeof cookieHeader === "string") {
-      return cookieHeader;
-    }
-    if (Array.isArray(cookieHeader)) {
-      return cookieHeader[0];
-    }
-    return undefined;
+    if (!sessionId || !signature) return null;
+    return safeEqual(createSignature(secret, sessionId), signature) ? sessionId : null;
   }
 
   function readCookie(req: Request): string | null {
-    const cookieHeader = getCookieHeaderValue(req);
-    if (!cookieHeader) {
-      return null;
-    }
-    const pairs = cookieHeader.split(";").map((value) => value.trim());
-    for (const pair of pairs) {
+    const header = Array.isArray(req.headers.cookie) ? req.headers.cookie[0] : req.headers.cookie;
+    if (!header) return null;
+    for (const pair of header.split(";").map((value: string) => value.trim())) {
       const separatorIndex = pair.indexOf("=");
-      if (separatorIndex <= 0) {
-        continue;
-      }
-      const name = pair.slice(0, separatorIndex);
-      const value = pair.slice(separatorIndex + 1);
-      if (name === cfg.cookieName) {
-        return parseSignedCookie(value);
-      }
+      if (separatorIndex <= 0) continue;
+      if (pair.slice(0, separatorIndex) === ADMIN_SESSION_COOKIE) return parseSignedCookie(pair.slice(separatorIndex + 1));
     }
     return null;
   }
 
-  function pruneExpiredSessions(): void {
+  function prune(): void {
     const nowMs = now();
     for (const [sessionId, record] of sessions) {
-      if (record.expiresAtMs <= nowMs) {
-        sessions.delete(sessionId);
-      }
+      if (record.expiresAtMs <= nowMs) sessions.delete(sessionId);
     }
-  }
-
-  function pruneExpiredActionTokens(): void {
-    const nowMs = now();
     for (const [nonce, record] of actionTokens) {
-      if (record.expiresAtMs <= nowMs || record.used) {
-        actionTokens.delete(nonce);
-      }
+      if (record.expiresAtMs <= nowMs || record.used) actionTokens.delete(nonce);
+    }
+    for (const [key, entry] of failedLogins) {
+      if (entry.firstAtMs + LOGIN_WINDOW_MS <= nowMs) failedLogins.delete(key);
     }
   }
 
-  function getSessionRecordFromRequest(req: Request): AdminSessionRecord | null {
-    if (!cfg.enabled) {
-      return null;
-    }
-
-    pruneExpiredSessions();
+  async function getSessionRecordFromRequest(req: Request): Promise<AdminSessionRecord | null> {
+    prune();
     const sessionId = readCookie(req);
-    if (!sessionId) {
-      return null;
-    }
-
-    const record = sessions.get(sessionId) ?? null;
-    if (!record) {
-      return null;
-    }
-
-    if (record.expiresAtMs <= now()) {
+    const record = sessionId ? sessions.get(sessionId) : undefined;
+    if (!sessionId || !record) return null;
+    // Checked on every request: a removed user, or a changed password, ends the session at once.
+    const user = await users.getAdminUser(record.username);
+    if (!user || user.credentialEpoch !== record.credentialEpoch) {
       sessions.delete(sessionId);
       return null;
     }
-
+    record.role = user.role;
+    record.tenantId = user.tenantId;
     return record;
   }
 
-  function getSessionSummaryFromRequest(req: Request): AdminSessionSummary | null {
-    const record = getSessionRecordFromRequest(req);
-    return record ? toSummary(record) : null;
-  }
-
-  function login(username: string, password: string): AdminSessionRecord | null {
-    if (!cfg.enabled) {
-      throw new HttpError(404, "ROUTE_NOT_FOUND", "Admin auth is disabled.");
-    }
-
-    const user = userMap.get(username.trim());
-    if (!user || !verifyPasswordHash(password, user.passwordHash)) {
-      return null;
-    }
-
-    const sessionId = createSessionId();
-    const expiresAtMs = now() + cfg.sessionTtlMs;
+  function startSession(user: AdminUser): AdminSessionRecord {
+    const sessionId = randomBytes(32).toString("base64url");
+    const expiresAtMs = now() + ADMIN_SESSION_TTL_MS;
     const record: AdminSessionRecord = {
       sessionId,
       username: user.username,
       role: user.role,
       tenantId: user.tenantId,
+      credentialEpoch: user.credentialEpoch,
       expiresAt: new Date(expiresAtMs).toISOString(),
       expiresAtMs,
     };
@@ -410,56 +385,58 @@ export function createAdminAuthService(input: {
     return record;
   }
 
+  function endUserSessions(username: string, exceptSessionId?: string): void {
+    for (const [sessionId, record] of sessions) {
+      if (record.username === username && sessionId !== exceptSessionId) sessions.delete(sessionId);
+    }
+  }
+
+  async function login(rawUsername: string, password: string, clientKey: string): Promise<AdminSessionRecord | null> {
+    prune();
+    const username = normalizeUsername(rawUsername) ?? rawUsername.trim().toLowerCase();
+    const throttleKey = `${clientKey}|${username}`;
+    const failures = failedLogins.get(throttleKey);
+    if (failures && failures.count >= MAX_FAILED_LOGINS) {
+      const retryAfterMs = Math.max(0, failures.firstAtMs + LOGIN_WINDOW_MS - now());
+      throw new HttpError(429, "RATE_LIMIT_EXCEEDED", "Too many failed sign-ins for this user. Wait and try again (see Retry-After).", { retryAfterMs });
+    }
+
+    const user = await users.getAdminUser(username);
+    const valid = user
+      ? await verifyPasswordHash(password, user.passwordHash).catch(() => false)
+      : await verifyPasswordHash(password, await (dummyHash ??= hashPassword(randomBytes(16).toString("base64url")))).then(() => false);
+    if (!user || !valid) {
+      const entry = failedLogins.get(throttleKey) ?? { count: 0, firstAtMs: now() };
+      entry.count += 1;
+      failedLogins.set(throttleKey, entry);
+      return null;
+    }
+    failedLogins.delete(throttleKey);
+    return startSession(user);
+  }
+
+  function cookie(value: string, maxAgeSeconds: number): string {
+    return [
+      `${ADMIN_SESSION_COOKIE}=${value}`,
+      "Path=/",
+      "HttpOnly",
+      "SameSite=Lax",
+      `Max-Age=${maxAgeSeconds}`,
+      process.env.NODE_ENV === "production" ? "Secure" : null,
+    ].filter(Boolean).join("; ");
+  }
+
   function setSessionCookie(res: Response, sessionId: string): void {
-    res.setHeader("Set-Cookie", [
-      [
-        `${cfg.cookieName}=${signCookie(sessionId)}`,
-        "Path=/",
-        "HttpOnly",
-        "SameSite=Lax",
-        `Max-Age=${Math.max(0, Math.floor(cfg.sessionTtlMs / 1000))}`,
-        process.env.NODE_ENV === "production" ? "Secure" : null,
-      ]
-        .filter(Boolean)
-        .join("; "),
-    ]);
+    res.setHeader("Set-Cookie", [cookie(signCookie(sessionId), Math.floor(ADMIN_SESSION_TTL_MS / 1000))]);
   }
 
   function clearSessionCookie(res: Response): void {
-    res.setHeader("Set-Cookie", [
-      [
-        `${cfg.cookieName}=`,
-        "Path=/",
-        "HttpOnly",
-        "SameSite=Lax",
-        "Max-Age=0",
-        process.env.NODE_ENV === "production" ? "Secure" : null,
-      ]
-        .filter(Boolean)
-        .join("; "),
-    ]);
+    res.setHeader("Set-Cookie", [cookie("", 0)]);
   }
 
-  function invalidateRequestSession(req: Request): void {
-    if (!cfg.enabled) {
-      return;
-    }
-    const sessionId = readCookie(req);
-    if (sessionId) {
-      sessions.delete(sessionId);
-    }
-  }
-
-  function createActionToken(session: AdminSessionRecord, input: {
-    method: string;
-    path: string;
-  }): { actionToken: string; expiresAt: string } {
-    if (!cfg.enabled) {
-      throw new HttpError(404, "ROUTE_NOT_FOUND", "Admin auth is disabled.");
-    }
-
-    const method = input.method.trim().toUpperCase();
-    const path = normalizePath(input.path);
+  function createActionToken(session: AdminSessionRecord, request: { method: string; path: string }) {
+    const method = request.method.trim().toUpperCase();
+    const path = normalizePath(request.path);
     const route = matchAdminRoute(method, path);
     if (!route) {
       throw new HttpError(400, "INVALID_REQUEST_BODY", "Unsupported admin action token target.");
@@ -471,9 +448,9 @@ export function createAdminAuthService(input: {
       throw new HttpError(403, "FORBIDDEN", "Admin role does not allow this operation.");
     }
 
-    pruneExpiredActionTokens();
+    prune();
     const issuedAtMs = now();
-    const expiresAtMs = issuedAtMs + cfg.actionTokenTtlMs;
+    const expiresAtMs = issuedAtMs + ADMIN_ACTION_TOKEN_TTL_MS;
     const payload: AdminActionTokenPayload = {
       sessionId: session.sessionId,
       username: session.username,
@@ -481,7 +458,7 @@ export function createAdminAuthService(input: {
       tenantId: session.tenantId,
       method,
       path,
-      nonce: createNonce(),
+      nonce: randomBytes(16).toString("base64url"),
       issuedAtMs,
       expiresAtMs,
     };
@@ -491,30 +468,19 @@ export function createAdminAuthService(input: {
     return { actionToken: token, expiresAt: new Date(expiresAtMs).toISOString() };
   }
 
-  function consumeActionToken(session: AdminSessionRecord, input: {
-    method: string;
-    path: string;
-    token: string | undefined;
-  }): void {
-    if (!cfg.enabled) {
-      return;
-    }
-
-    const token = input.token?.trim();
+  function consumeActionToken(session: AdminSessionRecord, request: { method: string; path: string; token: string | undefined }): void {
+    const token = request.token?.trim();
     if (!token) {
       throw new HttpError(403, "FORBIDDEN", "Missing admin action token.");
     }
-
     const [payloadPart, signature] = token.split(".");
     if (!payloadPart || !signature) {
       throw new HttpError(403, "FORBIDDEN", "Invalid admin action token.");
     }
-
     const payloadJson = Buffer.from(payloadPart, "base64url").toString("utf8");
     if (!safeEqual(createSignature(secret, payloadJson), signature)) {
       throw new HttpError(403, "FORBIDDEN", "Invalid admin action token.");
     }
-
     let payload: AdminActionTokenPayload;
     try {
       payload = JSON.parse(payloadJson) as AdminActionTokenPayload;
@@ -522,19 +488,17 @@ export function createAdminAuthService(input: {
       throw new HttpError(403, "FORBIDDEN", "Invalid admin action token.");
     }
 
-    pruneExpiredActionTokens();
+    prune();
     const record = actionTokens.get(payload.nonce);
     if (!record || record.used) {
       throw new HttpError(403, "FORBIDDEN", "Admin action token has already been used.");
     }
-
     if (record.expiresAtMs <= now() || payload.expiresAtMs <= now()) {
       actionTokens.delete(payload.nonce);
       throw new HttpError(403, "FORBIDDEN", "Admin action token expired.");
     }
-
-    const method = input.method.trim().toUpperCase();
-    const path = normalizePath(input.path);
+    const method = request.method.trim().toUpperCase();
+    const path = normalizePath(request.path);
     if (record.sessionId !== session.sessionId || payload.sessionId !== session.sessionId) {
       throw new HttpError(403, "FORBIDDEN", "Admin action token does not belong to this session.");
     }
@@ -544,103 +508,51 @@ export function createAdminAuthService(input: {
     if (record.method !== method || payload.method !== method || record.path !== path || payload.path !== path) {
       throw new HttpError(403, "FORBIDDEN", "Admin action token cannot be reused on a different route.");
     }
-
     const route = matchAdminRoute(method, path);
     if (!route || !route.actionTokenRequired) {
       throw new HttpError(403, "FORBIDDEN", "Admin action token is not valid for this route.");
     }
+    // The session's current role, never the one in the token.
     if (!hasAdminCapability(session.role, route.capability)) {
       throw new HttpError(403, "FORBIDDEN", "Admin role does not allow this operation.");
     }
-
     record.used = true;
-    actionTokens.set(payload.nonce, record);
   }
 
-  function requireSession(req: Request, res: Response, next: NextFunction): void {
-    if (!cfg.enabled) {
-      next();
-      return;
-    }
-
-    const record = getSessionRecordFromRequest(req);
-    if (!record) {
-      next(new HttpError(401, "UNAUTHORIZED", "Admin session required."));
-      return;
-    }
-
+  function attachSession(res: Response, record: AdminSessionRecord): void {
     res.locals.adminSession = toSummary(record);
     res.locals.adminSessionRecord = record;
     const requestContext = res.locals.requestContext as RequestContext | undefined;
     if (requestContext) {
-      res.locals.requestContext = {
-        ...requestContext,
-        tenantId: record.tenantId,
-        userId: record.username,
-      };
+      res.locals.requestContext = { ...requestContext, tenantId: record.tenantId, userId: record.username };
     }
-
-    next();
   }
 
-  function requireCapability(capability: AdminCapability) {
-    return (req: Request, res: Response, next: NextFunction): void => {
-      if (!cfg.enabled) {
-        next();
-        return;
-      }
-
-      const session = (res.locals.adminSessionRecord as AdminSessionRecord | undefined) ?? getSessionRecordFromRequest(req);
-      if (!session) {
+  function requireSession(req: Request, res: Response, next: NextFunction): void {
+    getSessionRecordFromRequest(req).then((record) => {
+      if (!record) {
         next(new HttpError(401, "UNAUTHORIZED", "Admin session required."));
         return;
       }
-
-      if (!hasAdminCapability(session.role, capability)) {
-        next(new HttpError(403, "FORBIDDEN", "Admin role does not allow this operation."));
-        return;
-      }
-
-      res.locals.adminSessionRecord = session;
-      res.locals.adminSession = toSummary(session);
-      const requestContext = res.locals.requestContext as RequestContext | undefined;
-      if (requestContext) {
-        res.locals.requestContext = {
-          ...requestContext,
-          tenantId: session.tenantId,
-          userId: session.username,
-        };
-      }
-
+      attachSession(res, record);
       next();
-    };
+    }, next);
   }
 
   function requireActionTokenFor(path?: string) {
     return (req: Request, res: Response, next: NextFunction): void => {
-      if (!cfg.enabled) {
-        next();
-        return;
-      }
-
-      const session = (res.locals.adminSessionRecord as AdminSessionRecord | undefined) ?? getSessionRecordFromRequest(req);
+      const session = res.locals.adminSessionRecord as AdminSessionRecord | undefined;
       if (!session) {
         next(new HttpError(401, "UNAUTHORIZED", "Admin session required."));
         return;
       }
-
       try {
+        const header = req.headers["x-admin-action-token"];
         consumeActionToken(session, {
           method: req.method,
           path: path ? normalizePath(path) : req.path,
-          token: typeof req.headers["x-admin-action-token"] === "string"
-            ? req.headers["x-admin-action-token"]
-            : Array.isArray(req.headers["x-admin-action-token"])
-              ? req.headers["x-admin-action-token"][0]
-              : undefined,
+          token: typeof header === "string" ? header : Array.isArray(header) ? header[0] : undefined,
         });
-        res.locals.adminSessionRecord = session;
-        res.locals.adminSession = toSummary(session);
         next();
       } catch (error) {
         next(error);
@@ -648,32 +560,61 @@ export function createAdminAuthService(input: {
     };
   }
 
-  function requireAdminSessionIfEnabled(req: Request, res: Response, next: NextFunction): void {
-    requireSession(req, res, next);
-  }
+  const setup = {
+    async isRequired(): Promise<boolean> {
+      return (await users.countAdminUsers()) === 0;
+    },
+    code: () => setupCode,
+    async complete(request: { setupCode: string; username: string; password: string }): Promise<AdminSessionRecord> {
+      if (!(await setup.isRequired())) {
+        throw new HttpError(409, "SETUP_DONE", "Setup is done: sign in instead.");
+      }
+      const nowMs = now();
+      if (nowMs - lastSetupAttemptMs < SETUP_ATTEMPT_INTERVAL_MS) {
+        throw new HttpError(429, "RATE_LIMIT_EXCEEDED", "Wait a second before trying the setup code again.", { retryAfterMs: SETUP_ATTEMPT_INTERVAL_MS });
+      }
+      lastSetupAttemptMs = nowMs;
+      if (!safeEqual(normalizeSetupCode(setupCode), normalizeSetupCode(request.setupCode))) {
+        console.log("Admin setup: a wrong setup code was entered.");
+        throw new HttpError(403, "SETUP_CODE_INVALID", "The setup code is not right. It is in the server's log (docker compose logs backend).");
+      }
+      const username = normalizeUsername(request.username);
+      if (!username) {
+        throw new HttpError(400, "INVALID_REQUEST_BODY", "Invalid username.");
+      }
+      const created = await users.createFirstAdminUser({
+        username,
+        passwordHash: await hashPassword(request.password),
+        tenantId: DEFAULT_TENANT_ID,
+      });
+      if (!created) {
+        throw new HttpError(409, "SETUP_DONE", "Setup is done: sign in instead.");
+      }
+      return startSession(created);
+    },
+  };
 
   return {
-    isEnabled,
-    cookieName: cfg.cookieName,
-    sessionTtlMs: cfg.sessionTtlMs,
-    actionTokenTtlMs: cfg.actionTokenTtlMs,
+    getSessionRecordFromRequest,
+    async getSessionSummaryFromRequest(req) {
+      const record = await getSessionRecordFromRequest(req);
+      return record ? toSummary(record) : null;
+    },
     login,
-    logout(req: Request, res: Response): void {
-      invalidateRequestSession(req);
+    startSession,
+    endUserSessions,
+    logout(req, res) {
+      const sessionId = readCookie(req);
+      if (sessionId) sessions.delete(sessionId);
       clearSessionCookie(res);
     },
     setSessionCookie,
     clearSessionCookie,
-    getSessionSummaryFromRequest,
-    getSessionRecordFromRequest,
-    requireSession: requireAdminSessionIfEnabled,
-    requireCapability,
-    requireActionTokenFor,
+    requireSession,
     createActionToken,
+    requireActionTokenFor,
     matchAdminRoute,
-    isAdminActionTokenRequired,
     hasAdminCapability,
+    setup,
   };
 }
-
-export type AdminAuthService = ReturnType<typeof createAdminAuthService>;
