@@ -104,7 +104,7 @@ Search on another collection while one collection is indexed (scenario 1 at `--q
 
 ## Publishing a collection to apps and websites
 
-Access keys (admin panel: a collection's **Use in your app** tab, or `/v1/admin/collections/:id/access-keys`) let apps and web pages read one collection; the same tab gives the code (HTML chatbot, JavaScript, curl, Python). Keys are stored in the registry in plain text and shown to admins: they are publishable (a web page that uses one shows it), protected by their scope (one collection, read only, allowed websites, their own request limit) and stopped at once by deleting them.
+Access keys (admin panel: a collection's **Use in your app** tab, or `/v1/admin/collections/:id/access-keys`) let apps and web pages read one collection; the same tab gives the code (chat widget, JavaScript, curl, PowerShell, Python). Keys are stored in the registry in plain text and shown to admins: they are publishable (a web page that uses one shows it), protected by their scope (one collection, read only, allowed websites, their own request limit) and stopped at once by deleting them.
 
 Before a server is reachable from the internet:
 
