@@ -47,8 +47,8 @@ Frontend requirements:
 
 Non-negotiable backend rules:
 - Use GET /v1/rag/collections/:collectionId/ready as the source of truth for enabling query and retrieve actions.
-- Preserve `x-request-id` everywhere. On public `/v1/rag/**` requests send the collection access key as `Authorization: Bearer <key>` when the app has one (it decides the tenant and the collection; pages of other websites need it); otherwise preserve `x-tenant-id` and `x-user-id`. Switch admin calls to session-derived tenant/user context when admin auth is enabled.
-- If the UI includes admin flows and admin auth is enabled, bootstrap with `GET /v1/admin/auth/session`, use the login/logout endpoints, and fetch `POST /v1/admin/auth/action-token` just in time before protected admin mutations.
+- Preserve `x-request-id` everywhere. On public `/v1/rag/**` requests send the collection access key as `Authorization: Bearer <key>` when the app has one (it decides the tenant and the collection; pages of other websites need it); otherwise preserve `x-tenant-id` and `x-user-id`. Admin calls always use session-derived tenant/user context (sign-in is always on). Since the server requires an access key on `/v1/rag` by default, plan for a key.
+- If the UI includes admin flows, bootstrap with `GET /v1/admin/setup` (no user yet: show the first-admin form) and `GET /v1/admin/auth/session`, use the login/logout endpoints, and fetch `POST /v1/admin/auth/action-token` just in time before protected admin mutations.
 - Handle 202, 204, 409, 413, 422, 429, 502, and 503 correctly.
 - If the UI includes a create form, load `GET /v1/admin/config/defaults` and `GET /v1/admin/models` so backend defaults and model suggestions stay visible.
 - Do not assume query.sources is the same full source set that retrieve would return.
@@ -102,9 +102,9 @@ Non-negotiable backend rules:
 - Use public RAG endpoints for end-user interactions and admin endpoints for editable settings.
 - Use GET /v1/rag/collections/:collectionId/ready as the capability gate for query and retrieve.
 - If the UI includes a create form, load `GET /v1/admin/config/defaults` and `GET /v1/admin/models` before rendering backend defaults or autocomplete suggestions.
-- Collections have no chat model field; the optional chat LLM is chosen per tenant (`PUT /v1/admin/chat-settings`), else the read-only server chat LLM (`chat` in `GET /v1/admin/config/defaults`).
+- Collections have no chat model field; the optional chat LLM is chosen per tenant (`PUT /v1/admin/chat-settings`); without a choice `/query` returns `503 CHAT_NOT_CONFIGURED`.
 - Reindex is asynchronous and returns 202.
-- If admin auth is enabled, use cookie-backed admin sessions and short-lived action tokens for protected admin mutations.
+- Use cookie-backed admin sessions (always on) and short-lived action tokens for protected admin mutations.
 - Delete and cancel endpoints return 204 with no JSON body.
 - Job list cursor is opaque.
 - Handle collection visibility and tenant scoping correctly.

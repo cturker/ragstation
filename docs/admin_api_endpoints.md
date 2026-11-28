@@ -6,13 +6,13 @@ If the frontend only needs end-user question answering, this file is optional. F
 
 ## Admin Authentication
 
-Admin auth is opt-in. When `adminAuth.enabled=true`, the admin shell and every `/v1/admin/**` route use a cookie-backed session instead of trusting user-editable request headers.
+Sign-in is always on: the admin shell and every `/v1/admin/**` route use a cookie-backed session instead of trusting user-editable request headers. There is no auth-off mode. Users live in the registry; the first admin is created with the setup code the server prints while it has no user. More in [admin_auth.md](./admin_auth.md).
 
 Session flow:
 
-1. `POST /v1/admin/auth/login` with `{ username, password }`.
-2. The backend verifies the stored `passwordHash` with `node:crypto` scrypt checks.
-3. The backend returns a session summary and sets an `HttpOnly` `SameSite=Lax` cookie.
+1. `GET /v1/admin/setup` on boot: `{ required: true }` while there is no user (then `POST /v1/admin/setup`, see [below](#first-admin-and-users)).
+2. `POST /v1/admin/auth/login` with `{ username, password }`.
+3. The backend verifies the stored scrypt hash, returns a session summary and sets an `HttpOnly` `SameSite=Lax` cookie.
 4. The frontend calls `GET /v1/admin/auth/session` on boot to hydrate the dashboard.
 5. Mutating admin requests fetch a short-lived token from `POST /v1/admin/auth/action-token` and send it as `x-admin-action-token`.
 6. `POST /v1/admin/auth/logout` clears the cookie and invalidates the in-memory session.
@@ -21,33 +21,20 @@ Role matrix:
 
 | Role | Allowed admin surface |
 | --- | --- |
-| `viewer` | Read-only `GET /v1/admin/**` plus auth session endpoints |
+| `viewer` | Read-only `GET /v1/admin/**` (settings included) plus auth session endpoints and the own password |
 | `operator` | Viewer access plus create, validate, update, reindex, job cancel, and document upload/delete (`manageDocuments`) |
-| `admin` | Operator access plus collection delete, job delete, bulk delete, embedding services (`manageEmbeddingServices`), chat services and the chat choice (`manageChatServices`), and collection access keys (`manageAccessKeys`) |
+| `admin` | Operator access plus collection delete, job delete, bulk delete, embedding services (`manageEmbeddingServices`), chat services and the chat choice (`manageChatServices`), collection access keys (`manageAccessKeys`), users (`manageUsers`) and server settings (`manageSettings`) |
 
 Operational notes:
 
-- Session cookies are in-memory and die on server restart.
-- When admin auth is enabled, `/v1/admin/**` ignores incoming `x-tenant-id` and `x-user-id`; tenant and user are derived from the active session.
-- Mutating admin routes reject missing, expired, replayed, wrong-route, wrong-method, or wrong-tenant action tokens.
-- Use `npm run admin:hash-password` to generate `passwordHash` values safely.
-- Onboarding stores the session secret in `.local/rag_admin_session.secret` when admin auth is enabled, and the runtime falls back to that file when `RAG_ADMIN_SESSION_SECRET` is not present in the environment.
+- Sessions are in memory and last 8 hours. The session secret is random per process, so a restart signs everyone out.
+- Sessions are checked against the user on every request: a removed user or a changed password is signed out at once; a role change applies at once.
+- `/v1/admin/**` ignores incoming `x-tenant-id` and `x-user-id`; tenant (`default`) and user are derived from the active session.
+- Mutating admin routes reject missing, expired, replayed, wrong-route, wrong-method, or wrong-tenant action tokens (a token lasts 5 minutes).
+- After 10 failed sign-ins for one client and username, that pair gets `429 RATE_LIMIT_EXCEEDED` with `Retry-After` for 15 minutes.
+- A lost password: `npm run admin:reset-password -- <username>` (Docker: `docker compose exec backend node dist/admin/resetPassword.js <username>`) prints a new random password once.
 
-Admin auth config surface:
-
-- `adminAuth.enabled`: turns cookie auth and RBAC on for `/admin` and `/v1/admin`.
-- `adminAuth.cookieName`: session cookie name. The shipped default is `rag_admin_session`.
-- `adminAuth.sessionTtlMs`: session lifetime in milliseconds.
-- `adminAuth.actionTokenTtlMs`: single-use action-token lifetime in milliseconds.
-- `adminAuth.sessionSecretEnvVar`: env var that can override the HMAC signing secret. The shipped default is `RAG_ADMIN_SESSION_SECRET`, and onboarding also supports a local secret file for portable setup.
-- `adminAuth.users[]`: configured admin principals with `{ username, passwordHash, role, tenantId }`.
-
-Password hash format:
-
-- Passwords are never stored in plaintext.
-- `passwordHash` must use the built-in scrypt format:
-  `scrypt$<cost>$<blockSize>$<parallelization>$<keyLength>$<saltBase64url>$<derivedKeyBase64url>`
-- Generate hashes with `npm run admin:hash-password`.
+Passwords are never stored in plaintext; they are scrypt hashes in the `admin_users` registry table.
 
 ## Request Headers
 
@@ -60,8 +47,8 @@ Password hash format:
 
 Notes:
 
-- When admin auth is disabled, the legacy header/default behavior above is still used.
-- When admin auth is enabled, `/v1/admin/**` derives tenant and user from the authenticated session and ignores incoming `x-tenant-id` and `x-user-id`.
+- `x-tenant-id` and `x-user-id` matter only on the public `/v1/rag` API, and only when it does not require an access key (Settings > Apps & websites).
+- `/v1/admin/**` derives tenant and user from the authenticated session and ignores incoming `x-tenant-id` and `x-user-id`.
 - Validation endpoints stay exempt from action-token checks because they do not mutate persistent state.
 
 ## Collection Configuration Fields
@@ -84,22 +71,16 @@ Example response:
   "modelDefaults": {
     "embeddingProvider": "builtin",
     "embeddingModel": "onnx-community/embeddinggemma-2-ONNX"
-  },
-  "chat": {
-    "enabled": false,
-    "baseUrl": null,
-    "model": null,
-    "apiKeyConfigured": false
   }
 }
 ```
 
 Notes:
 
-- `modelDefaults.embeddingServerConfigured` tells whether the `server` embedding service (`RAG_EMBEDDING_BASE_URL` / `embedding.baseUrl`) is set; more services come from the embedding services endpoints.
-- `modelDefaults` is the configured default embedding (`embedding.provider` / `embedding.model`). It applies to **new** collections only; every existing collection keeps its own stored provider and model, so changing this default never changes an existing collection.
-- `chat` describes the **server** chat LLM from `.env` / config (`RAG_CHAT_BASE_URL` / `RAG_CHAT_MODEL`, `npm run onboard`). It is not a collection setting. `enabled: false` means no server chat LLM is configured. The API key itself is never returned; `apiKeyConfigured` only tells whether one is set (`RAG_CHAT_API_KEY` or `.local/rag_chat_api_key.secret`). The chat LLM that actually answers `/query` for a tenant is that tenant's choice when it has one, else this one: read it with [`GET /v1/admin/chat-settings`](#chat-services-and-the-chat-choice).
-- This endpoint is intended for create-form visibility only; it does not expose the full config file.
+- `collectionDefaults` are the Settings values of the group *New collections* ([server settings](#server-settings)); a change applies to the next collection you create and never to existing ones.
+- `modelDefaults` is the embedding a **new** collection gets when it names none: the built-in model. Services for `openai-compatible` collections come from the [embedding services endpoints](#embedding-services). Every existing collection keeps its own stored provider and model.
+- There is no chat block: the chat LLM is not a collection setting. Which one answers `/query` for a tenant is read with [`GET /v1/admin/chat-settings`](#chat-services-and-the-chat-choice).
+- This endpoint is intended for create-form visibility only; all settings are at [`GET /v1/admin/settings`](#server-settings).
 - Use this together with `GET /v1/admin/models` so the create form can show both backend defaults and runtime model suggestions.
 
 ### `GET /v1/admin/server-info`
@@ -120,26 +101,14 @@ Server facts a client needs to build its UI, so it never keeps its own copy of t
   "servicePresets": [
     { "id": "ollama", "label": "Ollama on this computer", "name": "Ollama", "baseUrl": "http://host.docker.internal:11434/v1", "apiKeyRequired": false, "kinds": ["embedding", "chat"] }
   ],
-  "limits": {
-    "queueTimeoutMs": { "value": 30000, "source": "default", "env": "RAG_QUEUE_TIMEOUT_MS" },
-    "maxConcurrentIndexJobs": { "value": 2, "source": "env", "env": "RAG_MAX_CONCURRENT_INDEX_JOBS" },
-    "builtinThreads": { "value": 6, "source": "default", "env": "RAG_EMBEDDING_BUILTIN_THREADS" },
-    "rateLimitPerMinute": { "value": 60, "source": "config", "env": "RAG_RATE_LIMIT_PER_MINUTE" },
-    "serverEmbeddingMaxParallelRequests": { "value": 1, "source": "default", "env": "RAG_EMBEDDING_MAX_PARALLEL_REQUESTS" },
-    "serverChatMaxParallelRequests": { "value": 1, "source": "default", "env": "RAG_CHAT_MAX_PARALLEL_REQUESTS" },
-    "generation": { "note": "RAGStation manages retrieval for many collections, users and jobs itself. Answer generation (query) runs on the LLM server you connect; that server decides how many answers are generated at once and how fast. RAGStation sends up to the chat service's maxParallelRequests requests at once, keeps the rest in its own queue and reports the wait (generation_queued, generationQueueMs). Waiting inside the LLM server is not visible to RAGStation and counts as generationMs." }
-  },
-  "publicApi": {
-    "requireAccessKey": { "value": false, "source": "default", "env": "RAG_REQUIRE_ACCESS_KEY" },
-    "publicBaseUrl": { "value": "", "source": "default", "env": "RAG_PUBLIC_BASE_URL" }
-  }
+  "generation": { "note": "RAGStation manages retrieval for many collections, users and jobs itself. Answer generation (query) runs on the LLM server you connect; that server decides how many answers are generated at once and how fast. RAGStation sends up to the chat service's maxParallelRequests requests at once, keeps the rest in its own queue and reports the wait (generation_queued, generationQueueMs). Waiting inside the LLM server is not visible to RAGStation and counts as generationMs." },
+  "builtinThreads": 6
 }
 ```
 
-- `uploads.maxFileSizeBytes` comes from `uploads.maxFileSizeMb`.
-- `limits` are the **server-wide** settings that shape concurrency for every tenant, each with its `value`, where it comes from (`source`: `default`, `config` or `env`; env wins over the config file) and the `env` variable that changes it. They are read-only here: whoever runs the server changes them in `.env` and restarts (see [configuration](./configuration.md#concurrency-settings-who-sets-what)). `queueTimeoutMs`: longest wait of a retrieve/query in the embedding model's queue or for its chat service before `503 MODEL_BACKPRESSURE`; `maxConcurrentIndexJobs`: index jobs at once, more wait in a queue; `builtinThreads`: the built-in model's CPU threads (effective number); `rateLimitPerMinute`: requests per minute per tenant, user, collection and operation (`0` = off); `serverEmbeddingMaxParallelRequests` / `serverChatMaxParallelRequests`: `maxParallelRequests` of the read-only `server` services. Every other service has its own `maxParallelRequests` ([embedding services](#embedding-services), [chat services](#chat-services-and-the-chat-choice)).
-- `limits.generation.note` states the limit of answer generation, for clients to show: the LLM runs outside RAGStation.
-- `publicApi` are the public RAG API settings, read-only like `limits`: `requireAccessKey` (every `/v1/rag` request needs an access key or an admin session) and `publicBaseUrl` (the address clients use; `""` = taken from each request). See [Using a collection from apps and websites](#using-a-collection-from-apps-and-websites).
+- `uploads.maxFileSizeBytes` follows the Settings value *Largest file* live (a saved change shows at once).
+- `generation.note` states the limit of answer generation, for clients to show: the LLM runs outside RAGStation.
+- `builtinThreads` is the built-in model's CPU threads (the effective number; a machine setting, `RAG_EMBEDDING_BUILTIN_THREADS`, see [configuration](./configuration.md)). The server-wide limits (queue wait, index jobs at once, requests per minute, ...) and the public API settings are in [`GET /v1/admin/settings`](#server-settings), not here.
 - `servicePresets` are starting points for `POST /v1/admin/embedding-services` and `POST /v1/admin/chat-services` (`kinds` says which fit). Their URLs assume the backend runs in Docker and the service on the same computer; outside Docker use `localhost`.
 
 ### `GET /v1/admin/runtime`
@@ -160,7 +129,7 @@ What the server is busy with right now, read from its live queues, generation sl
   ],
   "indexJobs": { "running": 2, "queued": 1, "maxConcurrent": 2 },
   "generation": [
-    { "target": { "serviceId": "server" }, "maxParallelRequests": 2, "inFlight": 2, "waiting": 1 }
+    { "target": { "serviceId": "ollama-4f2a9c1b7e" }, "maxParallelRequests": 2, "inFlight": 2, "waiting": 1 }
   ],
   "process": {
     "cpuPercent": 142.3,
@@ -173,11 +142,11 @@ What the server is busy with right now, read from its live queues, generation sl
 }
 ```
 
-- `embeddingQueues`: one scheduler per embedding target this process has used: every built-in model (`state` `loading`, `ready` or `stopped`) and every external service + model (`state` always `ready`). `busyWith` is what it embeds now (`query` = searches, `document` = an index job's batch, `null` = idle), `queued` what waits and `waitingJobs` how many index jobs have batches waiting. Searches go first and searches that wait together are embedded in one call; document batches take turns by job. A built-in model runs one call at a time, so a search waits for at most the batch that is running (4 texts). Built-in entries also have `threads`: the onnxruntime threads the model runs with (`embedding.builtinThreads`, resolved; see [configuration](./configuration.md)). External services have no `threads`; they have `maxParallelRequests` (the service's setting: index calls at once; the merged search call goes beside them) and `inFlight` (`{ query, document }` calls sent and not answered yet).
-- `indexJobs`: index jobs this server process runs and the ones waiting for a slot (`limits.maxConcurrentIndexJobs`). The CLI indexer runs in its own process and is not counted.
+- `embeddingQueues`: one scheduler per embedding target this process has used: every built-in model (`state` `loading`, `ready` or `stopped`) and every external service + model (`state` always `ready`). `busyWith` is what it embeds now (`query` = searches, `document` = an index job's batch, `null` = idle), `queued` what waits and `waitingJobs` how many index jobs have batches waiting. Searches go first and searches that wait together are embedded in one call; document batches take turns by job. A built-in model runs one call at a time, so a search waits for at most the batch that is running (4 texts). Built-in entries also have `threads`: the onnxruntime threads the model runs with (`RAG_EMBEDDING_BUILTIN_THREADS`, resolved; see [configuration](./configuration.md)). External services have no `threads`; they have `maxParallelRequests` (the service's setting: index calls at once; the merged search call goes beside them) and `inFlight` (`{ query, document }` calls sent and not answered yet).
+- `indexJobs`: index jobs this server process runs and the ones waiting for a slot (Settings > Load > *Index jobs at once*). The CLI indexer runs in its own process and is not counted.
 - `generation`: one entry per chat service used since the server started: `inFlight` answers being generated, `waiting` answers in RAGStation's queue, and the service's `maxParallelRequests`. Waiting inside the LLM server itself is not visible to RAGStation (it counts in `generationMs`).
 - `process`: measured inside the server process. `cpuPercent` is the share of one core used (user + system, all threads, so the built-in model's and the parsing worker's threads count and the value can exceed 100); `eventLoopLagMs` is how late the main thread's timers fired (a high `p99` or `max` means the HTTP thread was blocked; document parsing and the built-in model run in worker threads, so they do not show up here). CPU and lag cover the last ~10 seconds, sampled once a second; the first read after the server started has no window yet and shows 0. `rssMb` and `heapUsedMb` are current.
-- Built-in models and the `"server"` services are shared by every tenant, so they appear as counts; another tenant's services are not listed at all, and the response never names another tenant's collections or jobs.
+- Built-in models are shared by every tenant, so they appear as counts; another tenant's services are not listed at all, and the response never names another tenant's collections or jobs.
 
 ### `GET /v1/admin/models`
 
@@ -185,8 +154,8 @@ Returns embedding model suggestions per embedding provider, for the collection `
 
 There are two embedding providers:
 
-- `builtin` (default): an ONNX model that runs inside the backend process on CPU (transformers.js), in a worker thread so indexing does not block the API. Models come from a fixed built-in catalog (currently `onnx-community/embeddinggemma-2-ONNX`, q8, about 346 MB) and are downloaded once on first use into `embedding.cacheDir` (default `models/`). No external service is needed.
-- `openai-compatible`: any OpenAI-compatible `/v1/embeddings` API (Ollama `http://localhost:11434/v1`, OpenAI, LM Studio, vLLM, ...), reached through an **embedding service**: one managed with the [embedding services endpoints](#embedding-services), or the read-only `server` service from `.env` / config (`embedding.baseUrl`; its API key comes from `RAG_EMBEDDING_API_KEY` or `.local/rag_embedding_api_key.secret`). Keys are never returned.
+- `builtin` (default): an ONNX model that runs inside the backend process on CPU (transformers.js), in a worker thread so indexing does not block the API. Models come from a fixed built-in catalog (currently `onnx-community/embeddinggemma-2-ONNX`, q8, about 346 MB) and are downloaded once on first use into the folder of `RAG_EMBEDDING_CACHE_DIR` (default `models/`). No external service is needed.
+- `openai-compatible`: any OpenAI-compatible `/v1/embeddings` API (Ollama `http://localhost:11434/v1`, OpenAI, LM Studio, vLLM, ...), reached through an **embedding service** managed with the [embedding services endpoints](#embedding-services). Keys are never returned.
 
 Example response:
 
@@ -203,26 +172,24 @@ Example response:
     }
   },
   "embeddingServices": [
-    { "id": "server", "name": "Server (.env / config)", "reachable": true, "authOk": true, "models": ["embeddinggemma-2:270m", "bge-m3"] },
     { "id": "openai-4f2a9c1b7e", "name": "OpenAI", "reachable": true, "authOk": true, "models": ["text-embedding-3-small"] }
   ],
-  "defaultEmbeddingServiceId": "server",
+  "defaultEmbeddingServiceId": "openai-4f2a9c1b7e",
   "chatServices": [
-    { "id": "server", "name": "Server (.env / config)", "reachable": true, "authOk": true, "models": ["gemma3:4b", "bge-m3"] },
     { "id": "openrouter-8c1d2e3f4a", "name": "OpenRouter", "reachable": true, "authOk": true, "models": ["openai/gpt-4o-mini"] }
   ]
 }
 ```
 
-`chatServices` lists every chat service of the tenant with its models (`server` first, when configured).
+`chatServices` lists every chat service of the tenant with its models.
 
-`embeddingServices` lists every embedding service the tenant can use with its models (`server` first, when configured); a collection picks one with `embeddingServiceId`. `defaultEmbeddingServiceId` is the service a new `openai-compatible` collection gets when the request sends no `embeddingServiceId`: `server` when configured, else the tenant's only service; `null` when there is none, or when there are several and the client must choose (create then returns `400`). Clients that offer a "default" choice should show this value instead of re-implementing the rule.
+`embeddingServices` lists every embedding service the tenant can use with its models; a collection picks one with `embeddingServiceId`. `defaultEmbeddingServiceId` is the service a new `openai-compatible` collection gets when the request sends no `embeddingServiceId`: the tenant's only service; `null` when there is none, or when there are several and the client must choose (create then returns `400`). Clients that offer a "default" choice should show this value instead of re-implementing the rule.
 
-The `server` entry is listed only when `embedding.baseUrl` is configured. If a service is unreachable or rejects the API key, the endpoint still returns `200` with `reachable: false`, `models: []`, and an `error` string for that service.
+If a service is unreachable or rejects the API key, the endpoint still returns `200` with `reachable: false`, `models: []`, and an `error` string for that service.
 
 Notes:
 
-- `default` is the configured default embedding for new collections (same as `GET /v1/admin/config/defaults` `modelDefaults`).
+- `default` is the embedding a new collection gets when it names none: the built-in model (same as `GET /v1/admin/config/defaults` `modelDefaults`).
 - The bundled admin panel (`/admin`) uses this for the Embedding Provider select and the model suggestions in the collection form; its collection health view shows the active embedding (`modelAvailability.embeddingProvider` / `embeddingModel`) from the collection readiness endpoint.
 - `providers.builtin.models` is the full built-in catalog; any other built-in model name is rejected with `422 UNAVAILABLE_MODEL`.
 - Each service's `models` come from a free, cached `GET {baseUrl}/models`. It lists every model the service offers (it cannot tell embedding models from chat models), so it can change without a code deploy.
@@ -230,11 +197,10 @@ Notes:
 
 ### `GET /v1/admin/auth/session`
 
-Always returns `{ enabled, authenticated, session, capabilities }`:
+Returns `{ authenticated, session, capabilities }`:
 
-- Auth disabled: `200` with `{ "enabled": false, "authenticated": false, "session": null, "capabilities": [every capability] }`.
-- Auth enabled with a valid cookie: `200` with `{ "enabled": true, "authenticated": true, "session": { "username", "role", "tenantId", "expiresAt" }, "capabilities": [...] }`.
-- Auth enabled with no/invalid cookie: `401 UNAUTHORIZED`.
+- A valid cookie: `200` with `{ "authenticated": true, "session": { "username", "role", "tenantId", "expiresAt" }, "capabilities": [...] }`.
+- No or invalid cookie: `401 UNAUTHORIZED`.
 
 `capabilities` lists what the session may do, so a client can hide or disable actions without its own role table:
 
@@ -242,13 +208,13 @@ Always returns `{ enabled, authenticated, session, capabilities }`:
 |---|---|
 | `viewer` | `read` |
 | `operator` | `viewer` + `createCollection`, `validateCollection`, `updateCollection`, `reindexCollection`, `cancelJob`, `manageDocuments` |
-| `admin` | `operator` + `deleteCollection`, `deleteJob`, `bulkDeleteJobs`, `manageEmbeddingServices`, `manageChatServices` |
+| `admin` | `operator` + `deleteCollection`, `deleteJob`, `bulkDeleteJobs`, `manageEmbeddingServices`, `manageChatServices`, `manageAccessKeys`, `manageUsers`, `manageSettings` |
 
 The server still checks every request; the list is for display only.
 
 ### `POST /v1/admin/auth/login`
 
-Authenticates a configured admin user and sets the session cookie. Returns `{ session, capabilities }` (same fields as `GET /v1/admin/auth/session`).
+Authenticates an admin user and sets the session cookie. Returns `{ session, capabilities }` (same fields as `GET /v1/admin/auth/session`). `401 UNAUTHORIZED` for a wrong name or password (an unknown name takes as long as a wrong password); `429 RATE_LIMIT_EXCEEDED` with `Retry-After` after 10 failed attempts for the same client and username (15 minutes).
 
 Request body:
 
@@ -287,6 +253,109 @@ Send the returned `actionToken` as the `x-admin-action-token` header on the matc
 
 Clears the session cookie and invalidates the in-memory session.
 
+## First admin and users
+
+### `GET /v1/admin/setup`
+
+No session needed. `{ "required": true }` while the server has no user, `{ "required": false }` otherwise. The admin panel's sign-in page shows **Create the first admin** when it is `true`.
+
+### `POST /v1/admin/setup`
+
+No session needed. Creates the first admin and signs it in, in one step: `{ "setupCode": "...", "username": "owner", "password": "at least 12 characters" }` → `201 { session, capabilities }` and the session cookie. The setup code is printed by the server to its console/log while there is no user (`docker compose logs backend`); it is never returned by any API.
+
+- `403 SETUP_CODE_INVALID`: wrong code.
+- `409 SETUP_DONE`: a user exists already.
+- `429 RATE_LIMIT_EXCEEDED` (`Retry-After: 1`): one attempt per second.
+- `400 INVALID_REQUEST_BODY`: the username or password breaks the rules below.
+
+### `GET /v1/admin/users`
+
+Capability: `manageUsers` (admins). No action token.
+
+```json
+{
+  "users": [
+    { "username": "owner", "role": "admin", "capabilities": ["read", "..."], "createdAt": "2026-11-28T09:00:00.000Z", "createdBy": "setup", "updatedAt": "2026-11-28T09:00:00.000Z" }
+  ],
+  "roles": [
+    { "role": "viewer", "capabilities": ["read"] },
+    { "role": "operator", "capabilities": ["read", "createCollection", "..."] },
+    { "role": "admin", "capabilities": ["read", "...", "manageUsers", "manageSettings"] }
+  ],
+  "passwordRule": { "minLength": 12, "maxLength": 256 },
+  "usernameRule": "1-64 characters: letters, digits, dot, dash or underscore (stored in lower case)"
+}
+```
+
+`roles`, `passwordRule` and `usernameRule` come from the server so clients never keep their own copies. A password hash is never returned.
+
+### `POST /v1/admin/users`
+
+Capability: `manageUsers`, action token. `{ "username": "ayse", "password": "...", "role": "operator" }` → `201 { "user": {...} }`. Usernames are stored in lower case; `409 USER_EXISTS` when taken.
+
+### `PATCH /v1/admin/users/:username`
+
+Capability: `manageUsers`, action token. `{ "role"?: "viewer" | "operator" | "admin", "password"?: "..." }` (at least one) → `200 { "user": {...} }`. A role change applies at once; a new password ends that user's sessions. `404 USER_NOT_FOUND`; `409 LAST_ADMIN` when it would demote the last admin.
+
+### `DELETE /v1/admin/users/:username`
+
+Capability: `manageUsers`, action token → `204`. The user's sessions end at once. `404 USER_NOT_FOUND`; `409 LAST_ADMIN` for the last admin.
+
+### `PUT /v1/admin/account/password`
+
+Every signed-in user changes their own password. Capability: `read`, action token. `{ "currentPassword": "...", "newPassword": "..." }` → `200 { session, capabilities }`: the user's other sessions end and this one is renewed (new cookie). `403 PASSWORD_INVALID` when the current password is wrong; `400` when the new one breaks the rule.
+
+These operations are written to the audit log: `admin_setup`, `user_create`, `user_update`, `user_delete`, `password_change` (never with passwords).
+
+## Server settings
+
+The server's settings (admin panel: **Settings**), stored in the registry (`server_settings`) and applied at once, without a restart. `.env` keeps only the machine ([configuration](./configuration.md)). Every key, label, range and default is in the [settings table](./configuration.md#everything-else-the-admin-panel); the API returns them too, so a client never keeps its own list.
+
+### `GET /v1/admin/settings`
+
+Capability: `read` (everyone signed in).
+
+```json
+{
+  "groups": [
+    {
+      "id": "load",
+      "title": "Load",
+      "description": "How much the server does at once and how long requests may wait.",
+      "settings": [
+        {
+          "key": "queueTimeoutMs",
+          "label": "Longest wait in a queue",
+          "description": "How long a search or an answer may wait for its embedding model or chat service before 503 MODEL_BACKPRESSURE with Retry-After.",
+          "type": "integer",
+          "unit": "ms",
+          "min": 1000,
+          "max": 600000,
+          "optional": false,
+          "value": 30000,
+          "default": 30000,
+          "isDefault": true,
+          "updatedAt": null,
+          "updatedBy": null
+        }
+      ]
+    }
+  ]
+}
+```
+
+Groups (`id`): `apps` (Apps & websites), `load`, `uploads`, `collections` (New collections), `answers`, `housekeeping`. A setting has `type` (`integer`, `number`, `boolean`, `string` or `choice`), optional `unit`, `min`, `max` and `options`, `optional` (may be `null`: empty means the provider's default or no limit), the effective `value`, its `default`, `isDefault`, and when and by whom it was last saved (`null` when never).
+
+### `PUT /v1/admin/settings`
+
+Capability: `manageSettings` (admins), action token. Send only what changed: `{ "values": { "rateLimitPerMinute": 120, "maxTokens": null } }`. `null` sets a setting back to its default (for an `optional` setting: empty). The values are validated as a whole: every key must exist, every value must be in range, and the chunk overlap must stay smaller than the chunk size. Either every change is saved or none.
+
+Response `200`: the same body as `GET`, plus `changed: ["rateLimitPerMinute", "maxTokens"]`. A saved value applies at once; waiting index jobs start when *Index jobs at once* was raised. The audit log records `settings_update` with `details.changedSettings` (the keys, not the values).
+
+Errors: `400 INVALID_REQUEST_BODY` with `details.issues: [{ key, message }]` (the message names the settings as the panel labels them); `403 FORBIDDEN` for other roles.
+
+A stored value that is no longer valid (for example after an upgrade changed a range) falls back to its default, with a line in the server's log.
+
 ### Create request
 
 `POST /v1/admin/collections`
@@ -304,17 +373,17 @@ Optional:
 - `retrievalK`
 - `retrievalDistanceThreshold`
 - `embeddingProvider`: `builtin` or `openai-compatible`
-- `embeddingServiceId`: `openai-compatible` only; an embedding service id, or `server`
+- `embeddingServiceId`: `openai-compatible` only; the id of one of the tenant's embedding services
 - `embeddingModel`
 
 Behavior:
 
 - Returns `201 Created` on success.
 - Documents: every collection gets its own folder, `data/collections/<collection id>`. The folder is worked out from the collection id; a request never gives it, and `sourcePath` is not accepted (`400 INVALID_REQUEST_BODY`). Add the documents with the [files endpoints](#documents-of-a-collection).
-- Embedding service (`openai-compatible` only): `embeddingServiceId` must be one of the tenant's services or `server` (`404 EMBEDDING_SERVICE_NOT_FOUND` otherwise; `400` with the `builtin` provider). Left out, the server picks `server` when it is configured, otherwise the tenant's only service; with several services and no `server`, it asks for `embeddingServiceId` (`400`). The response's `collection.embeddingServiceId` shows the choice. Changing it later (PATCH) is a re-index field, like the model; a PATCH that switches a collection to `openai-compatible` without `embeddingServiceId` picks the service the same way.
-- Embedding: omitted `embeddingProvider` / `embeddingModel` come from the configured default (`modelDefaults`). If you pick a provider other than the default without a model, `builtin` gets its default built-in model, while `openai-compatible` needs an explicit `embeddingModel` (otherwise `422 UNAVAILABLE_MODEL`). The stored provider and model belong to the collection; later changes of the configured default never affect it.
-- Collections have no chat model. Sending `chatModel` (or any other unknown field) returns `400 INVALID_REQUEST_BODY`. The chat LLM used by `/query` is global and optional (see `GET /v1/admin/config/defaults`).
-- Omitted create fields are filled from runtime configuration defaults and model defaults.
+- Embedding service (`openai-compatible` only): `embeddingServiceId` must be one of the tenant's services (`404 EMBEDDING_SERVICE_NOT_FOUND` otherwise; `400` with the `builtin` provider). Left out, the server picks the tenant's only service; with several services it asks for `embeddingServiceId` (`400`), with none it returns `422 EMBEDDING_PROVIDER_NOT_CONFIGURED` (add a service first). The response's `collection.embeddingServiceId` shows the choice. Changing it later (PATCH) is a re-index field, like the model; a PATCH that switches a collection to `openai-compatible` without `embeddingServiceId` picks the service the same way.
+- Embedding: omitted `embeddingProvider` / `embeddingModel` mean the built-in model (`modelDefaults`). `openai-compatible` needs an explicit `embeddingModel` (otherwise `422 UNAVAILABLE_MODEL`). The stored provider and model belong to the collection and never change by themselves.
+- Collections have no chat model. Sending `chatModel` (or any other unknown field) returns `400 INVALID_REQUEST_BODY`. The chat LLM used by `/query` is chosen per tenant and optional (see [chat services and the chat choice](#chat-services-and-the-chat-choice)).
+- Omitted create fields are filled from the *New collections* settings and the model defaults.
 - A newly created collection starts as a logical record; it is not queryable until indexing produces an active version.
 - Use `GET /v1/admin/config/defaults` to show backend defaults in the create form before save.
 - Use `GET /v1/admin/models` to populate model autocomplete or datalist suggestions while still allowing free text.
@@ -600,7 +669,7 @@ Example response:
 Notes:
 
 - `collectionId` and `operation` are optional filters; both can be supplied multiple times for an OR filter over exact matches.
-- Recorded operations include `collection_create`, `collection_update` (with `details.changedFields`: the names of the settings that changed, never their values), `delete` (collection), `document_upload`, `document_delete`, `reindex`, `job_cancel`, `job_delete`, `job_delete_batch`, `access_key_create`, `access_key_update`, `access_key_delete`, `query` and `retrieve`, plus index job events (`index_job`). Reading a job (`GET /v1/admin/jobs/:jobId` and `/events`) is not recorded. `GET /v1/admin/audit-log/operations` lists the ones in the tenant's log.
+- Recorded operations include `collection_create`, `collection_update` (with `details.changedFields`: the names of the settings that changed, never their values), `delete` (collection), `document_upload`, `document_delete`, `reindex`, `job_cancel`, `job_delete`, `job_delete_batch`, `access_key_create`, `access_key_update`, `access_key_delete`, `user_create`, `user_update`, `user_delete`, `password_change`, `admin_setup`, `settings_update` (with `details.changedSettings`: the keys, never the values), `query` and `retrieve`, plus index job events (`index_job`). Reading a job (`GET /v1/admin/jobs/:jobId` and `/events`) is not recorded. `GET /v1/admin/audit-log/operations` lists the ones in the tenant's log.
 - When `collectionId` is provided, the route applies the same tenant visibility checks as other collection-scoped admin endpoints, one collection at a time.
 - Another tenant's collection returns `403 COLLECTION_FORBIDDEN`; an unknown collection returns `404 COLLECTION_NOT_FOUND`.
 - `limit` is capped by the backend, and `nextCursor` is opaque.
@@ -759,10 +828,10 @@ Notes:
 Connections to OpenAI-compatible embedding APIs, per tenant. A collection with the `openai-compatible` provider uses one (`embeddingServiceId`). Changes take effect immediately: clients and checks are cached per service and are rebuilt when its URL or key changes, so no restart is needed. The admin panel's **Embedding services** view uses exactly these endpoints.
 
 - The `builtin` entry is the built-in model that runs inside the backend. It is listed first, read-only, with its `models` and `collectionCount`, so the list shows every embedding the tenant's collections can use. It is not a connection: a collection picks it with `"embeddingProvider": "builtin"` (`embeddingServiceId: "builtin"` returns `400`); `PATCH`/`DELETE` return `409 EMBEDDING_SERVICE_READ_ONLY` and `/test` returns `400`. It is not part of `GET /v1/admin/models` `embeddingServices`.
-- The `server` service is the one from `.env` / config (`RAG_EMBEDDING_BASE_URL`, `RAG_EMBEDDING_API_KEY`, `embedding.baseUrl`). It is listed read-only (`PATCH`/`DELETE` return `409 EMBEDDING_SERVICE_READ_ONLY`). Collections created before embedding services existed use it.
+- There is no service from `.env`: every service is added here, in the panel or with `POST`. A new `openai-compatible` collection that names no service gets the tenant's only service; with several it must name one (`400`), with none `422 EMBEDDING_PROVIDER_NOT_CONFIGURED`.
 - API keys are stored in plain text in the registry (`data/registry.sqlite`) and never returned: responses only say `apiKeyConfigured`. They are redacted from error messages and job errors.
-- Managing services needs the `manageEmbeddingServices` capability (admin role) when admin auth is on. While admin auth is off, anyone who can reach the server can manage them; responses then carry a `warnings` entry saying so.
-- Whoever manages a service decides where document text is sent for embedding, and the server makes requests to the URL given (`http`/`https` only; redirects are never followed, neither in checks nor in embedding requests). Do not expose the server without admin auth.
+- Managing services needs the `manageEmbeddingServices` capability (admin role).
+- Whoever manages a service decides where document text is sent for embedding, and the server makes requests to the URL given (`http`/`https` only; redirects are never followed, neither in checks nor in embedding requests).
 
 ### `GET /v1/admin/embedding-services`
 
@@ -770,18 +839,17 @@ Connections to OpenAI-compatible embedding APIs, per tenant. A collection with t
 {
   "services": [
     { "id": "builtin", "name": "Built-in (inside the backend)", "baseUrl": null, "apiKeyConfigured": false, "source": "builtin", "readOnly": true, "configured": true, "collectionCount": 3, "models": ["onnx-community/embeddinggemma-2-ONNX"] },
-    { "id": "server", "name": "Server (.env / config)", "baseUrl": "http://host.docker.internal:11434/v1", "apiKeyConfigured": false, "maxParallelRequests": 1, "maxParallelRequestsEnv": "RAG_EMBEDDING_MAX_PARALLEL_REQUESTS", "source": "server", "readOnly": true, "configured": true, "collectionCount": 2 },
     { "id": "openai-4f2a9c1b7e", "name": "OpenAI", "baseUrl": "https://api.openai.com/v1", "apiKeyConfigured": true, "maxParallelRequests": 4, "source": "panel", "readOnly": false, "configured": true, "collectionCount": 1, "createdAt": "2026-11-19T10:00:00.000Z", "updatedAt": "2026-11-19T10:05:00.000Z" }
   ],
-  "warnings": ["Admin auth is off: anyone who can reach this server can change where documents are sent for embedding. Turn on admin auth before other people can reach it."]
+  "warnings": []
 }
 ```
 
-`collectionCount` counts the collections whose saved or active embedding uses the service. `maxParallelRequests` is how many indexing calls the service gets at once (the merged search call always goes beside them); the `server` entry's comes from `RAG_EMBEDDING_MAX_PARALLEL_REQUESTS` (`maxParallelRequestsEnv`), the built-in model has none (one call at a time). When `RAG_EMBEDDING_BASE_URL` is not set, the `server` entry has `configured: false` and `baseUrl: null`.
+`collectionCount` counts the collections whose saved or active embedding uses the service. `maxParallelRequests` is how many indexing calls the service gets at once (the merged search call always goes beside them); the built-in model has none (one call at a time).
 
 ### `POST /v1/admin/embedding-services`
 
-`{ "name": "OpenAI", "baseUrl": "https://api.openai.com/v1", "apiKey": "sk-...", "maxParallelRequests": 4 }` → `201 { "service": {...}, "warnings": [...] }`. `apiKey` is optional; `maxParallelRequests` (1 to 64, default 1) is how many requests the service really handles at once: RAGStation cannot check it, sends at most that many and queues the rest; `baseUrl` must be `http(s)` (a trailing `/` is removed); names are unique per tenant (`400` otherwise). When another service (or `server`) already uses the same URL, the request still succeeds and `warnings` says which one; that is fine with a different API key. `PATCH` with a new `baseUrl` warns the same way.
+`{ "name": "OpenAI", "baseUrl": "https://api.openai.com/v1", "apiKey": "sk-...", "maxParallelRequests": 4 }` → `201 { "service": {...}, "warnings": [...] }`. `apiKey` is optional; `maxParallelRequests` (1 to 64, default 1) is how many requests the service really handles at once: RAGStation cannot check it, sends at most that many and queues the rest; `baseUrl` must be `http(s)` (a trailing `/` is removed); names are unique per tenant (`400` otherwise). When another service already uses the same URL, the request still succeeds and `warnings` says which one; that is fine with a different API key. `PATCH` with a new `baseUrl` warns the same way.
 
 ### `PATCH /v1/admin/embedding-services/:serviceId`
 
@@ -793,7 +861,7 @@ Any of `name`, `baseUrl`, `apiKey` (`null` removes the stored key; leaving it ou
 
 ### `POST /v1/admin/embedding-services/test`
 
-`{ "serviceId": "openai-4f2a9c1b7e" }` (a saved service, or `server`) or `{ "baseUrl": "...", "apiKey": "..." }` (before saving). A free `GET {baseUrl}/models`; nothing is embedded and nothing is stored. Response: `{ "id", "name", "reachable", "authOk", "models": [...], "error"?, "ok" }`. Needs `manageEmbeddingServices` but no action token (like validate).
+`{ "serviceId": "openai-4f2a9c1b7e" }` (a saved service) or `{ "baseUrl": "...", "apiKey": "..." }` (before saving). A free `GET {baseUrl}/models`; nothing is embedded and nothing is stored. Response: `{ "id", "name", "reachable", "authOk", "models": [...], "error"?, "ok" }`. Needs `manageEmbeddingServices` but no action token (like validate).
 
 ## Chat services and the chat choice
 
@@ -805,32 +873,30 @@ The optional chat LLM that answers `/query` (`POST /v1/rag/collections/:id/query
 Which chat LLM answers `/query`:
 
 1. the tenant's choice, when it has one (`source: "tenant"`);
-2. otherwise the `server` chat LLM from `.env` / config (`RAG_CHAT_BASE_URL` + `RAG_CHAT_MODEL`, `source: "server"`);
-3. otherwise none: the tenant is retrieve-only and `/query` returns `503 CHAT_NOT_CONFIGURED` (`source: "none"`).
+2. otherwise none: the tenant is retrieve-only and `/query` returns `503 CHAT_NOT_CONFIGURED` (`source: "none"`). Nothing comes from `.env`.
 
-If the chosen service stops existing (for example `server` was chosen and `RAG_CHAT_BASE_URL` was removed later), `/query` returns `503 CHAT_NOT_CONFIGURED` with the reason; it never falls back to another service. Every change takes effect on the next request; no restart is needed. `temperature`, `maxTokens` and `maxContextTokens` stay global config settings (`chat.*` in the YAML) and apply to every chat service.
+If the chosen service stops existing, `/query` returns `503 CHAT_NOT_CONFIGURED` with the reason; it never falls back to another service. Every change takes effect on the next request; no restart is needed. `temperature`, `maxTokens` and `maxContextTokens` are server settings (Settings > Answers, see [Server settings](#server-settings)) and apply to every chat service.
 
-The choice decides where questions and retrieved document text are sent, so changing services or the choice needs the `manageChatServices` capability (admin role) when admin auth is on. While admin auth is off, anyone who can reach the server can do it; responses then carry a `warnings` entry saying so. API keys are stored in plain text in the registry, never returned (`apiKeyConfigured` only), and redacted from errors. Only `http`/`https` URLs are accepted, and redirects are never followed.
+The choice decides where questions and retrieved document text are sent, so changing services or the choice needs the `manageChatServices` capability (admin role). API keys are stored in plain text in the registry, never returned (`apiKeyConfigured` only), and redacted from errors. Only `http`/`https` URLs are accepted, and redirects are never followed.
 
 ### `GET /v1/admin/chat-services`
 
 ```json
 {
   "services": [
-    { "id": "server", "name": "Server (.env / config)", "baseUrl": "http://host.docker.internal:11434/v1", "apiKeyConfigured": false, "maxParallelRequests": 1, "maxParallelRequestsEnv": "RAG_CHAT_MAX_PARALLEL_REQUESTS", "source": "server", "readOnly": true, "configured": true, "inUse": false, "defaultModel": "gemma3:4b" },
     { "id": "openrouter-8c1d2e3f4a", "name": "OpenRouter", "baseUrl": "https://openrouter.ai/api/v1", "apiKeyConfigured": true, "maxParallelRequests": 4, "source": "panel", "readOnly": false, "configured": true, "inUse": true, "createdAt": "2026-11-20T10:00:00.000Z", "updatedAt": "2026-11-20T10:00:00.000Z" }
   ],
-  "warnings": ["Admin auth is off: anyone who can reach this server can change where questions and document text are sent for answer generation. Turn on admin auth before other people can reach it."]
+  "warnings": []
 }
 ```
 
-`inUse` marks the service that answers `/query` for the tenant now (its choice, or `server` while there is none). `server` is always listed; without `RAG_CHAT_BASE_URL` it has `configured: false` and `baseUrl: null`. `defaultModel` is the model from `.env` / config. `maxParallelRequests` is how many answers the service generates at once, as its admin set it (the `server` entry: `RAG_CHAT_MAX_PARALLEL_REQUESTS`).
+`inUse` marks the service that answers `/query` for the tenant now (its choice; none is in use while there is no choice). `maxParallelRequests` is how many answers the service generates at once, as its admin set it. There is no read-only server entry: every chat service is added in the panel.
 
 **The LLM is outside RAGStation.** RAGStation manages retrieval for many collections, users and jobs itself. Answer generation (query) runs on the LLM server you connect; that server decides how many answers are generated at once and how fast. RAGStation sends up to the chat service's maxParallelRequests requests at once, keeps the rest in its own queue and reports the wait (generation_queued, generationQueueMs). Waiting inside the LLM server is not visible to RAGStation and counts as generationMs. Set `maxParallelRequests` to what the LLM server really handles (Ollama: `OLLAMA_NUM_PARALLEL`; a cloud API: its concurrency limit). A higher value does not make answers faster: it moves the wait into the LLM server, where RAGStation cannot see it.
 
 ### `POST /v1/admin/chat-services`, `PATCH /v1/admin/chat-services/:serviceId`, `POST /v1/admin/chat-services/test`
 
-The same bodies and responses as the embedding services endpoints: `{ "name", "baseUrl", "apiKey"?, "maxParallelRequests"? }` → `201 { "service", "warnings" }`; `PATCH` takes any of `name`, `baseUrl`, `apiKey` (`null` removes the key), `maxParallelRequests` (1 to 64) and the next `/query` uses the change, without a restart; `/test` takes `{ "serviceId" }` or `{ "baseUrl", "apiKey"? }` and makes a free `GET {baseUrl}/models` (no generation, nothing stored). Names are unique per tenant; a URL that another chat service already uses only adds a warning. `server` is read-only (`409 CHAT_SERVICE_READ_ONLY`).
+The same bodies and responses as the embedding services endpoints: `{ "name", "baseUrl", "apiKey"?, "maxParallelRequests"? }` → `201 { "service", "warnings" }`; `PATCH` takes any of `name`, `baseUrl`, `apiKey` (`null` removes the key), `maxParallelRequests` (1 to 64) and the next `/query` uses the change, without a restart; `/test` takes `{ "serviceId" }` or `{ "baseUrl", "apiKey"? }` and makes a free `GET {baseUrl}/models` (no generation, nothing stored). Names are unique per tenant; a URL that another chat service already uses only adds a warning.
 
 ### `DELETE /v1/admin/chat-services/:serviceId`
 
@@ -861,21 +927,21 @@ The tenant's effective chat LLM, with a free, cached availability check (never a
 }
 ```
 
-- `source`: `tenant` (a choice was saved), `server` (no choice; `.env` / config is used) or `none` (retrieve-only; `serviceId` and `model` are `null`).
+- `source`: `tenant` (a choice was saved) or `none` (no choice: retrieve-only, `/query` returns `503 CHAT_NOT_CONFIGURED`; `serviceId` and `model` are `null`).
 - `status.code` is one of the readiness codes: `CHAT_MODEL_AVAILABLE`, `CHAT_MODEL_UNVERIFIED` (the service does not list models), `CHAT_MODEL_MISSING`, `CHAT_PROVIDER_UNREACHABLE`, `CHAT_PROVIDER_AUTH_FAILED`, `CHAT_SERVICE_NOT_FOUND` (the chosen service is gone) or `CHAT_NOT_CONFIGURED`.
 - `updatedAt` / `updatedBy` are `null` when there is no saved choice.
 
 ### `PUT /v1/admin/chat-settings`
 
-`{ "serviceId": "openrouter-8c1d2e3f4a", "model": "openai/gpt-4o-mini" }` → `200 { "settings": {...as GET}, "warnings": [...] }`. `serviceId` is a chat service id or `server` (to use the server's connection with another model).
+`{ "serviceId": "openrouter-8c1d2e3f4a", "model": "openai/gpt-4o-mini" }` → `200 { "settings": {...as GET}, "warnings": [...] }`. `serviceId` is the id of one of the tenant's chat services.
 
-- Unknown service, another tenant's service, or `server` while `RAG_CHAT_BASE_URL` is not set: `404 CHAT_SERVICE_NOT_FOUND`.
+- Unknown service or another tenant's service: `404 CHAT_SERVICE_NOT_FOUND`.
 - The service lists its models and `model` is not among them: `422 CHAT_MODEL_MISSING` with `details.availableModels`; nothing is saved.
 - The service is unreachable or rejects the key: the choice **is saved** (chat is optional and can be set up before the service runs) and `warnings` says why it cannot be used yet. `status` and `/query` report the problem until it is fixed.
 
 ### `DELETE /v1/admin/chat-settings`
 
-Removes the tenant's choice → `200 { "settings": {...} }`: the tenant goes back to the server's chat LLM, or to retrieve-only when there is none.
+Removes the tenant's choice → `200 { "settings": {...} }`: answers are off again (`source: "none"`, retrieve-only).
 
 ## Documents of a collection
 
@@ -980,10 +1046,10 @@ The server writes the texts (clients show them as they are, so every client says
 
 - `notes`: what the key can do, written from its websites, its limit and the server's settings.
 - `warnings` (`code`, `message`): what to watch out for with this key: `ACCESS_KEY_ANY_WEBSITE` (`allowedOrigins` has `*`).
-- The `warnings` beside the keys (list, create, update) are about the server, once for all keys: `ADMIN_AUTH_OFF` (anyone can manage keys), `ACCESS_KEY_NOT_REQUIRED` (without a key, anyone who can reach the server can read every collection with an `x-tenant-id` header), and in the list `NO_ACCESS_KEYS` (the collection has none yet). The server-wide warnings say where the setting is changed: where the server runs (`.env` next to `docker-compose.yml`, or `config/rag.config.yaml`, then a restart), not in the admin panel, which shows the current values under **System health > Settings** (`server-info` → `publicApi`).
+- The `warnings` beside the keys (list, create, update) are about the server, once for all keys: `ACCESS_KEY_NOT_REQUIRED` (an admin turned the requirement off: without a key, anyone who can reach the server can read every collection with an `x-tenant-id` header; the requirement is on by default) and, in the list, `NO_ACCESS_KEYS` (the collection has none yet). The server-wide warnings say where the setting is changed: in the admin panel under **Settings > Apps & websites** (for example "Change it in the admin panel: Settings > Apps & websites > Public API needs an access key").
 
 - `allowedOrigins`: websites whose pages may use the key, as `https://host[:port]` (no path; normalized to lower case, duplicates dropped), or `*` for every website (also pages opened from a file). Empty: no web page of another website, only server-side apps (curl, Python) and this server's own pages. At most 20.
-- `maxRequestsPerMinute`: 0-10000; default: the server's `rateLimit.maxRequestsPerMinute`. `0` (no limit of its own, and no `X-RateLimit-*` headers) is only accepted while the server's limit is off; once that is turned on, such a key gets the server's limit.
+- `maxRequestsPerMinute`: 0-10000; default: the server's *Requests per minute* setting (`rateLimitPerMinute`). `0` (no limit of its own, and no `X-RateLimit-*` headers) is only accepted while the server's limit is off; once that is turned on, such a key gets the server's limit.
 - `lastUsedAt`: written at most once a minute.
 
 ### `GET /v1/admin/collections/:collectionId/access-keys`
@@ -1026,13 +1092,13 @@ Ready-to-use code that asks the collection through `/v1/rag`, generated by the s
 }
 ```
 
-- `baseUrl`: `server.publicBaseUrl` (`RAG_PUBLIC_BASE_URL`; `baseUrlSource: "setting"`), else the address this request was sent to (`"request"`; behind a proxy or a domain set the setting).
+- `baseUrl`: the Settings value *Public address* (`publicBaseUrl`; `baseUrlSource: "setting"`), else the address this request was sent to (`"request"`; behind a proxy or a domain set the setting).
 - `mode`: what the code asks for: `query` (a written answer with sources) or `retrieve` (the matching passages only, for apps that pass them to their own LLM). Without the `mode` parameter it is `defaultMode`: `query` when the tenant's chat LLM is ready (`queryAvailable`, exactly as `/query` decides), else `retrieve`. A chat LLM is optional: `query` can be chosen without one (with a `CHAT_NOT_CONFIGURED` warning); the HTML chatbot and the JavaScript then fall back to `/retrieve` whenever `/query` answers `503 CHAT_NOT_CONFIGURED` (none chosen yet, or it was removed later), and curl and Python say how to switch to `/retrieve`.
 - The texts are written by the server for the chosen `mode` and key (clients show them as they are):
   - each sample's `description` says what it does and where it works (the key's websites, any website, or "replace YOUR_ACCESS_KEY");
   - each sample's `warnings` say what stops that sample: `ACCESS_KEY_NO_ORIGINS` for the HTML chatbot and the JavaScript when the key allows no website (curl and Python are not bound by websites);
-  - `warnings` (`code`, `message`) say what stops every sample: `COLLECTION_NOT_INDEXED`, `CHAT_NOT_CONFIGURED` (worded for the chosen mode), `ACCESS_KEY_NOT_SELECTED` (worded for the caller: admins choose a key, others ask an admin for one), `BASE_URL_LOCALHOST` (the address is `localhost`, so the code works only on the server's computer) or else `BASE_URL_FROM_REQUEST`; both say where `RAG_PUBLIC_BASE_URL` / `server.publicBaseUrl` is set.
-  - The server-wide key warnings (`ADMIN_AUTH_OFF`, `ACCESS_KEY_NOT_REQUIRED`) are with the access keys, not repeated here.
+  - `warnings` (`code`, `message`) say what stops every sample: `COLLECTION_NOT_INDEXED`, `CHAT_NOT_CONFIGURED` (worded for the chosen mode), `ACCESS_KEY_NOT_SELECTED` (worded for the caller: admins choose a key, others ask an admin for one), `BASE_URL_LOCALHOST` (the address is `localhost`, so the code works only on the server's computer) or else `BASE_URL_FROM_REQUEST`; both say where the public address is set (Settings > Apps & websites > Public address).
+  - The server-wide key warnings (`ACCESS_KEY_NOT_REQUIRED`) is with the access keys, not repeated here.
 - The code: a single-file HTML chatbot (no libraries), a JavaScript `askCollection(question)` (browsers and Node.js 18+), a curl command and a Python `ask_collection(question)` (standard library only). Every value in the code is escaped for its language, so a collection name cannot break out of a string, a comment or the page. Each question is answered on its own: the API keeps no conversation history.
 
 ## Job Endpoints
@@ -1128,7 +1194,7 @@ Notes:
 - A queued or running job has `progress`, summarized by the server from its events: `step` and `stepCount` (build step, or `null` before the first one), `percent` (0-100 or `null`), `message` (the last step reported), `indexedFileCount` (files with indexable content, once the source is read) and `chunkCount` (once chunking is done). Clients show it as is; finished jobs have no `progress`. It also has `stage` (inside step 5: `"copying"`, `"embedding"` or `"writing"`, otherwise `null`), `itemsCompleted`, `itemsTotal` and `unit` (taken from the latest event that reports progress) and `updatedAt` (when that event was recorded; shows that a slow job is still alive). All of these are always present and `null` when not known.
 - Every job (here and in the list) carries how it builds (see `POST /v1/admin/collections/:collectionId/reindex`): `requestedMode` (`auto` or `full`, what was asked), `mode` (`incremental` or `full`; `null` until the build decides, right after it starts), `fullReason` (why a `full` job rebuilds everything; `null` for incremental jobs), and `reusedFileCount` / `reusedChunkCount` (files and chunks copied from the active index; `0` for full jobs, `null` until the source was read). They are set while the job runs, so a client can show "Reused N files / M chunks" before it ends. Events: `INDEX_MODE_SELECTED` (`details.mode`, `details.fullReason`) before the source is read; for incremental jobs `CHUNKING_COMPLETED` adds `details.reusedFileCount` and `details.reusedChunkCount`, step 5 reports copying with `CHUNKS_REUSED`, and `CHUNK_COPY_FALLBACK` says when copied chunks had to be embedded instead (they then do not count in `reusedChunkCount`).
 - Every job (here and in the list) has two server-computed booleans: `collectionExists` (the job's collection still exists for the tenant; `false` once it was deleted) and `isLatestForCollection` (no newer job, by `createdAt` and then `id`, exists for the same collection, whatever its status). A client offers "re-index" on a `failed` job only when both are `true`: re-indexing starts a new job from the collection's current settings (`POST /v1/admin/collections/:collectionId/reindex`); it does not repeat the old job.
-- `queuePosition` (server-computed): for a `queued` job that waits for a free slot (`limits.maxConcurrentIndexJobs`), its place in the queue (`1` = next to start); `null` for every other job. While it waits, its `progress.message` says how many jobs are ahead of it, for example `"Waiting for 2 other index jobs (2 run at a time)."`, and its events include `JOB_WAITING_FOR_SLOT` (a static record, message `"Waiting for a free index slot."`; the live count is only in `progress.message` and `queuePosition`). Jobs start in queue order; cancelling a queued job takes it out of the queue. Queued jobs survive a server restart and are resumed in their order.
+- `queuePosition` (server-computed): for a `queued` job that waits for a free slot (Settings > Load > *Index jobs at once*), its place in the queue (`1` = next to start); `null` for every other job. While it waits, its `progress.message` says how many jobs are ahead of it, for example `"Waiting for 2 other index jobs (2 run at a time)."`, and its events include `JOB_WAITING_FOR_SLOT` (a static record, message `"Waiting for a free index slot."`; the live count is only in `progress.message` and `queuePosition`). Jobs start in queue order; cancelling a queued job takes it out of the queue. Queued jobs survive a server restart and are resumed in their order.
 - A succeeded job has `indexedFileCount` (files indexed), `documentCount` (loaded document parts: a PDF gives one per page, so this is not the number of files) and `chunkCount`.
 
 ### `GET /v1/admin/jobs/:jobId/events`
@@ -1244,30 +1310,35 @@ Rules:
 | Code | HTTP status | Meaning |
 | --- | --- | --- |
 | `INVALID_REQUEST_BODY` | `400` or `413` | Invalid create, update, validate, cursor, or bulk-delete payload, or JSON body too large |
-| `UNAUTHORIZED` | `401` | Admin auth is enabled and the request has no valid session |
+| `UNAUTHORIZED` | `401` | The request has no valid session (or sign-in with a wrong name or password) |
 | `FORBIDDEN` | `403` | The current admin role cannot perform this action, or the action token is missing/invalid for a protected mutation |
 | `COLLECTION_FORBIDDEN` | `403` | Another tenant owns the collection |
 | `COLLECTION_NOT_FOUND` | `404` | Collection does not exist |
 | `COLLECTION_INDEX_ALREADY_RUNNING` | `409` | A reindex job is already active (also returned by document uploads and deletes while it runs) |
-| `FILE_TOO_LARGE` | `413` | An uploaded file is larger than `uploads.maxFileSizeMb` |
+| `FILE_TOO_LARGE` | `413` | An uploaded file is larger than the Settings value *Largest file* (`maxUploadFileSizeMb`) |
 | `TOO_MANY_FILES` | `400` | More than 20 files in one upload request |
 | `UNSUPPORTED_FILE` | `400` | None of the uploaded files has a supported type and a valid name; see `details.rejected` |
 | `DOCUMENT_NOT_FOUND` | `404` | The document to delete does not exist in the collection |
 | `EMBEDDING_SERVICE_NOT_FOUND` | `404` | The embedding service does not exist for this tenant (also when a collection names an unknown `embeddingServiceId`) |
 | `EMBEDDING_SERVICE_IN_USE` | `409` | The embedding service is still used by collections (`details.collections`) |
-| `EMBEDDING_SERVICE_READ_ONLY` | `409` | The `server` service comes from `.env` / config and cannot be changed through the API |
-| `CHAT_SERVICE_NOT_FOUND` | `404` | The chat service does not exist for this tenant (also `PUT /chat-settings` with an unknown `serviceId`, or `server` while it is not configured) |
+| `EMBEDDING_SERVICE_READ_ONLY` | `409` | The read-only `builtin` entry cannot be changed or deleted |
+| `CHAT_SERVICE_NOT_FOUND` | `404` | The chat service does not exist for this tenant (also `PUT /chat-settings` with an unknown `serviceId`) |
 | `CHAT_SERVICE_IN_USE` | `409` | The chat service is the tenant's chat choice (`details.chatSettings`) |
-| `CHAT_SERVICE_READ_ONLY` | `409` | The `server` chat service comes from `.env` / config and cannot be changed through the API |
 | `CHAT_MODEL_MISSING` | `422` | `PUT /chat-settings`: the chat service does not offer the model (`details.availableModels`) |
 | `ACCESS_KEY_NOT_FOUND` | `404` | The access key does not exist for this tenant (or, for snippets, not for this collection) |
 | `COLLECTION_STORAGE_INCONSISTENT` | `503` | Document delete: the document's chunks could not be removed from the search index (Chroma unreachable); nothing was deleted, retry later |
 | `INVALID_JOB_STATUS` | `400` | Job action was attempted in the wrong job state |
 | `UNAVAILABLE_MODEL` | `422` | Create or reindex preflight: no embedding model for `openai-compatible`, a built-in model outside the catalog, or a model the embedding service does not offer; see `details.availableModels` and `details.recommendedActions` |
-| `EMBEDDING_PROVIDER_NOT_CONFIGURED` | `422` | Create or reindex preflight: `openai-compatible` was chosen but `embedding.baseUrl` is not configured |
+| `EMBEDDING_PROVIDER_NOT_CONFIGURED` | `422` | Create: `openai-compatible` was chosen without a service and the tenant has no embedding service yet |
 | `EMBEDDING_PROVIDER_UNREACHABLE` | `503` | Create or reindex preflight could not reach the embedding service or the API key was rejected; see `details.embeddingBaseUrl` |
 | `ROUTE_NOT_FOUND` | `404` | Job lookup failed tenant scoping or the route is wrong |
-| `RATE_LIMIT_EXCEEDED` | `429` | Reindex limit was hit |
+| `RATE_LIMIT_EXCEEDED` | `429` | Reindex limit was hit, too many failed sign-ins (`Retry-After`), or a second setup attempt within a second |
+| `SETUP_DONE` | `409` | `POST /setup`: a user exists already |
+| `SETUP_CODE_INVALID` | `403` | `POST /setup`: the setup code is wrong |
+| `USER_EXISTS` | `409` | `POST /users`: the username is taken |
+| `USER_NOT_FOUND` | `404` | `PATCH` / `DELETE /users/:username`: no such user |
+| `LAST_ADMIN` | `409` | The last admin can be neither demoted nor removed |
+| `PASSWORD_INVALID` | `403` | `PUT /account/password`: the current password is wrong |
 | `INTERNAL_ERROR` | `500` | Required backend dependency is missing or another internal failure occurred |
 
 ## Structured Validation Errors

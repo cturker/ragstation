@@ -25,17 +25,17 @@ RAGStation serves many collections, tenants and users from one backend process, 
 - A starvation guard keeps indexing moving under constant search load.
 
 **Index jobs are queued, not piled up.**
-- At most `limits.maxConcurrentIndexJobs` jobs (default 2) run at once.
+- At most *Index jobs at once* (Settings > Load, default 2) jobs run at once.
 - Further jobs wait with a `queuePosition` and a live "Waiting for N other index jobs" progress message (computed by the server; the `JOB_WAITING_FOR_SLOT` event message is the static "Waiting for a free index slot.").
 - Queued jobs survive a restart and start in their order.
 
 **Users and tenants share fairly.**
 - Every embedding model or service has its own queue and every chat service its own slots, so a slow service never takes capacity from another one.
 - Waiting answers of different tenants take turns on a shared chat service.
-- The rate limit (`RAG_RATE_LIMIT_PER_MINUTE`, per tenant, user, collection and operation) keeps one client from flooding the others.
+- The rate limit (*Requests per minute* in Settings > Load, default 60, per tenant, user, collection and operation) keeps one client from flooding the others.
 
 **Overload gets a clear answer.**
-- A request never waits without bound. If it waits longer than `limits.queueTimeoutMs` (default 30 s) in the embedding model's queue or for its chat service, it gets `503 MODEL_BACKPRESSURE` with `Retry-After` and how long it waited. Only the very first load (or download) of the built-in model does not count.
+- A request never waits without bound. If it waits longer than *Longest wait in a queue* (Settings > Load, default 30 s) in the embedding model's queue or for its chat service, it gets `503 MODEL_BACKPRESSURE` with `Retry-After` and how long it waited. Only the very first load (or download) of the built-in model does not count.
 - A client that disconnects, or a search that times out, leaves the queue, and its search is never sent to the model or service.
 
 **Re-indexing only redoes what changed.**
@@ -49,17 +49,18 @@ Retrieval is RAGStation's own work and everything above applies to it. Answers (
 
 > RAGStation manages retrieval for many collections, users and jobs itself. Answer generation (query) runs on the LLM server you connect; that server decides how many answers are generated at once and how fast. RAGStation sends up to the chat service's `maxParallelRequests` requests at once, keeps the rest in its own queue and reports the wait (`generation_queued`, `generationQueueMs`). Waiting inside the LLM server is not visible to RAGStation and counts as `generationMs`.
 
-- Set each chat service's `maxParallelRequests` to what its LLM server really handles (for Ollama `OLLAMA_NUM_PARALLEL`, for a cloud API its concurrency limit). The default is 1: extra answers wait in RAGStation's queue, where the wait is visible and bounded by `limits.queueTimeoutMs`.
+- Set each chat service's `maxParallelRequests` to what its LLM server really handles (for Ollama `OLLAMA_NUM_PARALLEL`, for a cloud API its concurrency limit). The default is 1: extra answers wait in RAGStation's queue, where the wait is visible and bounded by *Longest wait in a queue*.
 - A higher value than the LLM server handles does not make answers faster; it only moves the waiting into the LLM server, where RAGStation cannot see it, and the request is then bounded only by `collectionDefaults.timeoutMs`.
 - How fast answers come depends on the LLM server and its hardware; RAGStation does not promise it.
-- `GET /v1/admin/server-info` returns this statement as `limits.generation.note`; `GET /v1/admin/runtime` → `generation` shows each chat service's answers in progress and waiting.
+- `GET /v1/admin/server-info` returns this statement as `generation.note`; `GET /v1/admin/runtime` → `generation` shows each chat service's answers in progress and waiting.
 
 ## Settings
 
 | Setting | Who sets it | Where |
 |---|---|---|
-| `limits.queueTimeoutMs` (30 s), `limits.maxConcurrentIndexJobs` (2), `embedding.builtinThreads` (automatic), `rateLimit.maxRequestsPerMinute` (60) | Whoever runs the server; they apply to every tenant | `.env` (`RAG_QUEUE_TIMEOUT_MS`, `RAG_MAX_CONCURRENT_INDEX_JOBS`, `RAG_EMBEDDING_BUILTIN_THREADS`, `RAG_RATE_LIMIT_PER_MINUTE`) or the config file, then restart. Read-only in `GET /v1/admin/server-info` and the panel's **Health** → **Settings** |
-| `maxParallelRequests` of an embedding or chat service (1) | The admin who adds the service | Admin panel (**Embedding services**, **Chat services**) or the service API; applies at once. The two read-only "server" services: `RAG_EMBEDDING_MAX_PARALLEL_REQUESTS`, `RAG_CHAT_MAX_PARALLEL_REQUESTS` |
+| *Longest wait in a queue* (30 s), *Index jobs at once* (2), *Requests per minute* (60), *Step timeout* (180 s) | An admin; they apply to every tenant | Admin panel: **Settings** > **Load** (or `PUT /v1/admin/settings`); applies at once |
+| CPU threads of the built-in model (automatic) | Whoever runs the server | `.env`: `RAG_EMBEDDING_BUILTIN_THREADS`, then restart. Shown as `builtinThreads` in `GET /v1/admin/server-info` |
+| `maxParallelRequests` of an embedding or chat service (1) | The admin who adds the service | Admin panel (**Embedding services**, **Chat services**) or the service API; applies at once |
 
 Details: [configuration.md](./configuration.md#concurrency-settings-who-sets-what).
 
@@ -73,7 +74,7 @@ Every part of this is visible through the API. The admin panel only displays it.
 | What a request is doing right now | send `Accept: text/event-stream` and read the `stage` events: `queued` (with `waitingFor`: `indexing`, `other_requests` or `model_loading`), `embedding`, `searching`, `generation_queued`, `generating`; then one `result` or `error` event with the normal body |
 | How far an index job is | `GET /v1/admin/jobs/:id`: `progress` with step, `stage` (`copying` / `embedding` / `writing`), `itemsCompleted` of `itemsTotal` (`unit`: chunks) and `updatedAt`; on the job itself `queuePosition` while it waits, and `mode`, `fullReason` and reuse counts for incremental re-index |
 | What the server is busy with | `GET /v1/admin/runtime`: queues per embedding model or service (with each service's `maxParallelRequests` and calls in flight), running and queued jobs, answers in progress and waiting per chat service, and the process's CPU, memory and event loop lag |
-| The settings in force | `GET /v1/admin/server-info` → `limits` (value, source and env variable of each) |
+| The settings in force | `GET /v1/admin/settings` (every setting with its value, default and who changed it); the machine's CPU threads in `GET /v1/admin/server-info` → `builtinThreads` |
 
 Example of a streamed retrieve while another collection is being indexed:
 

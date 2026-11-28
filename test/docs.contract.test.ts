@@ -23,7 +23,7 @@ describe('docs static contract', () => {
 
     assert.ok(content.includes('/v1/admin/collections'), 'Should mention admin collection endpoint');
     assert.ok(content.includes('/v1/admin/jobs/'), 'Should mention admin job endpoint');
-    assert.ok(content.includes('cleanup.retentionMs'), 'Should document retention cleanup config');
+    assert.ok(content.includes('retiredIndexRetentionMinutes'), 'Should document retention cleanup setting');
     assert.ok(content.includes('readyUrl'), 'Should document collection discovery readyUrl');
     assert.ok(content.includes('does not return query/retrieve capability flags'), 'Should document list endpoint capability boundary');
     assert.ok(content.includes('`activeVersion` and `chunkCount` fields stay `null`'), 'Should document stable null fields for unindexed collection discovery');
@@ -69,11 +69,10 @@ describe('docs static contract', () => {
       fs.readFile(path.resolve(process.cwd(), 'docs/http_workflows.md'), 'utf8'),
     ]);
 
-    assert.ok(readme.includes('RAG_ADMIN_SESSION_SECRET'), 'README should document the admin session secret env var');
-    assert.ok(readme.includes('.local/rag_admin_session.secret'), 'README should document the local secret file fallback');
-    assert.ok(readme.includes('npm run admin:hash-password'), 'README should document password hash generation');
+    assert.ok(readme.includes('docker compose logs backend'), 'README should say where the setup code is shown');
+    assert.ok(readme.includes('setup code'), 'README should document the first-admin setup code');
+    assert.ok(readme.includes('npm run admin:reset-password'), 'README should document the lost-password command');
     assert.ok(readme.includes('/admin/login'), 'README should document the admin login redirect');
-    assert.ok(readme.includes('Secure admin quickstart'), 'README should distinguish secure admin onboarding');
     assert.ok(docsReadme.includes('derive those values from the active session'), 'docs/README should explain session-derived admin tenant/user headers');
     assert.ok(handoff.includes('session-derived values for `/v1/admin/**`'), 'Frontend handoff should explain the admin header boundary');
     assert.ok(promptTemplate.includes('session-derived tenant/user context'), 'Prompt template should explain the admin header boundary');

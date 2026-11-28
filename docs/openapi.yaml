@@ -5,17 +5,20 @@ info:
   description: >
     Machine-readable contract for the current RAGStation implementation.
     This spec covers the versioned public RAG API, admin API, job API, and the
-    system health/readiness endpoints. Admin auth is opt-in and uses a signed
-    session cookie plus short-lived action tokens for protected mutations.
+    system health/readiness endpoints. Admin sign-in is always on and uses a signed
+    session cookie plus short-lived action tokens for protected mutations; the first admin is created
+    with a one-time setup code the server prints while it has no user. Server settings are in the
+    registry and changed in the admin panel (/v1/admin/settings); only the machine (port, Chroma address,
+    folders, CPU threads) is set in .env.
     Answer generation (/query) is optional: it uses the tenant's chosen chat LLM (a chat service and
-    model, PUT /v1/admin/chat-settings), else the server chat LLM from .env / config, reached through
-    any OpenAI-compatible chat completions API. Without one the backend is retrieve-only (retrieve and
-    indexing work, /query returns 503 CHAT_NOT_CONFIGURED). Embeddings come from one of two
+    model, PUT /v1/admin/chat-settings), reached through any OpenAI-compatible chat completions API.
+    Without a choice the backend is retrieve-only (retrieve and indexing work, /query returns
+    503 CHAT_NOT_CONFIGURED). Embeddings come from one of two
     providers: builtin (default; an ONNX model running inside the backend on CPU, downloaded once on
     first use) or openai-compatible (any OpenAI-compatible /v1/embeddings API such as Ollama, OpenAI,
-    LM Studio or vLLM). Each collection stores its own embedding provider and model; the configured
-    default only applies to new collections, and reads always use the pair the active index was
-    built with.
+    LM Studio or vLLM, added as an embedding service in the admin panel). Each collection stores its own
+    embedding provider and model; a new collection that names none uses the built-in model, and reads
+    always use the pair the active index was built with.
 servers:
   - url: http://localhost:3010
     description: Local development
@@ -23,6 +26,8 @@ tags:
   - name: System
   - name: Public RAG
   - name: Admin Auth
+  - name: Admin Users
+  - name: Admin Settings
   - name: Admin Collections
   - name: Admin Embedding Services
   - name: Admin Chat Services
@@ -239,12 +244,12 @@ paths:
         "503":
           description: >-
             EMBEDDING_PROVIDER_NOT_CONFIGURED (the collection uses the openai-compatible provider but
-            embedding.baseUrl is not configured), EMBEDDING_PROVIDER_UNREACHABLE (the embedding service cannot be
+            its embedding service no longer exists), EMBEDDING_PROVIDER_UNREACHABLE (the embedding service cannot be
             reached, or the built-in model cannot be downloaded or loaded), MODEL_BACKPRESSURE (timeout, abort,
             overload or embedding queue timeout), COLLECTION_INDEXING (a queued or running index job is building
             the first version; details { collectionId, jobStatus: queued | running, queuePosition }), or
             COLLECTION_STORAGE_INCONSISTENT.
-            A request that waited longer than limits.queueTimeoutMs in the embedding model's queue (a first
+            A request that waited longer than the queue wait setting (queueTimeoutMs, Settings > Load) in the embedding model's queue (a first
             built-in model load does not count) gets MODEL_BACKPRESSURE with a Retry-After header and
             details { stage: "queued", waitedMs, retryAfterSeconds }.
           headers:
@@ -263,9 +268,8 @@ paths:
       operationId: queryCollection
       summary: Retrieve context, generate a grounded answer, and return model metadata
       description: >-
-        Answer generation is optional. It uses the tenant's chosen chat LLM, else the server chat LLM from
-        .env / config (any OpenAI-compatible chat completions API, e.g. Ollama /v1, LM Studio, vLLM, OpenAI,
-        OpenRouter). Without a chat LLM
+        Answer generation is optional. It uses the tenant's chosen chat LLM (any OpenAI-compatible chat
+        completions API, e.g. Ollama /v1, LM Studio, vLLM, OpenAI, OpenRouter). Without a chat LLM
         the backend is retrieve-only and this endpoint returns 503 CHAT_NOT_CONFIGURED before validating the
         body or looking up the collection. The answer is grounded only in the retrieved context and written in
         the language of the question.
@@ -353,9 +357,9 @@ paths:
                 $ref: "#/components/schemas/ApiErrorResponse"
         "503":
           description: >-
-            CHAT_NOT_CONFIGURED (no chat LLM is configured, answer generation is disabled; no Retry-After header),
+            CHAT_NOT_CONFIGURED (no chat LLM is chosen for the tenant, answer generation is disabled; no Retry-After header),
             CHAT_PROVIDER_UNREACHABLE (the chat LLM API cannot be reached), EMBEDDING_PROVIDER_NOT_CONFIGURED
-            (the collection uses the openai-compatible embedding provider but embedding.baseUrl is not configured),
+            (the collection uses the openai-compatible embedding provider but its embedding service no longer exists),
             EMBEDDING_PROVIDER_UNREACHABLE (the embedding service cannot be reached, or the built-in model cannot
             be downloaded or loaded), MODEL_BACKPRESSURE (timeout, abort, overload or generation/embedding queue
             timeout), COLLECTION_INDEXING (details { collectionId, jobStatus, queuePosition }), or
@@ -377,6 +381,10 @@ paths:
       tags: [Admin Auth]
       operationId: adminLogin
       summary: Create an admin session cookie with username and password
+      description: >-
+        401 UNAUTHORIZED for a wrong name or password (an unknown name takes as long as a wrong password).
+        429 RATE_LIMIT_EXCEEDED with Retry-After after 10 failed sign-ins for the same client and username
+        (15 minutes).
       requestBody:
         required: true
         content:
@@ -401,30 +409,12 @@ paths:
           content:
             application/json:
               schema:
-                type: object
-                required: [session, capabilities]
-                properties:
-                  capabilities:
-                    $ref: "#/components/schemas/AdminCapabilities"
-                  session:
-                    type: object
-                    required: [username, role, tenantId, expiresAt]
-                    properties:
-                      username:
-                        type: string
-                      role:
-                        type: string
-                        enum: [viewer, operator, admin]
-                      tenantId:
-                        type: string
-                      expiresAt:
-                        type: string
-                        format: date-time
+                $ref: "#/components/schemas/AdminSessionResponse"
         "400":
           $ref: "#/components/responses/ApiError"
         "401":
           $ref: "#/components/responses/ApiError"
-        "404":
+        "429":
           $ref: "#/components/responses/ApiError"
   /v1/admin/auth/logout:
     post:
@@ -441,7 +431,7 @@ paths:
     get:
       tags: [Admin Auth]
       operationId: adminSession
-      summary: Return the current admin session summary
+      summary: Return the current admin session summary (401 when not signed in)
       security:
         - AdminSessionCookie: []
       responses:
@@ -451,30 +441,15 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [enabled, authenticated, session, capabilities]
+                required: [authenticated, session, capabilities]
                 properties:
                   capabilities:
                     $ref: "#/components/schemas/AdminCapabilities"
-                  enabled:
-                    type: boolean
                   authenticated:
                     type: boolean
+                    const: true
                   session:
-                    anyOf:
-                      - type: "null"
-                      - type: object
-                        required: [username, role, tenantId, expiresAt]
-                        properties:
-                          username:
-                            type: string
-                          role:
-                            type: string
-                            enum: [viewer, operator, admin]
-                          tenantId:
-                            type: string
-                          expiresAt:
-                            type: string
-                            format: date-time
+                    $ref: "#/components/schemas/AdminSession"
         "401":
           $ref: "#/components/responses/ApiError"
   /v1/admin/auth/action-token:
@@ -519,6 +494,285 @@ paths:
           $ref: "#/components/responses/ApiError"
         "404":
           $ref: "#/components/responses/ApiError"
+  /v1/admin/setup:
+    get:
+      tags: [Admin Auth]
+      operationId: getAdminSetupStatus
+      summary: Whether the server still needs its first admin (no session needed)
+      responses:
+        "200":
+          description: required is true while the server has no user
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [required]
+                properties:
+                  required:
+                    type: boolean
+    post:
+      tags: [Admin Auth]
+      operationId: adminSetup
+      summary: Create the first admin with the one-time setup code and sign it in (no session needed)
+      description: >-
+        The setup code is printed by the server to its console or log while there is no user (docker compose logs
+        backend); no API returns it. One attempt per second. Works only while there is no user.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AdminSetupRequest"
+      responses:
+        "201":
+          description: The first admin was created and signed in
+          headers:
+            Set-Cookie:
+              description: HttpOnly session cookie
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AdminSessionResponse"
+        "400":
+          $ref: "#/components/responses/ApiError"
+        "403":
+          description: SETUP_CODE_INVALID
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiErrorResponse"
+        "409":
+          description: SETUP_DONE (a user exists already)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiErrorResponse"
+        "429":
+          description: RATE_LIMIT_EXCEEDED (one attempt per second; Retry-After)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiErrorResponse"
+  /v1/admin/users:
+    get:
+      tags: [Admin Users]
+      operationId: listAdminUsers
+      summary: List the users with the roles, the password rule and the username rule (manageUsers)
+      security:
+        - AdminSessionCookie: []
+      responses:
+        "200":
+          description: Users and the rules clients show
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AdminUsersResponse"
+        "401":
+          $ref: "#/components/responses/ApiError"
+        "403":
+          $ref: "#/components/responses/ApiError"
+    post:
+      tags: [Admin Users]
+      operationId: createAdminUser
+      summary: Add a user (manageUsers; action token)
+      security:
+        - AdminSessionCookie: []
+      parameters:
+        - $ref: "#/components/parameters/XAdminActionToken"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AdminUserCreateRequest"
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AdminUserResponse"
+        "400":
+          $ref: "#/components/responses/ApiError"
+        "401":
+          $ref: "#/components/responses/ApiError"
+        "403":
+          $ref: "#/components/responses/ApiError"
+        "409":
+          description: USER_EXISTS
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiErrorResponse"
+  /v1/admin/users/{username}:
+    parameters:
+      - name: username
+        in: path
+        required: true
+        schema:
+          type: string
+    patch:
+      tags: [Admin Users]
+      operationId: updateAdminUser
+      summary: Change a user's role and/or set a new password (manageUsers; action token)
+      description: >-
+        A role change applies at once; a new password ends that user's sessions. The last admin cannot be
+        demoted (409 LAST_ADMIN).
+      security:
+        - AdminSessionCookie: []
+      parameters:
+        - $ref: "#/components/parameters/XAdminActionToken"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AdminUserUpdateRequest"
+      responses:
+        "200":
+          description: Updated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AdminUserResponse"
+        "400":
+          $ref: "#/components/responses/ApiError"
+        "401":
+          $ref: "#/components/responses/ApiError"
+        "403":
+          $ref: "#/components/responses/ApiError"
+        "404":
+          description: USER_NOT_FOUND
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiErrorResponse"
+        "409":
+          description: LAST_ADMIN
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiErrorResponse"
+    delete:
+      tags: [Admin Users]
+      operationId: deleteAdminUser
+      summary: Remove a user (manageUsers; action token); the user's sessions end at once
+      security:
+        - AdminSessionCookie: []
+      parameters:
+        - $ref: "#/components/parameters/XAdminActionToken"
+      responses:
+        "204":
+          $ref: "#/components/responses/NoContent"
+        "401":
+          $ref: "#/components/responses/ApiError"
+        "403":
+          $ref: "#/components/responses/ApiError"
+        "404":
+          description: USER_NOT_FOUND
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiErrorResponse"
+        "409":
+          description: LAST_ADMIN
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiErrorResponse"
+  /v1/admin/account/password:
+    put:
+      tags: [Admin Users]
+      operationId: changeOwnPassword
+      summary: Change the signed-in user's own password (read capability; action token)
+      description: >-
+        Ends the user's other sessions and renews this one (a new cookie is set).
+      security:
+        - AdminSessionCookie: []
+      parameters:
+        - $ref: "#/components/parameters/XAdminActionToken"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AccountPasswordRequest"
+      responses:
+        "200":
+          description: The new session
+          headers:
+            Set-Cookie:
+              description: HttpOnly session cookie
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AdminSessionResponse"
+        "400":
+          $ref: "#/components/responses/ApiError"
+        "401":
+          $ref: "#/components/responses/ApiError"
+        "403":
+          description: PASSWORD_INVALID (the current password is wrong) or FORBIDDEN (action token)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiErrorResponse"
+  /v1/admin/settings:
+    get:
+      tags: [Admin Settings]
+      operationId: getAdminSettings
+      summary: Every server setting by group, with its value, default and who changed it last
+      security:
+        - AdminSessionCookie: []
+      responses:
+        "200":
+          description: The settings (everyone signed in reads them)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SettingsResponse"
+        "401":
+          $ref: "#/components/responses/ApiError"
+    put:
+      tags: [Admin Settings]
+      operationId: updateAdminSettings
+      summary: Change settings (manageSettings; action token); applies at once, no restart
+      description: >-
+        Send only what changed. null sets a setting back to its default (an optional setting: empty). The
+        values are validated as a whole (every key known, every value in range, chunkOverlap smaller than
+        chunkSize); either every change is saved or none. The audit log records settings_update with
+        details.changedSettings.
+      security:
+        - AdminSessionCookie: []
+      parameters:
+        - $ref: "#/components/parameters/XAdminActionToken"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SettingsUpdateRequest"
+      responses:
+        "200":
+          description: The settings after the change, and which keys changed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SettingsUpdateResponse"
+        "400":
+          description: INVALID_REQUEST_BODY with details.issues [{ key, message }]
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiErrorResponse"
+        "401":
+          $ref: "#/components/responses/ApiError"
+        "403":
+          $ref: "#/components/responses/ApiError"
   /v1/admin/collections:
     post:
       tags: [Admin Collections]
@@ -560,7 +814,7 @@ paths:
             built-in catalog (details.availableModels is the catalog), or a model the embedding service does not
             offer (details.availableModels from its GET /models); details.recommendedActions explains the fix.
             A built-in model that is not downloaded yet is accepted (it downloads on the first indexing).
-            EMBEDDING_PROVIDER_NOT_CONFIGURED: openai-compatible was chosen but embedding.baseUrl is not set.
+            EMBEDDING_PROVIDER_NOT_CONFIGURED: openai-compatible was chosen without a service and the tenant has no embedding service yet (400 when it has several and none was named).
           content:
             application/json:
               schema:
@@ -568,7 +822,7 @@ paths:
         "503":
           description: >-
             EMBEDDING_PROVIDER_UNREACHABLE. The openai-compatible embedding service could not be reached or
-            rejected the API key (free GET {embedding.baseUrl}/models check); details.embeddingBaseUrl and
+            rejected the API key (free GET {baseUrl}/models check); details.embeddingBaseUrl and
             optional details.httpStatus. Nothing is created.
           content:
             application/json:
@@ -652,7 +906,7 @@ paths:
       operationId: getAdminRuntime
       summary: What the server is busy with right now (embedding queues, index jobs, answer generation per chat service)
       description: >-
-        Read from the live queues, generation slots and job runner. Built-in models and the "server" services are
+        Read from the live queues, generation slots and job runner. Built-in models are
         shared by every tenant, so they appear as counts; the response never names another tenant's collections,
         jobs or services. Needs the read capability (every role).
       security:
@@ -937,7 +1191,7 @@ paths:
       operationId: getCollectionSnippets
       summary: Ready-to-use code that asks the collection through /v1/rag (HTML chatbot, JavaScript, curl, Python)
       description: >-
-        Generated by the server, filled in with its address (server.publicBaseUrl, else the request's), the
+        Generated by the server, filled in with its address (the Settings value publicBaseUrl, else the request's), the
         collection and, with accessKeyId (needs manageAccessKeys), one of its keys; otherwise a YOUR_ACCESS_KEY
         placeholder. mode is query only when /query would answer (the tenant's chat LLM is ready), else retrieve.
       security:
@@ -1066,7 +1320,7 @@ paths:
           description: >-
             UNAVAILABLE_MODEL or EMBEDDING_PROVIDER_NOT_CONFIGURED for the collection's saved embedding provider and
             model (same preflight as create; never downloads or embeds); no job is started. A built-in model that
-            is not downloaded yet is accepted: the job downloads it once before embedding. The optional chat LLM is
+            is not downloaded yet is accepted: the job downloads it once before embedding. The chat LLM is
             never involved in indexing.
           content:
             application/json:
@@ -1129,7 +1383,7 @@ paths:
       operationId: uploadCollectionFiles
       summary: Upload or replace documents of a collection
       description: >-
-        multipart/form-data with one part named files per document (at most 20, each at most uploads.maxFileSizeMb).
+        multipart/form-data with one part named files per document (at most 20, each at most the Settings value maxUploadFileSizeMb).
         A file with an existing name replaces it. Afterwards indexState.documentsChanged is true until the next
         successful reindex. Refused while a reindex job is queued or running (409 COLLECTION_INDEX_ALREADY_RUNNING).
       security:
@@ -1263,7 +1517,7 @@ paths:
     get:
       tags: [Admin Embedding Services]
       operationId: listEmbeddingServices
-      summary: List the tenant's embedding services, including the read-only "server" one
+      summary: List the tenant's embedding services, with the read-only built-in entry
       security:
         - AdminSessionCookie: []
       parameters:
@@ -1272,7 +1526,7 @@ paths:
         - $ref: "#/components/parameters/XRequestId"
       responses:
         "200":
-          description: Services and management warnings (admin auth off)
+          description: Services and management warnings
           content:
             application/json:
               schema:
@@ -1379,7 +1633,7 @@ paths:
         "404":
           $ref: "#/components/responses/ApiError"
         "409":
-          description: EMBEDDING_SERVICE_READ_ONLY for "server"
+          description: EMBEDDING_SERVICE_READ_ONLY for the built-in entry
           content:
             application/json:
               schema:
@@ -1412,7 +1666,7 @@ paths:
     get:
       tags: [Admin Chat Services]
       operationId: listChatServices
-      summary: List the tenant's chat services, including the read-only "server" one
+      summary: List the tenant's chat services
       security:
         - AdminSessionCookie: []
       parameters:
@@ -1421,7 +1675,7 @@ paths:
         - $ref: "#/components/parameters/XRequestId"
       responses:
         "200":
-          description: Services and management warnings (admin auth off)
+          description: Services and management warnings
           content:
             application/json:
               schema:
@@ -1528,7 +1782,7 @@ paths:
         "404":
           $ref: "#/components/responses/ApiError"
         "409":
-          description: CHAT_SERVICE_READ_ONLY for "server"
+          description: CHAT_SERVICE_READ_ONLY
           content:
             application/json:
               schema:
@@ -1611,7 +1865,7 @@ paths:
         "403":
           $ref: "#/components/responses/ApiError"
         "404":
-          description: CHAT_SERVICE_NOT_FOUND (unknown service, or "server" while RAG_CHAT_BASE_URL is not set)
+          description: CHAT_SERVICE_NOT_FOUND (unknown service or another tenant's service)
           content:
             application/json:
               schema:
@@ -1911,14 +2165,14 @@ components:
       name: x-tenant-id
       in: header
       required: false
-      description: Tenant scope. Defaults to default when omitted. When admin auth is enabled on /v1/admin routes, the backend derives tenant scope from the authenticated session and ignores this header.
+      description: Tenant scope. Defaults to default when omitted. On /v1/admin routes the backend derives tenant scope from the authenticated session and ignores this header; on /v1/rag it only counts while the server does not require an access key.
       schema:
         type: string
     XUserId:
       name: x-user-id
       in: header
       required: false
-      description: User identity for rate limiting and logs. Defaults to local-dev when omitted. When admin auth is enabled on /v1/admin routes, the backend derives user identity from the authenticated session and ignores this header.
+      description: User identity for rate limiting and logs. Defaults to local-dev when omitted. On /v1/admin routes the backend derives user identity from the authenticated session and ignores this header.
       schema:
         type: string
     XRequestId:
@@ -1934,7 +2188,7 @@ components:
       name: x-admin-action-token
       in: header
       required: false
-      description: Required on POST/PATCH/DELETE admin mutations when admin auth is enabled, except login, logout, and validation-only endpoints.
+      description: Required on POST/PATCH/PUT/DELETE admin mutations, except login, logout, and validation-only endpoints.
       schema:
         type: string
     ReadyDetails:
@@ -2023,7 +2277,7 @@ components:
       scheme: bearer
       description: >-
         A collection access key (rsk_...). It decides the tenant and allows only its collection; required for pages
-        of other websites (CORS) and, with ragApi.requireAccessKey, for every /v1/rag request without an admin session.
+        of other websites (CORS) and, while the Settings value requireAccessKey is on (the default), for every /v1/rag request without an admin session.
   schemas:
     ApiErrorResponse:
       type: object
@@ -2078,6 +2332,12 @@ components:
             - ACCESS_KEY_REQUIRED
             - ACCESS_KEY_ORIGIN_NOT_ALLOWED
             - ACCESS_KEY_NOT_FOUND
+            - SETUP_DONE
+            - SETUP_CODE_INVALID
+            - USER_EXISTS
+            - USER_NOT_FOUND
+            - LAST_ADMIN
+            - PASSWORD_INVALID
             - INTERNAL_ERROR
         message:
           type: string
@@ -2088,54 +2348,27 @@ components:
           additionalProperties: true
     AdminCapabilities:
       type: array
-      description: What the session may do (every capability when admin auth is disabled). For display; the server checks each request.
+      description: What the session may do. For display; the server checks each request.
       items:
         type: string
-        enum: [read, createCollection, validateCollection, updateCollection, reindexCollection, cancelJob, deleteCollection, deleteJob, bulkDeleteJobs, manageDocuments, manageEmbeddingServices, manageChatServices, manageAccessKeys]
+        enum: [read, createCollection, validateCollection, updateCollection, reindexCollection, cancelJob, deleteCollection, deleteJob, bulkDeleteJobs, manageDocuments, manageEmbeddingServices, manageChatServices, manageAccessKeys, manageUsers, manageSettings]
     AdminServerInfoResponse:
       type: object
-      required: [version, uploads, jobStatuses, embeddingProviders, distanceMetrics, servicePresets, limits, publicApi]
+      required: [version, uploads, jobStatuses, embeddingProviders, distanceMetrics, servicePresets, generation, builtinThreads]
       properties:
-        publicApi:
-          $ref: "#/components/schemas/PublicApiSettings"
-        limits:
+        generation:
           type: object
-          description: >-
-            The server-wide settings that shape concurrency for every tenant, so clients never keep their own copy.
-            They are set by whoever runs the server (.env or the config file, then restart) and are read-only through
-            the API. Per-service limits (maxParallelRequests) are on each embedding and chat service.
-          required: [queueTimeoutMs, maxConcurrentIndexJobs, builtinThreads, rateLimitPerMinute, serverEmbeddingMaxParallelRequests, serverChatMaxParallelRequests, generation]
+          required: [note]
           properties:
-            queueTimeoutMs:
+            note:
+              type: string
               description: >-
-                Longest wait of a retrieve/query in a queue (the embedding model's, not a first model load; or a chat
-                service's), before 503 MODEL_BACKPRESSURE with Retry-After. Env RAG_QUEUE_TIMEOUT_MS.
-              $ref: "#/components/schemas/ServerSetting"
-            maxConcurrentIndexJobs:
-              description: Index jobs running at once; more wait in a queue (status queued, with a queuePosition). Env RAG_MAX_CONCURRENT_INDEX_JOBS.
-              $ref: "#/components/schemas/ServerSetting"
-            builtinThreads:
-              description: >-
-                CPU threads of the built-in embedding model (the effective number; the setting 0 means automatic).
-                Env RAG_EMBEDDING_BUILTIN_THREADS.
-              $ref: "#/components/schemas/ServerSetting"
-            rateLimitPerMinute:
-              description: Requests per minute per tenant, user, collection and operation (query, retrieve, reindex); 0 = off. Env RAG_RATE_LIMIT_PER_MINUTE.
-              $ref: "#/components/schemas/ServerSetting"
-            serverEmbeddingMaxParallelRequests:
-              description: maxParallelRequests of the read-only "server" embedding service. Env RAG_EMBEDDING_MAX_PARALLEL_REQUESTS.
-              $ref: "#/components/schemas/ServerSetting"
-            serverChatMaxParallelRequests:
-              description: maxParallelRequests of the read-only "server" chat service. Env RAG_CHAT_MAX_PARALLEL_REQUESTS.
-              $ref: "#/components/schemas/ServerSetting"
-            generation:
-              type: object
-              required: [note]
-              properties:
-                note:
-                  type: string
-                  description: >-
-                    The limit of answer generation, stated by the server for clients to show: RAGStation manages retrieval for many collections, users and jobs itself. Answer generation (query) runs on the LLM server you connect; that server decides how many answers are generated at once and how fast. RAGStation sends up to the chat service's maxParallelRequests requests at once, keeps the rest in its own queue and reports the wait (generation_queued, generationQueueMs). Waiting inside the LLM server is not visible to RAGStation and counts as generationMs.
+                The limit of answer generation, stated by the server for clients to show: RAGStation manages retrieval for many collections, users and jobs itself. Answer generation (query) runs on the LLM server you connect; that server decides how many answers are generated at once and how fast. RAGStation sends up to the chat service's maxParallelRequests requests at once, keeps the rest in its own queue and reports the wait (generation_queued, generationQueueMs). Waiting inside the LLM server is not visible to RAGStation and counts as generationMs.
+        builtinThreads:
+          type: integer
+          description: >-
+            CPU threads of the built-in embedding model (the effective number; a machine setting,
+            RAG_EMBEDDING_BUILTIN_THREADS, 0 = automatic). The server-wide limits are in GET /v1/admin/settings.
         version:
           type: string
         uploads:
@@ -2286,17 +2519,17 @@ components:
           type: boolean
         queryEnabled:
           type: boolean
-          description: True when the optional chat LLM is configured. When false, /query returns 503 CHAT_NOT_CONFIGURED.
+          description: True when the tenant has chosen a chat LLM. When false, /query returns 503 CHAT_NOT_CONFIGURED.
         queryReady:
           type: boolean
-          description: Always false when no chat LLM is configured.
+          description: Always false when no chat LLM is chosen.
         indexReady:
           type: boolean
         retrieveSummary:
           type: string
         querySummary:
           type: string
-          description: Explains that /query is disabled when no chat LLM is configured.
+          description: Explains that /query is disabled when no chat LLM is chosen.
         indexSummary:
           type: string
         blockerCodes:
@@ -2321,18 +2554,12 @@ components:
             $ref: "#/components/schemas/ReadinessIssueSummary"
         dependencies:
           type: object
-          required: [registry, chroma, embedding, chat]
+          required: [registry, chroma, chat]
           properties:
             registry:
               $ref: "#/components/schemas/DependencyAvailability"
             chroma:
               $ref: "#/components/schemas/DependencyAvailability"
-            embedding:
-              allOf:
-                - $ref: "#/components/schemas/DependencyAvailability"
-              description: >-
-                Configured default embedding for new collections. ok is true for a built-in model that is not
-                downloaded yet (it downloads on the first indexing).
             chat:
               type: object
               required: [ok, configured]
@@ -2343,26 +2570,21 @@ components:
                   type: boolean
         config:
           type: object
-          required: [port, chatModel, embeddingProvider, embeddingModel, chromaUrl]
+          required: [port, chatModel, chatSource, chromaUrl]
           properties:
             port:
               type: integer
             chatModel:
               type: [string, "null"]
               description: >-
-                The tenant's chat LLM model (x-tenant-id; its choice, else the server's), or null when there is none
+                The tenant's chat LLM model (x-tenant-id; its choice), or null when there is none
                 (retrieve-only).
             chatServiceId:
               type: [string, "null"]
-              description: The chat service of that model ("server" = .env / config).
+              description: The chat service of that model.
             chatSource:
               type: string
-              enum: [tenant, server, none]
-            embeddingProvider:
-              $ref: "#/components/schemas/EmbeddingProvider"
-            embeddingModel:
-              type: string
-              description: Configured default embedding model for new collections.
+              enum: [tenant, none]
             chromaUrl:
               type: string
         diagnostics:
@@ -2400,8 +2622,7 @@ components:
         - recommendedActions
         - port
         - chatModel
-        - embeddingProvider
-        - embeddingModel
+        - chatSource
         - chromaUrl
         - chromaLatencyMs
         - capabilities
@@ -2429,17 +2650,17 @@ components:
           type: boolean
         queryEnabled:
           type: boolean
-          description: True when the optional chat LLM is configured. When false, /query returns 503 CHAT_NOT_CONFIGURED.
+          description: True when the tenant has chosen a chat LLM. When false, /query returns 503 CHAT_NOT_CONFIGURED.
         queryReady:
           type: boolean
-          description: Always false when no chat LLM is configured.
+          description: Always false when no chat LLM is chosen.
         indexReady:
           type: boolean
         retrieveSummary:
           type: string
         querySummary:
           type: string
-          description: Explains that /query is disabled when no chat LLM is configured.
+          description: Explains that /query is disabled when no chat LLM is chosen.
         indexSummary:
           type: string
         blockerCodes:
@@ -2463,12 +2684,7 @@ components:
           type: [string, "null"]
         chatSource:
           type: string
-          enum: [tenant, server, none]
-        embeddingProvider:
-          $ref: "#/components/schemas/EmbeddingProvider"
-        embeddingModel:
-          type: string
-          description: Configured default embedding model for new collections.
+          enum: [tenant, none]
         chromaUrl:
           type: string
         chromaLatencyMs:
@@ -2487,7 +2703,7 @@ components:
                   properties:
                     enabled:
                       type: boolean
-                      description: False when no chat LLM is configured (/query disabled).
+                      description: False when the tenant has chosen no chat LLM (/query disabled).
             index:
               $ref: "#/components/schemas/SystemCapabilityState"
         blockers:
@@ -2504,7 +2720,7 @@ components:
             $ref: "#/components/schemas/ReadinessCheck"
         dependencies:
           type: object
-          required: [chroma, registry, embedding, chat]
+          required: [chroma, registry, chat]
           properties:
             chroma:
               type: object
@@ -2512,8 +2728,6 @@ components:
             registry:
               type: object
               additionalProperties: true
-            embedding:
-              $ref: "#/components/schemas/EmbeddingTargetStatus"
             chat:
               $ref: "#/components/schemas/ChatProviderStatus"
         operations:
@@ -2634,7 +2848,7 @@ components:
           properties:
             maxRequestsPerMinute:
               type: integer
-              description: rateLimit.maxRequestsPerMinute (RAG_RATE_LIMIT_PER_MINUTE); 0 = off.
+              description: The Settings value rateLimitPerMinute; 0 = off.
         concurrency:
           type: object
           required: [queueTimeoutMs, maxConcurrentIndexJobs]
@@ -2678,7 +2892,7 @@ components:
     ChatProviderStatus:
       type: object
       description: >-
-        Result of the free, cached (30 s) GET {chat.baseUrl}/models check of the optional chat LLM. It never runs
+        Result of the free, cached (30 s) GET {baseUrl}/models check of the tenant's chat service. It never runs
         a generation and never contains the API key. Readiness check codes derived from it (capability query):
         CHAT_NOT_CONFIGURED (skip, non-blocking), CHAT_PROVIDER_UNREACHABLE, CHAT_PROVIDER_AUTH_FAILED and
         CHAT_MODEL_MISSING (fail, block query only), CHAT_MODEL_UNVERIFIED (warn, the provider has no model
@@ -2718,62 +2932,8 @@ components:
       enum: [builtin, openai-compatible]
       description: >-
         builtin = an ONNX model from the fixed built-in catalog running inside the backend process (CPU), downloaded
-        once on first use into embedding.cacheDir. openai-compatible = any OpenAI-compatible /v1/embeddings API
-        reached through an embedding service: one managed with /v1/admin/embedding-services, or the read-only
-        "server" service from embedding.baseUrl / RAG_EMBEDDING_BASE_URL. API keys are never returned.
-    EmbeddingTargetStatus:
-      type: object
-      description: >-
-        Cheap availability check of one embedding provider/model; it never downloads a model and never runs an
-        embedding. builtin = catalog + cache check; openai-compatible = free, cached (30 s) GET
-        {embedding.baseUrl}/models. Never contains the API key. Readiness check codes derived from it (capabilities
-        retrieve, query, index): EMBEDDING_MODEL_READY (pass), EMBEDDING_MODEL_NOT_DOWNLOADED (warn, non-blocking:
-        downloads on the first indexing), EMBEDDING_MODEL_UNVERIFIED (warn, the service has no model listing),
-        EMBEDDING_MODEL_UNSUPPORTED, EMBEDDING_PROVIDER_NOT_CONFIGURED, EMBEDDING_PROVIDER_UNREACHABLE,
-        EMBEDDING_PROVIDER_AUTH_FAILED and EMBEDDING_MODEL_MISSING (fail, blocking).
-      required: [provider, model, configured, supported, ok, latencyMs]
-      properties:
-        provider:
-          $ref: "#/components/schemas/EmbeddingProvider"
-        model:
-          type: string
-        configured:
-          type: boolean
-          description: Always true for builtin; for openai-compatible, whether embedding.baseUrl is set.
-        supported:
-          type: boolean
-          description: For builtin, whether the model is in the built-in catalog; always true for openai-compatible.
-        downloaded:
-          type: boolean
-          description: builtin only. Whether the model files are already in embedding.cacheDir.
-        approxDownloadMb:
-          type: integer
-          description: builtin only. Approximate one-time download size.
-        reachable:
-          type: boolean
-          description: openai-compatible only.
-        authOk:
-          type: boolean
-          description: openai-compatible only.
-        modelListed:
-          description: openai-compatible only. The string "unknown" when the service has no usable GET /models listing.
-          oneOf:
-            - type: boolean
-            - type: string
-              const: unknown
-        availableModels:
-          type: array
-          items:
-            type: string
-        httpStatus:
-          type: integer
-        ok:
-          type: boolean
-          description: Usable now. A built-in model that is not downloaded yet is still ok (it downloads on first use).
-        latencyMs:
-          type: integer
-        error:
-          type: string
+        once on first use into the RAG_EMBEDDING_CACHE_DIR folder. openai-compatible = any OpenAI-compatible /v1/embeddings API
+        reached through an embedding service managed with /v1/admin/embedding-services. API keys are never returned.
     SystemCapabilityState:
       type: object
       required: [ready, message]
@@ -2987,7 +3147,7 @@ components:
             none (retrieve-only).
         chatServiceId:
           type: [string, "null"]
-          description: The chat service of that model ("server" = .env / config).
+          description: The chat service of that model.
         chatModelAvailable:
           type: boolean
           description: Result of the chat service check (GET {baseUrl}/models); only affects query.
@@ -3005,7 +3165,7 @@ components:
       properties:
         query:
           type: boolean
-          description: retrieve && a chat LLM is configured && the chat provider check is ok.
+          description: retrieve && a chat LLM is chosen && the chat provider check is ok.
         retrieve:
           type: boolean
         reindex:
@@ -3144,7 +3304,7 @@ components:
           type: string
           description: >-
             Embedding model used for retrieval (with embeddingProvider: the pair the collection's active index was
-            built with, never the configured default).
+            built with, never a server default).
         embeddingServiceId:
           type: string
           description: openai-compatible only; the embedding service used for the query embedding.
@@ -3211,7 +3371,7 @@ components:
           type: array
           description: >-
             One queue per embedding target this process has used: built-in models (shared by every tenant) and
-            external services (only the caller's tenant's services and the server's own "server" service are
+            external services (only the caller's tenant's services are
             listed). Queries go first and waiting queries are merged into one call; document batches of index jobs
             take turns by job.
           items:
@@ -3221,7 +3381,7 @@ components:
               threads:
                 type: integer
                 description: >-
-                  Built-in models only: the onnxruntime threads the model runs with (embedding.builtinThreads,
+                  Built-in models only: the onnxruntime threads the model runs with (RAG_EMBEDDING_BUILTIN_THREADS,
                   resolved; 0 = automatic is already replaced by the effective number). Set as soon as the model starts loading, so it is shown while state is loading too.
               target:
                 type: object
@@ -3294,7 +3454,7 @@ components:
                 properties:
                   serviceId:
                     type: [string, "null"]
-                    description: The chat service ("server" for the one from .env / config).
+                    description: The chat service.
               maxParallelRequests:
                 type: integer
               inFlight:
@@ -3362,13 +3522,13 @@ components:
           description: Embedding model (collection's active pair, with embeddingProvider) used to retrieve the sources that grounded the answer.
         embeddingServiceId:
           type: string
-          description: openai-compatible only; the embedding service ("server" = the one from .env / config).
+          description: openai-compatible only; the embedding service.
         chatModel:
           type: string
           description: Chat LLM model that generated the answer (the tenant's choice, else the server's).
         chatServiceId:
           type: string
-          description: The chat service that generated the answer ("server" = .env / config).
+          description: The chat service that generated the answer.
         distanceScoreThreshold:
           type: number
         sources:
@@ -3417,22 +3577,22 @@ components:
           allOf:
             - $ref: "#/components/schemas/EmbeddingProvider"
           description: >-
-            Defaults to the configured default provider (modelDefaults.embeddingProvider). The configured default only
-            applies to new collections; the stored provider/model never change when the default changes.
+            Defaults to the built-in model (modelDefaults.embeddingProvider). The stored provider/model of a
+            collection never change by themselves.
         embeddingServiceId:
           type: string
           minLength: 1
           description: >-
-            openai-compatible only: an embedding service id or "server". Omitted: "server" when configured, else the
-            tenant's only service. Unknown ids return 404 EMBEDDING_SERVICE_NOT_FOUND; "builtin" returns 400 (use
+            openai-compatible only: the id of one of the tenant's embedding services. Omitted: the tenant's only
+            service (several: 400, none: 422 EMBEDDING_PROVIDER_NOT_CONFIGURED). Unknown ids return 404 EMBEDDING_SERVICE_NOT_FOUND; "builtin" returns 400 (use
             embeddingProvider "builtin").
         embeddingModel:
           type: string
           minLength: 1
           description: >-
-            Defaults to the configured default model when the provider is the default provider. With a different
-            provider and no model, builtin gets its default built-in model and openai-compatible is rejected with
-            422 UNAVAILABLE_MODEL (an explicit model is required).
+            With the builtin provider (the default) and no model, the default built-in model is used;
+            openai-compatible without a model is rejected with 422 UNAVAILABLE_MODEL (an explicit model is
+            required).
     UpdateCollectionRequest:
       type: object
       additionalProperties: false
@@ -3466,7 +3626,7 @@ components:
         embeddingServiceId:
           type: string
           minLength: 1
-          description: Reindex-bound; openai-compatible only. An embedding service id or "server".
+          description: Reindex-bound; openai-compatible only. An embedding service id.
         embeddingModel:
           type: string
           minLength: 1
@@ -3531,7 +3691,7 @@ components:
           description: Desired embedding model, used by the next reindex.
         embeddingServiceId:
           type: string
-          description: Embedding service of an openai-compatible collection ("server" or a stored service id); always set for openai-compatible.
+          description: Embedding service of an openai-compatible collection (a stored service id); always set for openai-compatible.
         activeEmbeddingServiceId:
           type: string
           description: Embedding service the active index was built with.
@@ -3643,7 +3803,7 @@ components:
             $ref: "#/components/schemas/PhysicalCollectionRecord"
     AdminConfigDefaultsResponse:
       type: object
-      required: [collectionDefaults, modelDefaults, chat]
+      required: [collectionDefaults, modelDefaults]
       properties:
         collectionDefaults:
           type: object
@@ -3662,7 +3822,7 @@ components:
         modelDefaults:
           type: object
           description: >-
-            Configured default embedding (embedding.provider / embedding.model) for NEW collections. Existing
+            The embedding a NEW collection gets when it names none: the built-in model. Existing
             collections keep their own stored provider and model.
           required: [embeddingProvider, embeddingModel]
           properties:
@@ -3670,28 +3830,6 @@ components:
               $ref: "#/components/schemas/EmbeddingProvider"
             embeddingModel:
               type: string
-            embeddingServerConfigured:
-              type: boolean
-              description: Whether the "server" embedding service (RAG_EMBEDDING_BASE_URL / embedding.baseUrl) is set.
-        chat:
-          type: object
-          description: >-
-            The server chat LLM from .env / config (npm run onboard or RAG_CHAT_BASE_URL / RAG_CHAT_MODEL). It
-            answers /query for tenants without a choice of their own (GET /v1/admin/chat-settings). The API key
-            is never returned.
-          required: [enabled, baseUrl, model, apiKeyConfigured]
-          properties:
-            enabled:
-              type: boolean
-              description: False means no server chat LLM is configured.
-            baseUrl:
-              type: [string, "null"]
-              description: OpenAI-compatible base URL, e.g. http://localhost:11434/v1.
-            model:
-              type: [string, "null"]
-            apiKeyConfigured:
-              type: boolean
-              description: Whether an API key is set (RAG_CHAT_API_KEY or .local/rag_chat_api_key.secret).
     CollectionValidationIssue:
       type: object
       required: [code, message]
@@ -3745,7 +3883,7 @@ components:
       properties:
         default:
           type: object
-          description: Configured default embedding for new collections.
+          description: The embedding a new collection gets when it names none (the built-in model).
           required: [provider, model]
           properties:
             provider:
@@ -3767,21 +3905,21 @@ components:
                     type: string
                 cacheDir:
                   type: string
-                  description: Where built-in models are downloaded on first use (embedding.cacheDir).
+                  description: Where built-in models are downloaded on first use (RAG_EMBEDDING_CACHE_DIR).
         embeddingServices:
           type: array
-          description: Every embedding service of the tenant with its models ("server" first when configured).
+          description: Every embedding service of the tenant with its models.
           items:
             $ref: "#/components/schemas/EmbeddingServiceModels"
         defaultEmbeddingServiceId:
           type: [string, "null"]
           description: >-
-            The service a new openai-compatible collection gets without embeddingServiceId ("server" when
-            configured, else the tenant's only service); null when there is none or the client must choose.
+            The service a new openai-compatible collection gets without embeddingServiceId (the tenant's only
+            service); null when there is none or the client must choose.
         chatServices:
           type: array
           description: >-
-            Every chat service of the tenant with its models ("server" first when configured), for choosing
+            Every chat service of the tenant with its models, for choosing
             the chat model with PUT /v1/admin/chat-settings.
           items:
             $ref: "#/components/schemas/EmbeddingServiceModels"
@@ -3818,10 +3956,10 @@ components:
           description: The key itself is never returned.
         source:
           type: string
-          enum: [builtin, server, panel]
+          enum: [builtin, panel]
           description: >-
             builtin = the built-in model inside the backend (listed for visibility; collections pick it with
-            embeddingProvider "builtin", never as embeddingServiceId); server = .env / config; panel = added via the API.
+            embeddingProvider "builtin", never as embeddingServiceId); panel = added via the API.
         models:
           type: array
           items:
@@ -3838,9 +3976,6 @@ components:
           description: >-
             Index calls the service handles at once (set by its admin; RAGStation cannot check it). Not on the
             builtin entry, which runs one call at a time.
-        maxParallelRequestsEnv:
-          type: string
-          description: server entry only; the env variable that sets it (RAG_EMBEDDING_MAX_PARALLEL_REQUESTS).
         createdAt:
           type: string
           format: date-time
@@ -4009,7 +4144,7 @@ components:
           $ref: "#/components/schemas/AccessKey"
         warnings:
           type: array
-          description: The server's warnings, once for all keys (ADMIN_AUTH_OFF, ACCESS_KEY_NOT_REQUIRED).
+          description: The server's warnings, once for all keys (ACCESS_KEY_NOT_REQUIRED, only when an admin turned the requirement off).
           items:
             $ref: "#/components/schemas/Notice"
     AccessKeyListResponse:
@@ -4022,7 +4157,7 @@ components:
             $ref: "#/components/schemas/AccessKey"
         warnings:
           type: array
-          description: The server's warnings (ADMIN_AUTH_OFF, ACCESS_KEY_NOT_REQUIRED) and NO_ACCESS_KEYS.
+          description: The server's warnings (ACCESS_KEY_NOT_REQUIRED) and NO_ACCESS_KEYS.
           items:
             $ref: "#/components/schemas/Notice"
     CollectionSnippetsResponse:
@@ -4107,48 +4242,235 @@ components:
                   $ref: "#/components/schemas/Notice"
               code:
                 type: string
-    PublicApiSettings:
+    AdminSession:
       type: object
-      description: The public RAG API settings, read-only (.env or the config file, then restart).
-      required: [requireAccessKey, publicBaseUrl]
+      required: [username, role, tenantId, expiresAt]
       properties:
-        requireAccessKey:
-          type: object
-          required: [value, source, env]
-          description: Every /v1/rag request needs an access key or an admin session. Env RAG_REQUIRE_ACCESS_KEY.
-          properties:
-            value:
-              type: boolean
-            source:
-              type: string
-              enum: [default, config, env]
-            env:
-              type: string
-        publicBaseUrl:
-          type: object
-          required: [value, source, env]
-          description: The address clients use (code samples, own-page check); "" = taken from each request. Env RAG_PUBLIC_BASE_URL.
-          properties:
-            value:
-              type: string
-            source:
-              type: string
-              enum: [default, config, env]
-            env:
-              type: string
-    ServerSetting:
+        username:
+          type: string
+        role:
+          type: string
+          enum: [viewer, operator, admin]
+        tenantId:
+          type: string
+        expiresAt:
+          type: string
+          format: date-time
+    AdminSessionResponse:
       type: object
-      required: [value, source, env]
+      required: [session, capabilities]
       properties:
+        session:
+          $ref: "#/components/schemas/AdminSession"
+        capabilities:
+          $ref: "#/components/schemas/AdminCapabilities"
+    AdminSetupRequest:
+      type: object
+      additionalProperties: false
+      required: [setupCode, username, password]
+      properties:
+        setupCode:
+          type: string
+          description: The one-time code the server prints while it has no user.
+        username:
+          type: string
+          description: 1-64 characters, letters, digits, dot, dash or underscore (stored in lower case).
+        password:
+          type: string
+          minLength: 12
+          maxLength: 256
+    AdminUser:
+      type: object
+      required: [username, role, capabilities, createdAt, createdBy, updatedAt]
+      properties:
+        username:
+          type: string
+        role:
+          type: string
+          enum: [viewer, operator, admin]
+        capabilities:
+          $ref: "#/components/schemas/AdminCapabilities"
+        createdAt:
+          type: string
+          format: date-time
+        createdBy:
+          type: string
+          description: The user who added it, or "setup" for the first admin.
+        updatedAt:
+          type: string
+          format: date-time
+    AdminUserResponse:
+      type: object
+      required: [user]
+      properties:
+        user:
+          $ref: "#/components/schemas/AdminUser"
+    AdminUsersResponse:
+      type: object
+      required: [users, roles, passwordRule, usernameRule]
+      properties:
+        users:
+          type: array
+          items:
+            $ref: "#/components/schemas/AdminUser"
+        roles:
+          type: array
+          description: The roles a user can have and what each may do, so clients keep no list of their own.
+          items:
+            type: object
+            required: [role, capabilities]
+            properties:
+              role:
+                type: string
+                enum: [viewer, operator, admin]
+              capabilities:
+                $ref: "#/components/schemas/AdminCapabilities"
+        passwordRule:
+          type: object
+          required: [minLength, maxLength]
+          properties:
+            minLength:
+              type: integer
+            maxLength:
+              type: integer
+        usernameRule:
+          type: string
+    AdminUserCreateRequest:
+      type: object
+      additionalProperties: false
+      required: [username, password, role]
+      properties:
+        username:
+          type: string
+        password:
+          type: string
+          minLength: 12
+          maxLength: 256
+        role:
+          type: string
+          enum: [viewer, operator, admin]
+    AdminUserUpdateRequest:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        role:
+          type: string
+          enum: [viewer, operator, admin]
+        password:
+          type: string
+          minLength: 12
+          maxLength: 256
+    AccountPasswordRequest:
+      type: object
+      additionalProperties: false
+      required: [currentPassword, newPassword]
+      properties:
+        currentPassword:
+          type: string
+        newPassword:
+          type: string
+          minLength: 12
+          maxLength: 256
+    Setting:
+      type: object
+      required: [key, label, description, type, optional, value, default, isDefault, updatedAt, updatedBy]
+      properties:
+        key:
+          type: string
+          enum:
+            - publicBaseUrl
+            - requireAccessKey
+            - queueTimeoutMs
+            - maxConcurrentIndexJobs
+            - rateLimitPerMinute
+            - stepTimeoutMs
+            - maxUploadFileSizeMb
+            - chunkSize
+            - chunkOverlap
+            - retrievalK
+            - retrievalDistanceThreshold
+            - distanceMetric
+            - temperature
+            - maxTokens
+            - maxContextTokens
+            - retiredIndexRetentionMinutes
+            - logRetentionDays
+        label:
+          type: string
+        description:
+          type: string
+        type:
+          type: string
+          enum: [integer, number, boolean, string, choice]
+        unit:
+          type: string
+        min:
+          type: number
+        max:
+          type: number
+        options:
+          type: array
+          items:
+            type: string
+        optional:
+          type: boolean
+          description: True when the value may be empty (null), which means the provider's default or no limit.
         value:
-          type: integer
-        source:
+          description: The effective value (the default unless a value was saved).
+          type: [string, number, boolean, "null"]
+        default:
+          type: [string, number, boolean, "null"]
+        isDefault:
+          type: boolean
+        updatedAt:
+          type: [string, "null"]
+          format: date-time
+        updatedBy:
+          type: [string, "null"]
+    SettingsGroup:
+      type: object
+      required: [id, title, description, settings]
+      properties:
+        id:
           type: string
-          enum: [default, config, env]
-          description: Where the value comes from; env wins over the config file, which wins over the default.
-        env:
+          enum: [apps, load, uploads, collections, answers, housekeeping]
+        title:
           type: string
-          description: The environment variable that changes it (in .env; then restart the server).
+        description:
+          type: string
+        settings:
+          type: array
+          items:
+            $ref: "#/components/schemas/Setting"
+    SettingsResponse:
+      type: object
+      required: [groups]
+      properties:
+        groups:
+          type: array
+          items:
+            $ref: "#/components/schemas/SettingsGroup"
+    SettingsUpdateRequest:
+      type: object
+      additionalProperties: false
+      required: [values]
+      properties:
+        values:
+          type: object
+          description: Setting key to its new value; null sets it back to its default.
+          additionalProperties:
+            type: [string, number, boolean, "null"]
+    SettingsUpdateResponse:
+      allOf:
+        - $ref: "#/components/schemas/SettingsResponse"
+        - type: object
+          required: [changed]
+          properties:
+            changed:
+              type: array
+              items:
+                type: string
     EmbeddingServiceTestRequest:
       oneOf:
         - type: object
@@ -4189,25 +4511,19 @@ components:
           description: The key itself is never returned.
         source:
           type: string
-          enum: [server, panel]
-          description: server = .env / config (read-only); panel = added via the API.
+          enum: [panel]
+          description: Always panel, because chat services are added via the API.
         readOnly:
           type: boolean
         configured:
           type: boolean
         inUse:
           type: boolean
-          description: Answers /query for the tenant now (its choice, or "server" while it has none).
-        defaultModel:
-          type: [string, "null"]
-          description: server entry only; the model from .env / config.
+          description: Answers /query for the tenant now (its choice; none while it has no choice).
         maxParallelRequests:
           type: integer
           description: >-
             Answers this LLM server generates at once, as set by its admin (RAGStation cannot check it). RAGStation manages retrieval for many collections, users and jobs itself. Answer generation (query) runs on the LLM server you connect; that server decides how many answers are generated at once and how fast. RAGStation sends up to the chat service's maxParallelRequests requests at once, keeps the rest in its own queue and reports the wait (generation_queued, generationQueueMs). Waiting inside the LLM server is not visible to RAGStation and counts as generationMs.
-        maxParallelRequestsEnv:
-          type: string
-          description: server entry only; the env variable that sets it (RAG_CHAT_MAX_PARALLEL_REQUESTS).
         createdAt:
           type: string
           format: date-time
@@ -4243,7 +4559,7 @@ components:
       properties:
         serviceId:
           type: string
-          description: A chat service id, or "server" (the chat LLM from .env / config).
+          description: The id of one of the tenant's chat services.
         model:
           type: string
           minLength: 1
@@ -4254,8 +4570,8 @@ components:
       properties:
         source:
           type: string
-          enum: [tenant, server, none]
-          description: tenant = a saved choice; server = no choice, .env / config is used; none = retrieve-only.
+          enum: [tenant, none]
+          description: tenant = a saved choice; none = no choice (retrieve-only; /query returns 503 CHAT_NOT_CONFIGURED).
         serviceId:
           type: [string, "null"]
         serviceName:
