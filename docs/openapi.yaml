@@ -2332,6 +2332,7 @@ components:
             - ACCESS_KEY_REQUIRED
             - ACCESS_KEY_ORIGIN_NOT_ALLOWED
             - ACCESS_KEY_NOT_FOUND
+            - CLIENT_CLOSED_REQUEST
             - SETUP_DONE
             - SETUP_CODE_INVALID
             - USER_EXISTS
