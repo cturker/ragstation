@@ -3917,7 +3917,7 @@ components:
             beside them). Chat service: answers generated at once. Applies to the next request, without a restart.
     AccessKey:
       type: object
-      required: [id, collectionId, name, key, allowedOrigins, maxRequestsPerMinute, createdBy, createdAt, updatedAt, lastUsedAt]
+      required: [id, collectionId, name, key, allowedOrigins, maxRequestsPerMinute, createdBy, createdAt, updatedAt, lastUsedAt, notes, warnings]
       properties:
         id:
           type: string
@@ -3948,6 +3948,24 @@ components:
           type: string
           format: date-time
           nullable: true
+        notes:
+          type: array
+          description: What the key can do, written by the server from its websites, its limit and the server's settings.
+          items:
+            type: string
+        warnings:
+          type: array
+          description: What to watch out for with this key (ACCESS_KEY_ANY_WEBSITE).
+          items:
+            $ref: "#/components/schemas/Notice"
+    Notice:
+      type: object
+      required: [code, message]
+      properties:
+        code:
+          type: string
+        message:
+          type: string
     AccessKeyCreateRequest:
       type: object
       required: [name]
@@ -3991,8 +4009,9 @@ components:
           $ref: "#/components/schemas/AccessKey"
         warnings:
           type: array
+          description: The server's warnings, once for all keys (ADMIN_AUTH_OFF, ACCESS_KEY_NOT_REQUIRED).
           items:
-            type: string
+            $ref: "#/components/schemas/Notice"
     AccessKeyListResponse:
       type: object
       required: [accessKeys, warnings]
@@ -4003,8 +4022,9 @@ components:
             $ref: "#/components/schemas/AccessKey"
         warnings:
           type: array
+          description: The server's warnings (ADMIN_AUTH_OFF, ACCESS_KEY_NOT_REQUIRED) and NO_ACCESS_KEYS.
           items:
-            type: string
+            $ref: "#/components/schemas/Notice"
     CollectionSnippetsResponse:
       type: object
       required: [baseUrl, baseUrlSource, collection, mode, defaultMode, queryAvailable, accessKey, requireAccessKey, warnings, snippets]
@@ -4058,14 +4078,14 @@ components:
             properties:
               code:
                 type: string
-                enum: [COLLECTION_NOT_INDEXED, CHAT_NOT_CONFIGURED, ACCESS_KEY_NOT_SELECTED, ACCESS_KEY_NO_ORIGINS, ACCESS_KEY_NOT_REQUIRED, BASE_URL_FROM_REQUEST]
+                enum: [COLLECTION_NOT_INDEXED, CHAT_NOT_CONFIGURED, ACCESS_KEY_NOT_SELECTED, BASE_URL_LOCALHOST, BASE_URL_FROM_REQUEST]
               message:
                 type: string
         snippets:
           type: array
           items:
             type: object
-            required: [id, title, language, description, code]
+            required: [id, title, language, description, warnings, code]
             properties:
               id:
                 type: string
@@ -4079,6 +4099,12 @@ components:
                 type: string
               description:
                 type: string
+                description: What the sample does and where it works, for the chosen mode and key.
+              warnings:
+                type: array
+                description: What stops this sample (ACCESS_KEY_NO_ORIGINS for the browser samples).
+                items:
+                  $ref: "#/components/schemas/Notice"
               code:
                 type: string
     PublicApiSettings:

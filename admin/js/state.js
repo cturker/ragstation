@@ -292,7 +292,7 @@ export const elements = {
     tabEditor: document.getElementById("tab-editor"),
     tabFiles: document.getElementById("tab-files"),
     tabUse: document.getElementById("tab-use"),
-    useKeysRoleNote: document.getElementById("useKeysRoleNote"),
+    useKeysSection: document.getElementById("useKeysSection"),
     useKeysWarnings: document.getElementById("useKeysWarnings"),
     useKeysList: document.getElementById("useKeysList"),
     btnUseKeyNew: document.getElementById("btnUseKeyNew"),

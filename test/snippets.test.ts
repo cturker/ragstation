@@ -46,7 +46,7 @@ const builtinCollection = (displayName: string) => ({
 });
 
 describe("generated code samples", () => {
-  const input = { baseUrl: "https://rag.example.com", collectionId: "docs-1a2b3c4d5e", displayName: HOSTILE_NAME, accessKey: "rsk_abc'\"</script>" };
+  const input = { baseUrl: "https://rag.example.com", collectionId: "docs-1a2b3c4d5e", displayName: HOSTILE_NAME, accessKey: "rsk_abc'\"</script>", allowedOrigins: ["https://shop.example.com"] };
 
   it("keeps a hostile collection name and key inside their strings in every language", () => {
     for (const mode of ["query", "retrieve"] as const) {
@@ -83,8 +83,27 @@ describe("generated code samples", () => {
   });
 
   it("uses a placeholder without a key", () => {
-    const snippets = buildCollectionSnippets({ ...input, displayName: "Docs", accessKey: null, mode: "query" });
+    const snippets = buildCollectionSnippets({ ...input, displayName: "Docs", accessKey: null, allowedOrigins: null, mode: "query" });
     for (const s of snippets) assert.ok(s.code.includes(ACCESS_KEY_PLACEHOLDER), s.id);
+    assert.match(snippets[0].description, /Replace YOUR_ACCESS_KEY/);
+  });
+
+  it("describes each sample for the chosen answer type and the key's websites", () => {
+    const describe = (mode: "query" | "retrieve", allowedOrigins: string[] | null) =>
+      buildCollectionSnippets({ ...input, displayName: "Docs", mode, allowedOrigins, accessKey: allowedOrigins ? "rsk_x" : null });
+
+    const listed = describe("query", ["https://shop.example.com"]);
+    assert.match(listed[0].description, /writes answers with the chat LLM/);
+    assert.match(listed[0].description, /It works on https:\/\/shop\.example\.com\./);
+    assert.match(describe("retrieve", ["https://shop.example.com"])[0].description, /shows the passages that match/);
+    assert.match(describe("retrieve", ["*"])[0].description, /any website, and as a file/);
+    assert.match(listed[2].description, /The key works here from anywhere/, "curl is not bound by websites");
+
+    // A key that allows no website: only the browser samples get a warning; curl and Python work.
+    const none = describe("retrieve", []);
+    assert.deepEqual(none.map((s) => s.warnings.map((w) => w.code)), [["ACCESS_KEY_NO_ORIGINS"], ["ACCESS_KEY_NO_ORIGINS"], [], []]);
+    assert.match(none[1].description, /web pages cannot use the key yet/);
+    assert.deepEqual(listed.map((s) => s.warnings.length), [0, 0, 0, 0]);
   });
 
   it("writes Python that Python accepts (when Python is installed)", (t) => {
@@ -180,7 +199,10 @@ describe("GET /v1/admin/collections/:id/snippets", () => {
     assert.equal(result.body.baseUrlSource, "request");
     assert.equal(result.body.mode, "retrieve", "no chat LLM: the code retrieves");
     assert.deepEqual(result.body.accessKey, { id: key.id, name: "App", allowedOrigins: [] });
-    assert.deepEqual(result.body.warnings.map((w: any) => w.code), ["CHAT_NOT_CONFIGURED", "ACCESS_KEY_NO_ORIGINS", "ACCESS_KEY_NOT_REQUIRED", "BASE_URL_FROM_REQUEST"]);
+    // 127.0.0.1 works only on this computer: said instead of "the address this request used".
+    assert.deepEqual(result.body.warnings.map((w: any) => w.code), ["CHAT_NOT_CONFIGURED", "BASE_URL_LOCALHOST"]);
+    // The key allows no website: said with the browser samples only.
+    assert.deepEqual((result.body.snippets as CollectionSnippet[]).map((s) => s.warnings.map((w) => w.code).join()), ["ACCESS_KEY_NO_ORIGINS", "ACCESS_KEY_NO_ORIGINS", "", ""]);
 
     const javascript = (result.body.snippets as CollectionSnippet[]).find((s) => s.id === "javascript")!.code;
     assert.ok(javascript.includes(key.key));
@@ -232,7 +254,7 @@ describe("GET /v1/admin/collections/:id/snippets", () => {
     assert.equal(passagesOnly.body.warnings.some((w: any) => w.code === "CHAT_NOT_CONFIGURED"), false);
     assert.equal(withChat.body.baseUrl, "https://rag.example.com");
     assert.equal(withChat.body.baseUrlSource, "setting");
-    assert.deepEqual(withChat.body.warnings.map((w: any) => w.code), ["COLLECTION_NOT_INDEXED", "ACCESS_KEY_NOT_SELECTED", "ACCESS_KEY_NOT_REQUIRED"]);
+    assert.deepEqual(withChat.body.warnings.map((w: any) => w.code), ["COLLECTION_NOT_INDEXED", "ACCESS_KEY_NOT_SELECTED"], "a public address: no address warning");
     assert.ok(withChat.body.snippets[0].code.includes(ACCESS_KEY_PLACEHOLDER));
 
     await reg.deleteChatService(tenantA, service.id);

@@ -397,6 +397,8 @@ describe("the public RAG API with access keys", () => {
     }
 
     const admin = await login("admin");
+    const empty = await call("GET", listPath, { headers: { cookie: admin } });
+    assert.deepEqual(empty.body.warnings.map((w: any) => w.code), ["ACCESS_KEY_NOT_REQUIRED", "NO_ACCESS_KEYS"]);
     const noToken = await call("POST", listPath, { body: { name: "Shop" }, headers: { cookie: admin } });
     assert.equal(noToken.status, 403);
 
@@ -425,6 +427,8 @@ describe("the public RAG API with access keys", () => {
     const keyId = created.body.accessKey.id as string;
 
     const listed = await call("GET", listPath, { headers: { cookie: admin } });
+    assert.ok(listed.body.accessKeys[0].notes.some((note: string) => note.includes('reads only the collection "Docs"')));
+    assert.ok(listed.body.accessKeys[0].notes.some((note: string) => note.includes(`${config.rateLimitMaxRequestsPerWindow} requests per minute in total`)));
     assert.equal(listed.headers.get("cache-control"), "no-store");
     assert.equal(listed.body.accessKeys[0].key, created.body.accessKey.key);
 
@@ -434,7 +438,17 @@ describe("the public RAG API with access keys", () => {
       headers: { cookie: admin, "x-admin-action-token": await token(admin, "PATCH", keyPath) },
     });
     assert.equal(patched.status, 200);
-    assert.ok(patched.body.warnings.some((w: string) => /No website may use this key/.test(w)));
+    // The key's texts are written from its new settings.
+    assert.ok(patched.body.accessKey.notes.some((note: string) => /No web page may use it/.test(note)));
+    assert.ok(patched.body.accessKey.notes.some((note: string) => /Apps outside a browser .* from anywhere/.test(note)));
+    assert.deepEqual(patched.body.warnings.map((w: any) => w.code), ["ACCESS_KEY_NOT_REQUIRED"], "server warnings: admin auth is on here");
+
+    const anyWebsite = await call("PATCH", keyPath, {
+      body: { allowedOrigins: ["*"] },
+      headers: { cookie: admin, "x-admin-action-token": await token(admin, "PATCH", keyPath) },
+    });
+    assert.deepEqual(anyWebsite.body.accessKey.warnings.map((w: any) => w.code), ["ACCESS_KEY_ANY_WEBSITE"]);
+    assert.ok(anyWebsite.body.accessKey.notes.some((note: string) => /any website/.test(note)));
 
     const deleted = await call("DELETE", keyPath, { headers: { cookie: admin, "x-admin-action-token": await token(admin, "DELETE", keyPath) } });
     assert.equal(deleted.status, 204);
@@ -444,7 +458,7 @@ describe("the public RAG API with access keys", () => {
 
     await new Promise((resolve) => setTimeout(resolve, 20));
     const entries = logs.filter((event) => event.operation.startsWith("access_key_") && event.status === "succeeded");
-    assert.deepEqual(entries.map((event) => event.operation), ["access_key_create", "access_key_update", "access_key_delete"]);
+    assert.deepEqual(entries.map((event) => event.operation), ["access_key_create", "access_key_update", "access_key_update", "access_key_delete"]);
     assert.ok(entries.every((event) => event.collectionId === collection.id), "every entry belongs to the collection's activity log");
     assert.equal(entries[1]!.details?.accessKeyId, keyId);
   });

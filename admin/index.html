@@ -578,10 +578,9 @@
             <div id="tab-use" role="tabpanel" aria-label="Use in your app" class="tab-content hidden space-y-8">
                 <p class="text-sm text-slate-600">Let an app or a website ask this collection through the RAG API: create an access key, then copy the code below.</p>
 
-                <section class="space-y-3">
+                <!-- Every sentence about keys and code comes from the API (notes and warnings), written from the actual state. -->
+                <section id="useKeysSection" class="hidden space-y-3">
                     <h4 class="text-xs font-bold text-indigo-600 uppercase tracking-wider">Access keys</h4>
-                    <p class="text-xs text-slate-500">A key can only read this collection, only from the websites you allow, and has its own request limit. Web pages that use it show it to their visitors; delete it to stop it at once.</p>
-                    <p id="useKeysRoleNote" class="hidden rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs text-slate-600">Only admins can see and manage access keys. The code below has a placeholder for the key.</p>
                     <ul id="useKeysWarnings" class="hidden space-y-1 rounded-lg border border-amber-200 bg-amber-50 p-3 pl-6 text-xs text-amber-800 list-disc"></ul>
                     <div id="useKeysList" class="space-y-2"></div>
                     <button type="button" id="btnUseKeyNew" class="hidden bg-white border border-slate-200 text-slate-700 hover:bg-slate-100 px-4 py-2 rounded-lg text-sm font-bold transition-all shadow-sm">New access key</button>

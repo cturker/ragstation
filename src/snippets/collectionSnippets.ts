@@ -7,6 +7,8 @@
  * escapes are a security boundary: a name must never break out of a string or a page element.
  */
 
+import type { Notice } from "../http/accessKeyText.js";
+
 export type SnippetMode = "query" | "retrieve";
 
 export type CollectionSnippet = {
@@ -15,7 +17,10 @@ export type CollectionSnippet = {
   language: "html" | "javascript" | "bash" | "python";
   /** A file name to save it as, when it is a whole file. */
   fileName?: string;
+  /** What it does and where it works, for the chosen mode and key. */
   description: string;
+  /** What stops this code from working as it is (for example a key that allows no website, for web pages). */
+  warnings: Notice[];
   code: string;
 };
 
@@ -28,6 +33,8 @@ export type CollectionSnippetInput = {
   mode: SnippetMode;
   /** The access key, or null for a placeholder the user replaces. */
   accessKey: string | null;
+  /** The chosen key's websites (allowedOrigins), or null without a key. */
+  allowedOrigins: string[] | null;
 };
 
 export const ACCESS_KEY_PLACEHOLDER = "YOUR_ACCESS_KEY";
@@ -352,30 +359,65 @@ function pyDocText(value: string): string {
 
 export function buildCollectionSnippets(input: CollectionSnippetInput): CollectionSnippet[] {
   const key = input.accessKey ?? ACCESS_KEY_PLACEHOLDER;
-  const what = input.mode === "query"
-    ? "answers questions with the chat LLM (and shows the matching passages when there is none)"
-    : "finds the passages that match a question";
+  const query = input.mode === "query";
+  const origins = input.allowedOrigins;
+  const noWebsite = origins !== null && origins.length === 0;
+  const anyWebsite = origins !== null && origins.includes("*");
+  // Where a web page with this code works, from the chosen key (or the placeholder).
+  const where = origins === null
+    ? "Replace YOUR_ACCESS_KEY with a key, then put it on a website the key allows."
+    : anyWebsite
+      ? "It works on any website, and as a file opened on a computer."
+      : noWebsite
+        ? ""
+        : `It works on ${origins.join(", ")}.`;
+  const browserWarnings = (what: string): Notice[] => noWebsite
+    ? [{
+      code: "ACCESS_KEY_NO_ORIGINS",
+      message: `The key allows no website, so ${what} is refused in a browser. Add the website that will use it to the key's websites.`,
+    }]
+    : [];
+  const anywhere = origins === null ? "" : "The key works here from anywhere: the website list only binds web pages.";
+  const sentence = (...parts: string[]) => parts.filter(Boolean).join(" ");
   return [
     {
       id: "html-chatbot",
       title: "HTML chatbot",
       language: "html",
       fileName: "chatbot.html",
-      description: `A complete chat page in one file that ${what}. Save it and open it from a website allowed for the key.`,
+      description: sentence(
+        query
+          ? "A complete chat page in one file: it writes answers with the chat LLM and lists their sources, and shows the matching passages whenever no chat LLM is available."
+          : "A complete chat page in one file: it shows the passages that match each question.",
+        "Save it as chatbot.html.",
+        where,
+      ),
+      warnings: browserWarnings("this page"),
       code: htmlChatbot(input, key),
     },
     {
       id: "javascript",
       title: "JavaScript",
       language: "javascript",
-      description: "An askCollection(question) function for your own web page or Node.js app.",
+      description: sentence(
+        query
+          ? "An askCollection(question) function that returns a written answer and its sources (the matching passages whenever no chat LLM is available)."
+          : "An askCollection(question) function that returns the passages that match a question.",
+        "In Node.js 18+ it works anywhere; in a web page:",
+        where || "web pages cannot use the key yet.",
+      ),
+      warnings: browserWarnings("a web page with this code"),
       code: javascriptFunction(input, key),
     },
     {
       id: "curl",
       title: "curl",
       language: "bash",
-      description: "Try the API from a terminal.",
+      description: sentence(
+        query ? "Asks for a written answer from a terminal (bash, zsh, Git Bash)." : "Asks for the matching passages from a terminal (bash, zsh, Git Bash).",
+        anywhere,
+      ),
+      warnings: [],
       code: curlCommand(input, key),
     },
     {
@@ -383,7 +425,13 @@ export function buildCollectionSnippets(input: CollectionSnippetInput): Collecti
       title: "Python",
       language: "python",
       fileName: "ask_collection.py",
-      description: "An ask_collection(question) function for back-end apps, scripts and notebooks; no packages to install.",
+      description: sentence(
+        query
+          ? "An ask_collection(question) function that returns a written answer and its sources, for back-end apps, scripts and notebooks (standard library only)."
+          : "An ask_collection(question) function that returns the matching passages, for back-end apps, scripts and notebooks (standard library only).",
+        anywhere,
+      ),
+      warnings: [],
       code: pythonFunction(input, key),
     },
   ];

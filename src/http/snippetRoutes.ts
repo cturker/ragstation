@@ -5,6 +5,7 @@ import type { CollectionRegistry, RagCollection } from "../collections/types.js"
 import type { ResolvedConfig } from "../config.js";
 import { buildCollectionSnippets, type SnippetMode } from "../snippets/collectionSnippets.js";
 import { hasAdminCapability, type AdminRole } from "./adminAuth.js";
+import { isLocalAddress } from "./accessKeyText.js";
 import { HttpError } from "./errors.js";
 import type { RequestContext } from "./requestContext.js";
 
@@ -83,15 +84,24 @@ export function registerSnippetRoutes(
         warnings.push({ code: "CHAT_NOT_CONFIGURED", message: "No chat LLM is chosen: /query answers 503 CHAT_NOT_CONFIGURED until one is. The HTML chatbot and the JavaScript then show the matching passages instead; curl and Python say how to use /retrieve." });
       }
       if (!accessKey) {
-        warnings.push({ code: "ACCESS_KEY_NOT_SELECTED", message: "No access key is filled in: replace YOUR_ACCESS_KEY, or choose a key." });
-      } else if (accessKey.allowedOrigins.length === 0) {
-        warnings.push({ code: "ACCESS_KEY_NO_ORIGINS", message: "No website may use this key yet, so the HTML chatbot and the JavaScript only work on this server's own pages. Add the website that will use them to the key." });
+        warnings.push({
+          code: "ACCESS_KEY_NOT_SELECTED",
+          message: canSeeKeys(res)
+            ? "No access key is in the code: choose one (or create one above), or replace YOUR_ACCESS_KEY by hand."
+            : "Only admins can see access keys: replace YOUR_ACCESS_KEY with a key an admin gives you.",
+        });
       }
-      if (!deps.runtimeConfig.requireAccessKey) {
-        warnings.push({ code: "ACCESS_KEY_NOT_REQUIRED", message: "This server also answers /v1/rag without a key (ragApi.requireAccessKey is off). Turn it on (with admin auth) before you publish a collection on the internet." });
-      }
-      if (source === "request") {
-        warnings.push({ code: "BASE_URL_FROM_REQUEST", message: `The address ${baseUrl} is the one this request used. If apps reach the server at another address (a proxy, a domain), set RAG_PUBLIC_BASE_URL.` });
+      // Which apps reach the server at this address (server-wide state; what a key allows is said with each key).
+      if (isLocalAddress(baseUrl)) {
+        warnings.push({
+          code: "BASE_URL_LOCALHOST",
+          message: `The code calls ${baseUrl}: on any other computer that is the visitor's own machine, so the code works only on this computer. Set RAG_PUBLIC_BASE_URL to the address other computers reach this server at.`,
+        });
+      } else if (source === "request") {
+        warnings.push({
+          code: "BASE_URL_FROM_REQUEST",
+          message: `The code calls ${baseUrl}, the address this request used. If apps reach the server at another address (a proxy, a domain), set RAG_PUBLIC_BASE_URL.`,
+        });
       }
 
       res.json({
@@ -110,6 +120,7 @@ export function registerSnippetRoutes(
           displayName: collection.displayName,
           mode,
           accessKey: accessKey?.key ?? null,
+          allowedOrigins: accessKey?.allowedOrigins ?? null,
         }),
       });
     } catch (error) {

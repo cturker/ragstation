@@ -3,6 +3,7 @@ import { z } from "zod";
 import type { AccessKey, CollectionRegistry, RagCollection } from "../collections/types.js";
 import type { ResolvedConfig } from "../config.js";
 import { hasAdminCapability, type AdminRole } from "./adminAuth.js";
+import { accessKeyServerWarnings, describeAccessKey } from "./accessKeyText.js";
 import { HttpError } from "./errors.js";
 import type { RequestContext } from "./requestContext.js";
 
@@ -67,8 +68,10 @@ export type AccessKeyRouteDeps = {
   requireVisibleCollection: (context: RequestContext, collectionId: string) => Promise<RagCollection>;
 };
 
-export function serializeAccessKey(key: AccessKey) {
+/** A key as the API returns it, with what it can do (notes) and what to watch out for (warnings), in words. */
+export function serializeAccessKey(key: AccessKey, collectionName: string, serverLimit: number) {
   return {
+    ...describeAccessKey(key, collectionName, serverLimit),
     id: key.id,
     collectionId: key.collectionId,
     name: key.name,
@@ -112,27 +115,22 @@ export function registerAccessKeyRoutes(
     }
   }
 
-  /** What every key of this server is subject to. */
-  function serverWarnings(): string[] {
-    const warnings: string[] = [];
-    if (!options.adminAuthEnabled()) {
-      warnings.push("Admin auth is off: anyone who can reach this server can create and read access keys. "
-        + "Turn on admin auth before other people can reach it.");
-    }
-    if (!deps.runtimeConfig.requireAccessKey) {
-      warnings.push("This server also answers /v1/rag requests without a key (ragApi.requireAccessKey is off): "
-        + "the key limits web pages of other websites, not other clients.");
-    }
-    return warnings;
+  /** What every key of this server is subject to (and whether the collection has keys at all). */
+  function serverWarnings(keyCount: number) {
+    return accessKeyServerWarnings({
+      adminAuthEnabled: options.adminAuthEnabled(),
+      requireAccessKey: deps.runtimeConfig.requireAccessKey,
+      keyCount,
+    });
   }
 
-  function warningsFor(key: AccessKey): string[] {
-    const warnings = serverWarnings();
-    if (key.allowedOrigins.length === 0) {
-      warnings.push("No website may use this key yet: web pages on other websites are refused until you add theirs. "
-        + "Server-side apps (curl, Python) can use it.");
-    }
-    return warnings;
+  /** One key with its texts, and the server's warnings, as every key route answers. */
+  async function keyResponse(res: Response, key: AccessKey) {
+    const collection = await deps.registry.getVisibleCollection(context(res), key.collectionId);
+    return {
+      accessKey: serializeAccessKey(key, collection?.displayName ?? key.collectionId, serverLimit),
+      warnings: serverWarnings(1),
+    };
   }
 
   async function requireKey(res: Response, keyId: string): Promise<AccessKey> {
@@ -149,7 +147,10 @@ export function registerAccessKeyRoutes(
       const collection = await deps.requireVisibleCollection(context(res), req.params.collectionId as string);
       res.setHeader("Cache-Control", "no-store");
       const keys = await deps.registry.listAccessKeys(context(res), collection.id);
-      res.json({ accessKeys: keys.map(serializeAccessKey), warnings: serverWarnings() });
+      res.json({
+        accessKeys: keys.map((key) => serializeAccessKey(key, collection.displayName, serverLimit)),
+        warnings: serverWarnings(keys.length),
+      });
     } catch (error) {
       next(error);
     }
@@ -168,7 +169,7 @@ export function registerAccessKeyRoutes(
       });
       res.locals.auditDetails = { accessKeyId: key.id, accessKeyName: key.name };
       res.setHeader("Cache-Control", "no-store");
-      res.status(201).json({ accessKey: serializeAccessKey(key), warnings: warningsFor(key) });
+      res.status(201).json(await keyResponse(res, key));
     } catch (error) {
       next(error);
     }
@@ -181,7 +182,7 @@ export function registerAccessKeyRoutes(
       const existing = await requireKey(res, req.params.keyId as string);
       const key = await deps.registry.updateAccessKey(context(res), existing.id, patch);
       res.setHeader("Cache-Control", "no-store");
-      res.json({ accessKey: serializeAccessKey(key), warnings: warningsFor(key) });
+      res.json(await keyResponse(res, key));
     } catch (error) {
       next(error);
     }

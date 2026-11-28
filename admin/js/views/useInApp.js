@@ -1,7 +1,7 @@
 import { adminAccessKeyUrl, adminCollectionAccessKeysUrl, adminCollectionSnippetsUrl, adminMutationRequest, apiRequest } from "../api.js";
 import { canAdminAction } from "../auth.js";
 import { confirmDialog } from "../dialog.js";
-import { clearNode, copyToClipboard, createButton, createEl, formatCount, formatDateTime, setButtonLoading, showErrorToast, showToast } from "../dom.js";
+import { clearNode, copyToClipboard, createButton, createEl, formatDateTime, setButtonLoading, showErrorToast, showToast } from "../dom.js";
 import { elements, state } from "../state.js";
 
 // ---- "Use in your app" tab: a client of the access keys API and of the generated code (snippets) API ----
@@ -22,6 +22,11 @@ function maskKey(key) {
     return key.length > 16 ? `${key.slice(0, 8)}...${key.slice(-4)}` : key;
 }
 
+/** Messages of { code, message } notices, as the API returns them. */
+function messagesOf(notices) {
+    return (Array.isArray(notices) ? notices : []).map((notice) => notice?.message).filter(Boolean);
+}
+
 function renderList(listElement, items) {
     clearNode(listElement);
     items.forEach((text) => listElement.appendChild(createEl("li", "", text)));
@@ -37,7 +42,8 @@ export async function loadUseInAppTab() {
         hideKeyForm();
     }
     const manage = canManageKeys();
-    elements.useKeysRoleNote?.classList.toggle("hidden", manage);
+    // Only admins see keys; the code's warnings tell everyone else what to do (from the API).
+    elements.useKeysSection?.classList.toggle("hidden", !manage);
     elements.btnUseKeyNew?.classList.toggle("hidden", !manage);
     if (manage) await loadAccessKeys();
     else renderAccessKeys();
@@ -66,11 +72,8 @@ async function loadAccessKeys() {
 function renderAccessKeys() {
     const { keys, keysWarnings } = state.useInApp;
     const manage = canManageKeys();
-    renderList(elements.useKeysWarnings, manage ? keysWarnings : []);
+    renderList(elements.useKeysWarnings, manage ? messagesOf(keysWarnings) : []);
     clearNode(elements.useKeysList);
-    if (manage && keys.length === 0) {
-        elements.useKeysList.appendChild(createEl("p", "rounded-lg border border-dashed border-slate-200 bg-slate-50 p-3 text-sm text-slate-500", "No access key yet. Create one for each app or website that will use this collection."));
-    }
     keys.forEach((key) => elements.useKeysList.appendChild(renderKeyItem(key)));
     renderKeyChoice();
 }
@@ -88,13 +91,14 @@ function renderKeyItem(key) {
     item.appendChild(top);
 
     item.appendChild(createEl("code", "block font-mono text-xs text-slate-600", maskKey(key.key)));
-    const websites = key.allowedOrigins.length > 0
-        ? `Websites: ${key.allowedOrigins.join(", ")}`
-        : "Websites: none (server-side apps only)";
-    item.appendChild(createEl("p", "text-xs text-slate-600", websites));
-    const limit = key.maxRequestsPerMinute > 0 ? `${formatCount(key.maxRequestsPerMinute)} requests per minute` : "No request limit of its own";
-    const used = key.lastUsedAt ? `last used ${formatDateTime(key.lastUsedAt)}` : "not used yet";
-    item.appendChild(createEl("p", "text-xs text-slate-500", `${limit} · ${used}`));
+    // What the key can do, in the server's words (from its websites, its limit and the server's settings).
+    const notes = createEl("ul", "list-disc space-y-1 pl-5 text-xs text-slate-600");
+    (key.notes || []).forEach((note) => notes.appendChild(createEl("li", "", note)));
+    item.appendChild(notes);
+    const keyWarnings = createEl("ul", "list-disc space-y-1 rounded-lg border border-amber-200 bg-amber-50 p-2 pl-6 text-xs text-amber-800");
+    messagesOf(key.warnings).forEach((message) => keyWarnings.appendChild(createEl("li", "", message)));
+    if (keyWarnings.childElementCount > 0) item.appendChild(keyWarnings);
+    item.appendChild(createEl("p", "text-xs text-slate-500", key.lastUsedAt ? `Last used ${formatDateTime(key.lastUsedAt)}` : "Not used yet"));
     return item;
 }
 
@@ -135,8 +139,8 @@ export async function saveAccessKey(event) {
             : await adminMutationRequest(adminCollectionAccessKeysUrl(collectionId), { method: "POST", body: JSON.stringify(body) });
         if (data?.accessKey?.id) state.useInApp.keyId = data.accessKey.id;
         hideKeyForm();
-        const warnings = Array.isArray(data?.warnings) ? data.warnings : [];
-        showToast(keyId ? "Access key saved." : "Access key created. The code below now uses it.", "success", warnings.length ? { issues: warnings.map((message) => ({ message })) } : {});
+        const keyWarnings = Array.isArray(data?.accessKey?.warnings) ? data.accessKey.warnings : [];
+        showToast(keyId ? "Access key saved." : "Access key created. The code below now uses it.", "success", keyWarnings.length ? { issues: keyWarnings } : {});
         await loadAccessKeys();
         await loadSnippets();
     } catch (error) {
@@ -215,9 +219,9 @@ function renderSnippets() {
     if (snippet) kindSelect.value = snippet.id;
     renderModeChoice(data);
 
-    const mode = data?.mode === "query" ? "It asks for a written answer (query)." : "It returns the matching passages (retrieve).";
-    elements.useCodeDescription.textContent = snippet ? `${snippet.description} ${mode}` : "";
-    renderList(elements.useCodeWarnings, (data?.warnings || []).map((warning) => warning.message));
+    // The description and the warnings are the server's, for this code, mode and key.
+    elements.useCodeDescription.textContent = snippet?.description || "";
+    renderList(elements.useCodeWarnings, [...messagesOf(data?.warnings), ...messagesOf(snippet?.warnings)]);
     elements.useCodeBlock.textContent = snippet?.code || "";
     elements.btnUseCodeCopy.disabled = !snippet;
     elements.btnUseCodeDownload.classList.toggle("hidden", !snippet?.fileName);
