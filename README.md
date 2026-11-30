@@ -45,7 +45,7 @@ The guide below goes from the quickest start to the more advanced setups. Stop a
 - [Level 5 — Choose the embedding model](#level-5--choose-the-embedding-model)
 - [Level 6 — Sign-in, users and settings](#level-6--sign-in-users-and-settings)
 - [Level 7 — How it works and developing locally](#level-7--how-it-works-and-developing-locally)
-- [Update to a new version](#update-to-a-new-version) · [Troubleshooting](#troubleshooting) · [Reference](#reference)
+- [Update to a new version](#update-to-a-new-version) · [Remove RAGStation](#remove-ragstation) · [Troubleshooting](#troubleshooting) · [Reference](#reference)
 
 ## Level 1 — Try it in 5 minutes
 
@@ -126,6 +126,37 @@ From the source code (a `git clone`), pull the changes and build the image again
 git pull
 docker compose up -d --build
 ```
+
+### Remove RAGStation
+
+**Stop it and keep everything.** `docker compose up -d` later starts it again where it left off:
+
+```bash
+cd ragstation
+docker compose down
+```
+
+**Remove it completely.** This deletes your documents, users, collections, vectors and the downloaded model, and cannot be undone. To keep anything, copy the `data` folder first. All data lives in the folder of `docker-compose.yml` (`./data`, `./chroma_data`, `./models`; there are no separate Docker volumes), so deleting the folder deletes it; `--rmi all` also removes the RAGStation and Chroma images (about 1-2 GB).
+
+macOS / Linux (Terminal; `sudo`, because the files the containers wrote belong to root on Linux):
+
+```bash
+cd ragstation
+docker compose down --rmi all
+cd ..
+sudo rm -rf ragstation
+```
+
+Windows (PowerShell):
+
+```powershell
+cd ragstation
+docker compose down --rmi all
+cd ..
+Remove-Item -Recurse -Force ragstation
+```
+
+From the source code (a `git clone`), the same steps apply; the folder to delete is the clone.
 
 ## Level 2 — Search your own documents
 
