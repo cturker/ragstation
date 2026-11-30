@@ -113,6 +113,23 @@ describe("server facts for API clients", () => {
     assert.deepEqual(openrouter.kinds, ["chat"]);
   });
 
+  it("GET /v1/admin/server-info returns the release links, and checkForUpdates follows the setting live", async () => {
+    const runtimeConfig = await start();
+    const read = async () => (await (await fetch(`${baseUrl}/v1/admin/server-info`)).json() as any).release;
+    // Pinned to the contract (docs/admin_api_endpoints.md), not to the code.
+    assert.deepEqual(await read(), {
+      notesUrl: `https://github.com/kmkarakaya/ragstation/releases/tag/v${packageVersion}`,
+      releasesUrl: "https://github.com/kmkarakaya/ragstation/releases",
+      latestReleaseApi: "https://api.github.com/repos/kmkarakaya/ragstation/releases/latest",
+      composeUrl: "https://github.com/kmkarakaya/ragstation/releases/latest/download/docker-compose.yml",
+      checkForUpdates: true,
+    });
+    runtimeConfig.checkForUpdates = false;
+    assert.equal((await read()).checkForUpdates, false);
+    runtimeConfig.checkForUpdates = true;
+    assert.equal((await read()).checkForUpdates, true);
+  });
+
   it("reports the configured upload size limit and complete service presets", async () => {
     await start({ overrides: { uploadMaxFileSizeBytes: 5 * 1024 * 1024 } });
     const body = await (await fetch(`${baseUrl}/v1/admin/server-info`)).json() as any;

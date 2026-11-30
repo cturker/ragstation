@@ -71,7 +71,14 @@ Server facts a client needs to build its UI, so it never keeps its own copy of t
 
 ```json
 {
-  "version": "0.2.0",
+  "version": "0.2.1",
+  "release": {
+    "notesUrl": "https://github.com/kmkarakaya/ragstation/releases/tag/v0.2.1",
+    "releasesUrl": "https://github.com/kmkarakaya/ragstation/releases",
+    "latestReleaseApi": "https://api.github.com/repos/kmkarakaya/ragstation/releases/latest",
+    "composeUrl": "https://github.com/kmkarakaya/ragstation/releases/latest/download/docker-compose.yml",
+    "checkForUpdates": true
+  },
   "uploads": {
     "extensions": [".txt", ".md", ".pdf", ".doc", ".docx", ".pptx", ".html", ".htm", ".csv", ".xlsx"],
     "formats": [
@@ -93,6 +100,7 @@ Server facts a client needs to build its UI, so it never keeps its own copy of t
 }
 ```
 
+- `release` says where the releases live: `notesUrl` (the running version's notes, which the panel links from the version), `releasesUrl`, `composeUrl` (the `docker-compose.yml` of the latest release, for the update commands) and `latestReleaseApi`. `checkForUpdates` follows the Settings value *Check for new versions* live. While it is true, the panel asks `latestReleaseApi` from the admin's browser (admins only, once per page load) and shows "vX.Y.Z available" when the release is newer; the server itself never contacts GitHub.
 - `uploads.maxFileSizeBytes` follows the Settings value *Largest file* live (a saved change shows at once).
 - `uploads.formats` has one entry per extension in `uploads.extensions` (the example shows three): a label to show and `locations`, the source fields passages of that format carry (see [where a passage is in its file](user_api_endpoints.md#post-v1ragcollectionscollectionidretrieve)).
 - `generation.note` states the limit of answer generation, for clients to show: the LLM runs outside RAGStation.

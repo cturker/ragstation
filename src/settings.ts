@@ -38,7 +38,7 @@ export const SETTING_GROUPS = [
   { id: "uploads", title: "Uploads", description: "Documents uploaded to collections." },
   { id: "collections", title: "New collections", description: "The values a new collection starts with; each collection can change its own." },
   { id: "answers", title: "Answers", description: "Model parameters of answer generation (query). Empty: the chat service's model decides." },
-  { id: "housekeeping", title: "Housekeeping", description: "How long old indexes and log entries are kept." },
+  { id: "housekeeping", title: "Housekeeping", description: "How long old indexes and log entries are kept, and whether the panel looks for new versions." },
 ] as const;
 
 export type SettingGroupId = (typeof SETTING_GROUPS)[number]["id"];
@@ -159,6 +159,12 @@ export const SETTING_DEFINITIONS: readonly SettingDefinition[] = [
     label: "Keep log entries",
     description: "Operational log (and audit log) entries older than this are deleted daily. Empty: kept forever.",
     schema: int(1, 3650).nullable(),
+  },
+  {
+    key: "checkForUpdates", group: "housekeeping", type: "boolean",
+    label: "Check for new versions",
+    description: "Admins see in the panel when a newer RAGStation release is available. The admin's browser asks GitHub's public releases API; the server sends nothing.",
+    schema: z.boolean(),
   },
 ];
 
@@ -287,6 +293,7 @@ export function applySettings(runtimeConfig: ResolvedConfig, values: SettingValu
   };
   runtimeConfig.cleanupRetentionMs = values.retiredIndexRetentionMinutes * 60_000;
   runtimeConfig.logRetentionDays = values.logRetentionDays;
+  runtimeConfig.checkForUpdates = values.checkForUpdates;
 }
 
 /** Reads the stored settings and applies them (the server and the CLI at start). */

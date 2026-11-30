@@ -92,6 +92,7 @@ export const SETTING_DEFAULTS = {
   maxContextTokens: null as number | null,
   retiredIndexRetentionMinutes: 60,
   logRetentionDays: null as number | null,
+  checkForUpdates: true,
 };
 
 export type SettingValues = typeof SETTING_DEFAULTS;
@@ -160,6 +161,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, cwd = process.c
     rateLimitMaxRequestsPerWindow: defaults.rateLimitPerMinute,
     /** null: operational logs (and the audit log) are kept forever. */
     logRetentionDays: defaults.logRetentionDays,
+    /** Whether admins see a notice in the panel when a newer release exists (the admin's browser asks GitHub). */
+    checkForUpdates: defaults.checkForUpdates,
     uploadMaxFileSizeBytes: defaults.maxUploadFileSizeMb * 1024 * 1024,
   };
 }

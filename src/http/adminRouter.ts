@@ -72,6 +72,7 @@ import { waitingForSlotMessage } from "../indexing/jobRunner.js";
 import { LLM_CONCURRENCY_NOTE } from "../chat.js";
 import { EMBEDDING_PROVIDERS } from "../embeddings/models.js";
 import { SERVICE_PRESETS } from "../providers/presets.js";
+import { describeRelease } from "../release.js";
 import { appVersion } from "../version.js";
 import { processStats } from "../observability/processStats.js";
 import { isActiveJob, summarizeJobProgress, type IndexJobProgressSummary } from "../indexing/jobProgress.js";
@@ -684,6 +685,7 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
     try {
       res.json({
         version: appVersion,
+        release: describeRelease(appVersion, runtimeConfig.checkForUpdates),
         uploads: {
           extensions: [...SUPPORTED_EXTENSIONS],
           formats: describeFileFormats(),

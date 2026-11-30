@@ -180,6 +180,7 @@ export const elements = {
     inspectorFooter: document.getElementById("inspectorFooter"),
     authSessionBlock: document.getElementById("authSessionBlock"),
     appVersion: document.getElementById("appVersion"),
+    updateBadge: document.getElementById("updateBadge"),
     esPresets: document.getElementById("esPresets"),
     csPresets: document.getElementById("csPresets"),
     jobsPrevPage: document.getElementById("jobsPrevPage"),
