@@ -104,6 +104,64 @@ export function confirmDialog({ title, message, confirmLabel = "Confirm", cancel
 }
 
 /**
+ * An accessible information dialog with content built by the caller (DOM nodes): same overlay, focus handling and
+ * Escape / backdrop / close button as the others; resolves when closed.
+ */
+export function contentDialog({ title, content, closeLabel = "Close" }) {
+    return new Promise((resolve) => {
+        const previousFocus = document.activeElement;
+        const overlay = createEl("div", "fixed inset-0 z-[60] flex items-center justify-center bg-slate-900/50 p-4");
+        const dialog = createEl("div", "max-h-full w-full max-w-2xl overflow-y-auto rounded-xl bg-white p-6 shadow-2xl");
+        dialog.setAttribute("role", "dialog");
+        dialog.setAttribute("aria-modal", "true");
+        const titleId = `content-dialog-${Date.now()}`;
+        dialog.setAttribute("aria-labelledby", titleId);
+        const heading = createEl("h2", "text-lg font-semibold text-slate-900", title);
+        heading.id = titleId;
+        dialog.append(heading, content);
+
+        const actions = createEl("div", "mt-6 flex justify-end gap-3");
+        const closeButton = createEl("button", "rounded-lg border border-slate-200 px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50", closeLabel);
+        closeButton.type = "button";
+        actions.appendChild(closeButton);
+        dialog.appendChild(actions);
+        overlay.appendChild(dialog);
+
+        const close = () => {
+            document.removeEventListener("keydown", onKeyDown, true);
+            overlay.remove();
+            if (previousFocus instanceof HTMLElement) previousFocus.focus();
+            resolve();
+        };
+        const onKeyDown = (event) => {
+            if (event.key === "Escape") {
+                event.preventDefault();
+                event.stopPropagation();
+                close();
+            } else if (event.key === "Tab") {
+                const items = [...dialog.querySelectorAll("a[href], button")].filter((element) => !element.disabled);
+                const first = items[0];
+                const last = items[items.length - 1];
+                if (event.shiftKey && document.activeElement === first) {
+                    event.preventDefault();
+                    last.focus();
+                } else if (!event.shiftKey && document.activeElement === last) {
+                    event.preventDefault();
+                    first.focus();
+                }
+            }
+        };
+        closeButton.addEventListener("click", close);
+        overlay.addEventListener("click", (event) => {
+            if (event.target === overlay) close();
+        });
+        document.addEventListener("keydown", onKeyDown, true);
+        document.body.appendChild(overlay);
+        closeButton.focus();
+    });
+}
+
+/**
  * An accessible form dialog: fields ({ name, label, type, autocomplete }) with labels, focus kept inside, Escape or
  * Cancel resolves false, Submit resolves { [name]: value }. `validate(values)` may return a message that keeps it open.
  */

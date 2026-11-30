@@ -3,6 +3,7 @@ import { canAdminAction } from "../auth.js";
 import { switchView } from "../dashboard.js";
 import { confirmDialog } from "../dialog.js";
 import { SLOW_SERVER_TEXT, appendChildren, appendText, clearNode, createBadge, createButton, createEl, createMetaItem, formatCount, formatDateTime, formatTime, formatValidationFieldLabel, getStatusBadge, getStatusColor, isRecord, renderApiErrorContent, setButtonLoading, shortId, showErrorToast, showToast, startSlowNotice, stringifyForDisplay } from "../dom.js";
+import { syncTabHelp } from "../help.js";
 import { formatJobCounts, jobRoute, watchJob } from "../jobWatch.js";
 import { recordRoute } from "../router.js";
 import { API, elements, state } from "../state.js";
@@ -436,6 +437,7 @@ export function activateTab(tabName) {
 
 export function switchTab(tabName) {
     state.activeTab = tabName;
+    syncTabHelp();
     if (state.inspectorOpen) recordRoute();
     elements.tabBtns.forEach((button) => {
         const active = button.dataset.tab === tabName;

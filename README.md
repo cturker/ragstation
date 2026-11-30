@@ -115,6 +115,7 @@ docker compose pull
 docker compose up -d
 ```
 
+- **Notice in the panel:** admins see a "vX.Y.Z available" button at the bottom of the left menu when a newer release exists; it shows these same commands. Settings > Housekeeping > *Check for new versions* turns it off.
 - **What stays:** your documents, the registry (users, collections, access keys, services, settings), the vectors and the model. The new version updates the registry when it starts. Your machine settings are in `.env`, so downloading `docker-compose.yml` again loses nothing (unless you edited it).
 - **After an update that reads documents better** (see the CHANGELOG), each collection shows **Re-index needed** with the note "An improved way of reading documents is available". Searches keep using the old index until you re-index the collection.
 - **Stay on one version:** in `docker-compose.yml`, replace `latest` with the version number, for example `ghcr.io/kmkarakaya/ragstation:0.2.0`. `latest` is always the newest release; `edge` follows the main branch between releases.

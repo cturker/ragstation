@@ -2458,8 +2458,35 @@ components:
         enum: [read, createCollection, validateCollection, updateCollection, reindexCollection, cancelJob, deleteCollection, deleteJob, bulkDeleteJobs, manageDocuments, manageEmbeddingServices, manageChatServices, manageAccessKeys, manageUsers, manageSettings]
     AdminServerInfoResponse:
       type: object
-      required: [version, uploads, jobStatuses, embeddingProviders, distanceMetrics, servicePresets, generation, builtinThreads]
+      required: [version, release, uploads, jobStatuses, embeddingProviders, distanceMetrics, servicePresets, generation, builtinThreads]
       properties:
+        release:
+          type: object
+          description: >-
+            Where RAGStation's releases live, for the admin panel's version link and update notice. The server never
+            contacts GitHub; when checkForUpdates is true, the admin's browser asks latestReleaseApi itself.
+          required: [notesUrl, releasesUrl, latestReleaseApi, composeUrl, docsUrl, checkForUpdates]
+          properties:
+            notesUrl:
+              type: string
+              description: The release notes of the running version (https://github.com/kmkarakaya/ragstation/releases/tag/v + the version).
+            releasesUrl:
+              type: string
+              description: The list of all releases.
+            latestReleaseApi:
+              type: string
+              description: GitHub's public API for the latest release (its tag_name and html_url tell whether a newer version exists).
+            composeUrl:
+              type: string
+              description: The docker-compose.yml of the latest release, for the update commands.
+            docsUrl:
+              type: string
+              description: >-
+                The documentation of the running version, with a trailing slash (https://github.com/kmkarakaya/ragstation/blob/v + the
+                version + /). Append a file path such as docs/configuration.md; pinned to the version's tag, so the docs match the server.
+            checkForUpdates:
+              type: boolean
+              description: The setting Check for new versions, live (Settings > Housekeeping). When false, the panel does not look for new versions.
         generation:
           type: object
           required: [note]
@@ -4604,6 +4631,7 @@ components:
             - maxContextTokens
             - retiredIndexRetentionMinutes
             - logRetentionDays
+            - checkForUpdates
         label:
           type: string
         description:

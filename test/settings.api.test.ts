@@ -188,4 +188,22 @@ describe("settings API (GET/PUT /v1/admin/settings)", () => {
     await put(admin, { requireAccessKey: false });
     assert.equal((await call("GET", "/v1/rag/collections")).status, 200);
   });
+
+  it("checkForUpdates is on by default, in Housekeeping, and server-info.release follows it at once", async () => {
+    await start();
+    const admin = await login("admin");
+    const read = await call("GET", "/v1/admin/settings", undefined, { cookie: admin });
+    const housekeeping = read.body.groups.find((group: any) => group.id === "housekeeping");
+    assert.ok(housekeeping.settings.some((entry: any) => entry.key === "checkForUpdates"));
+    const entry = setting(read.body, "checkForUpdates");
+    assert.deepEqual([entry.type, entry.label, entry.value, entry.default], ["boolean", "Check for new versions", true, true]);
+    assert.equal((await call("GET", "/v1/admin/server-info", undefined, { cookie: admin })).body.release.checkForUpdates, true);
+
+    await put(admin, { checkForUpdates: false });
+    assert.equal(runtimeConfig.checkForUpdates, false);
+    assert.equal((await call("GET", "/v1/admin/server-info", undefined, { cookie: admin })).body.release.checkForUpdates, false);
+    assert.equal((await put(admin, { checkForUpdates: "no" })).status, 400);
+    await put(admin, { checkForUpdates: null });
+    assert.equal(runtimeConfig.checkForUpdates, true);
+  });
 });

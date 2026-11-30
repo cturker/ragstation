@@ -625,6 +625,21 @@ describe("admin panel static contract", () => {
     assert.ok(js.includes('canAdminAction("manageUsers")'));
   });
 
+  it("links to the documentation of the running version from a Help section and help icons, with the base address from the server", async () => {
+    const [html, js] = await Promise.all([readAdminFile("index.html"), readAdminScripts()]);
+    const help = await readAdminFile("js/help.js");
+    for (const id of ["helpSection", "helpLinks", "viewHelp", "tabHelp"]) assert.ok(html.includes(`id="${id}"`), id);
+    // Only the base address comes from the server (release.docsUrl); the topics are one list in helpTopics.js.
+    assert.ok(help.includes("state.serverInfo?.release?.docsUrl"));
+    assert.ok(!js.includes("github.com/kmkarakaya/ragstation/blob"), "the panel does not write the documentation address itself");
+    // New tab, no opener; titles and labels say what the icon opens.
+    assert.ok(help.includes('link.setAttribute("target", "_blank")') && help.includes('"noopener noreferrer"'));
+    assert.ok(html.includes('id="viewHelp" target="_blank" rel="noopener noreferrer"') && html.includes('id="tabHelp" target="_blank" rel="noopener noreferrer"'));
+    assert.ok(help.includes('`Help: ${topic.label}`'));
+    // Kept up to date as the view and the tab change, and when server-info arrives.
+    assert.ok(js.includes("syncViewHelp();") && js.includes("syncTabHelp();") && js.includes("applyHelp();"));
+  });
+
   it("has a Settings view that takes every label, limit, default and option from GET /v1/admin/settings", async () => {
     const [html, js] = await Promise.all([readAdminFile("index.html"), readAdminScripts()]);
     assert.ok(html.includes('id="view-settings"') && html.includes('id="settingsGrid"') && html.includes('data-view="settings"'));
