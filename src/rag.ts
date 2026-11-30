@@ -32,7 +32,18 @@ import {
 } from "./observability/logger.js";
 import { isTimeoutOrAbortError, OperationTimeoutError, withTimeoutAndAbort } from "./observability/timeout.js";
 
-export type RagSource = {
+/** Where a passage is in its file. Each format carries only the fields it has (see uploads.formats in server-info). */
+export type SourceLocation = {
+  pageNumber?: number;
+  pageEnd?: number;
+  slideNumber?: number;
+  section?: string;
+  sheet?: string;
+  rowStart?: number;
+  rowEnd?: number;
+};
+
+export type RagSource = SourceLocation & {
   documentId?: string;
   sourcePath?: string;
   sourceType?: string;
@@ -40,6 +51,44 @@ export type RagSource = {
   distanceScore?: number;
   content: string;
 };
+
+const LOCATION_NUMBER_FIELDS = ["pageNumber", "pageEnd", "slideNumber", "rowStart", "rowEnd"] as const;
+const LOCATION_TEXT_FIELDS = ["section", "sheet"] as const;
+
+/** The location fields stored on a chunk, kept only when valid (positive whole numbers, non-empty text). */
+export function sourceLocation(metadata: Record<string, unknown>): SourceLocation {
+  const location: SourceLocation = {};
+  for (const field of LOCATION_NUMBER_FIELDS) {
+    const value = metadata[field];
+    if (typeof value === "number" && Number.isInteger(value) && value >= 1) location[field] = value;
+  }
+  for (const field of LOCATION_TEXT_FIELDS) {
+    const value = metadata[field];
+    if (typeof value === "string" && value.trim()) location[field] = value.trim();
+  }
+  // A passage that ends on its start page has no separate end page.
+  if (location.pageEnd !== undefined && (location.pageNumber === undefined || location.pageEnd <= location.pageNumber)) {
+    delete location.pageEnd;
+  }
+  return location;
+}
+
+/** "page 3-4", "slide 7", "section A > B", "sheet Offices, rows 2-21": how a source's location reads for people and the LLM. */
+export function describeSourceLocation(location: SourceLocation): string | undefined {
+  const parts: string[] = [];
+  if (location.pageNumber !== undefined) {
+    parts.push(location.pageEnd !== undefined ? `pages ${location.pageNumber}-${location.pageEnd}` : `page ${location.pageNumber}`);
+  }
+  if (location.slideNumber !== undefined) parts.push(`slide ${location.slideNumber}`);
+  if (location.sheet !== undefined) parts.push(`sheet ${location.sheet}`);
+  if (location.rowStart !== undefined) {
+    parts.push(location.rowEnd !== undefined && location.rowEnd !== location.rowStart
+      ? `rows ${location.rowStart}-${location.rowEnd}`
+      : `row ${location.rowStart}`);
+  }
+  if (location.section !== undefined) parts.push(`section ${location.section}`);
+  return parts.length > 0 ? parts.join(", ") : undefined;
+}
 
 /**
  * Where a retrieve or query is (streamed to clients that ask for text/event-stream):
@@ -413,11 +462,12 @@ function logStep(message: string): void {
 function formatContext(sources: RagSource[]): string {
   return sources
     .map((source, index) => {
+      const location = describeSourceLocation(source);
       const label = [
         `Source ${index + 1}`,
-        source.documentId ? `documentId=${source.documentId}` : undefined,
-        source.sourceType ? `sourceType=${source.sourceType}` : undefined,
-        source.sourcePath ? `sourcePath=${source.sourcePath}` : undefined,
+        source.sourcePath ? `file=${source.sourcePath}` : undefined,
+        location ? `location=${location}` : undefined,
+        source.sourceType ? `type=${source.sourceType}` : undefined,
       ]
         .filter(Boolean)
         .join(" | ");
@@ -520,20 +570,9 @@ export function toChatGenerationError(
   }
 }
 
-function summarizeSourcesForError(sources: RagSource[]): Array<{
-  documentId?: string;
-  sourcePath?: string;
-  sourceType?: string;
-  chunkIndex?: number;
-  distanceScore?: number;
-}> {
-  return sources.map((source) => ({
-    documentId: source.documentId,
-    sourcePath: source.sourcePath,
-    sourceType: source.sourceType,
-    chunkIndex: source.chunkIndex,
-    distanceScore: source.distanceScore,
-  }));
+/** The sources of a failed answer without their text: what was found and where (location fields included). */
+function summarizeSourcesForError(sources: RagSource[]): Array<Omit<RagSource, "content">> {
+  return sources.map(({ content: _content, ...summary }) => summary);
 }
 
 // Chunks store the absolute file path seen at indexing time (e.g. /app/data/... in Docker).
@@ -769,6 +808,7 @@ export async function retrieveSources(
         chunkIndex: doc.metadata.chunkIndex as number | undefined,
         distanceScore,
         content: doc.pageContent,
+        ...sourceLocation(doc.metadata),
       }))
       .filter((source) => (
         source.distanceScore ?? Number.POSITIVE_INFINITY

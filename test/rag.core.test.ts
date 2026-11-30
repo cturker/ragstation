@@ -9,9 +9,11 @@ import path from "node:path";
 import {
   answerQuestion,
   buildSystemPrompt,
+  describeSourceLocation,
   RagQueryError,
   retrieveSources,
   selectSourcesForGeneration,
+  sourceLocation,
   stripNoAnswerSignal,
   type RagSource,
 } from "../src/rag.js";
@@ -111,6 +113,41 @@ describe("retrieveSources", () => {
       "data/docs/a.txt",
       path.resolve("elsewhere", "b.txt"),
     ]);
+  });
+
+  it("returns the location fields a chunk carries, only when valid, and labels them for the LLM", async (t) => {
+    const runtimeConfig = { ...config, retrievalDistanceThreshold: 1 };
+    t.mock.method(ChromaClient.prototype, "getCollection", async () => ({ count: async () => 3 }) as any);
+    t.mock.method(Chroma.prototype, "similaritySearchVectorWithScore", async () => [
+      [{ metadata: { documentId: "p", sourcePath: "data/h.pdf", sourceType: "pdf", pageNumber: 2, pageEnd: 3 }, pageContent: "pdf" }, 0.1],
+      [{ metadata: { documentId: "x", sourcePath: "data/o.xlsx", sourceType: "xlsx", sheet: "Offices", rowStart: 2, rowEnd: 21, section: "  " }, pageContent: "xlsx" }, 0.2],
+      // Invalid values (a page 0, an end page before the start, text pages) are dropped, not passed through.
+      [{ metadata: { documentId: "t", sourcePath: "data/n.txt", sourceType: "text", pageNumber: 0, pageEnd: "4", slideNumber: 1.5 }, pageContent: "txt" }, 0.3],
+    ] as any);
+
+    const result = await retrieveSources("question", { collectionName: "c", ...EMBEDDING, runtimeConfig });
+    const [pdf, xlsx, txt] = result.sources;
+    assert.equal(pdf.pageNumber, 2);
+    assert.equal(pdf.pageEnd, 3);
+    assert.deepEqual([xlsx.sheet, xlsx.rowStart, xlsx.rowEnd, "section" in xlsx], ["Offices", 2, 21, false]);
+    assert.equal("pageNumber" in txt || "pageEnd" in txt || "slideNumber" in txt, false);
+
+    const prompt = buildSystemPrompt(result.sources);
+    assert.match(prompt, /Source 1 \| file=data\/h\.pdf \| location=pages 2-3 \| type=pdf/);
+    assert.match(prompt, /Source 2 \| file=data\/o\.xlsx \| location=sheet Offices, rows 2-21 \| type=xlsx/);
+    assert.match(prompt, /Source 3 \| file=data\/n\.txt \| type=text\n/);
+  });
+});
+
+describe("source locations", () => {
+  it("keeps valid fields and describes them", () => {
+    assert.deepEqual(sourceLocation({ pageNumber: 4, pageEnd: 4, slideNumber: 2, section: " A > B ", sheet: "", rowStart: 5, rowEnd: 5 }), {
+      pageNumber: 4, slideNumber: 2, section: "A > B", rowStart: 5, rowEnd: 5,
+    });
+    assert.equal(describeSourceLocation({ pageNumber: 4 }), "page 4");
+    assert.equal(describeSourceLocation({ slideNumber: 7, section: "Intro" }), "slide 7, section Intro");
+    assert.equal(describeSourceLocation({ rowStart: 5, rowEnd: 5 }), "row 5");
+    assert.equal(describeSourceLocation({}), undefined);
   });
 });
 
