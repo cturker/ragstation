@@ -95,7 +95,7 @@ Good to know:
 
 Read what changed, and anything to do after updating, in [CHANGELOG.md](CHANGELOG.md) (or on the [Releases](https://github.com/kmkarakaya/ragstation/releases) page). Update between index jobs: the restart signs everyone out, and a job that is running at that moment is marked failed ("Interrupted: the server stopped while this job was running"; start it again). Queued jobs continue on their own.
 
-In the folder of `docker-compose.yml` (Level 1: `ragstation`), download the `docker-compose.yml` of the newest release, pull its image and restart.
+In the folder of `docker-compose.yml` (Level 1: `ragstation`), download the `docker-compose.yml` of the newest release, pull its image and restart. Nothing needs to be stopped first (no `docker compose down`): `docker compose pull` only downloads, and `docker compose up -d` stops the old container and starts the new one.
 
 macOS / Linux (Terminal):
 
