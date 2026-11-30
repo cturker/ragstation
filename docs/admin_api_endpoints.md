@@ -73,7 +73,12 @@ Server facts a client needs to build its UI, so it never keeps its own copy of t
 {
   "version": "0.1.0",
   "uploads": {
-    "extensions": [".txt", ".md", ".pdf", ".doc", ".docx"],
+    "extensions": [".txt", ".md", ".pdf", ".doc", ".docx", ".pptx", ".html", ".htm", ".csv", ".xlsx"],
+    "formats": [
+      { "extension": ".pdf", "label": "PDF document", "locations": ["pageNumber", "pageEnd"] },
+      { "extension": ".pptx", "label": "PowerPoint presentation", "locations": ["slideNumber"] },
+      { "extension": ".xlsx", "label": "Excel workbook", "locations": ["sheet", "rowStart", "rowEnd"] }
+    ],
     "maxFileSizeBytes": 52428800,
     "maxFilesPerRequest": 20
   },
@@ -89,6 +94,7 @@ Server facts a client needs to build its UI, so it never keeps its own copy of t
 ```
 
 - `uploads.maxFileSizeBytes` follows the Settings value *Largest file* live (a saved change shows at once).
+- `uploads.formats` has one entry per extension in `uploads.extensions` (the example shows three): a label to show and `locations`, the source fields passages of that format carry (see [where a passage is in its file](user_api_endpoints.md#post-v1ragcollectionscollectionidretrieve)).
 - `generation.note` states the limit of answer generation, for clients to show: the LLM runs outside RAGStation.
 - `builtinThreads` is the built-in model's CPU threads (the effective number; a machine setting, `RAG_EMBEDDING_BUILTIN_THREADS`, see [configuration](./configuration.md)). The server-wide limits (queue wait, index jobs at once, requests per minute, ...) and the public API settings are in [`GET /v1/admin/settings`](#server-settings), not here.
 - `servicePresets` are starting points for `POST /v1/admin/embedding-services` and `POST /v1/admin/chat-services` (`kinds` says which fit). Their URLs assume the backend runs in Docker and the service on the same computer; outside Docker use `localhost`.
@@ -922,7 +928,7 @@ Upload, list, replace and delete the documents of a collection. Every collection
 Rules for every upload and delete:
 
 - While a reindex job of the collection is queued or running, uploads and deletes return `409 COLLECTION_INDEX_ALREADY_RUNNING` (`details.jobId`, `details.status`).
-- Supported types: `.txt`, `.md`, `.pdf`, `.doc`, `.docx`. File names are plain names (no paths), may not start with a dot, and may not contain `< > : " | ? *` or control characters. UTF-8 names (for example Turkish characters) are kept.
+- Supported types: `.txt`, `.md`, `.pdf`, `.doc`, `.docx`, `.pptx`, `.html`, `.htm`, `.csv`, `.xlsx` (the list is `uploads.extensions` in `GET /v1/admin/server-info`). File names are plain names (no paths), may not start with a dot, and may not contain `< > : " | ? *` or control characters. UTF-8 names (for example Turkish characters) are kept.
 - Each file may be at most `maxUploadFileSizeMb` (Settings > Uploads; default 50 MB; larger files return `413 FILE_TOO_LARGE`), at most 20 files per request (`400 TOO_MANY_FILES`).
 - Uploads and deletes need the `manageDocuments` capability (operator, admin) and an action token for the exact path, like other mutations.
 - Files are written next to a temporary name and then renamed, so an interrupted upload never replaces an existing document.
@@ -941,7 +947,7 @@ Example response:
   ],
   "fileCount": 1,
   "totalBytes": 248331,
-  "indexState": { "status": "reindex_required", "reindexRequired": true, "documentsChanged": true, "note": "Documents changed since the last index. Re-index to search the current documents." }
+  "indexState": { "status": "reindex_required", "reindexRequired": true, "documentsChanged": true, "reasons": ["documents_changed"], "note": "Documents changed since the last index. Re-index to search the current documents." }
 }
 ```
 
@@ -1233,6 +1239,10 @@ Notes:
 - Step 5 (embedding and writing chunks) is done in slices of 64 chunks. Each slice is embedded in small groups (the provider's batch size: 4 for `builtin`, 64 for `openai-compatible`) and then written. In an incremental job the slice's copied chunks take their stored text and vector from the active index (no model call). Between `VECTOR_INDEXING_STARTED` and `VECTOR_INDEXING_COMPLETED`, `CHUNKS_REUSED` events (message `Copying unchanged chunks (64 of 900).`, `details.chunksCopied`; the job's `progress.stage` is `"copying"`), `CHUNKS_EMBEDDED` events (message `Embedding chunks (16 of 176).`, counting only the chunks that are embedded, `details.chunksEmbedded`) and `CHUNKS_WRITTEN` events (`details.chunksWritten`) report `progress.itemsCompleted` (copied plus embedded) of `progress.itemsTotal` chunks. A slice is written only after it is fully embedded, so written never exceeds embedded. On an external embedding service with `maxParallelRequests` above 1, that many slices are worked on at once, so `details.chunksWritten` (chunks written) can be below `progress.itemsCompleted` (copied plus embedded); with the built-in model the slices go one after another. A cancel takes effect after the embedding group or write that is running.
 - Throttling: a `CHUNKS_REUSED`, `CHUNKS_EMBEDDED` or `CHUNKS_WRITTEN` event is written only when at least 2 seconds have passed since the previous progress event of step 5, or when progress grew by at least 5% of the total since then. No event is written for the final chunk; `VECTOR_INDEXING_COMPLETED` covers it. `percent` of a running job follows the embedding progress within step 5 and never goes backwards.
 - `details` contains stage-specific metrics such as parsed document count, chunk count, unsupported file count, and the target physical collection name.
+- **Files that need attention** get their own events during `loading_source`, at most 50 per job (`SOURCE_ANALYSIS_COMPLETED` still counts all of them):
+  - `FILE_SKIPPED` (`level: "error"`, `details: { file, reason }`): the file could not be read and is not in the index; the job goes on with the other files.
+  - `FILE_WARNING` (`level: "warning"`, `details: { file, code, message }`): the file is indexed, but `code` says what to check: `FILE_HAS_NO_TEXT` (no text layer, for example a scanned PDF; nothing of it is searchable) or `FILE_NOT_UTF8` (a text file that is not valid UTF-8; some characters may be wrong).
+  - `level` is `info`, `warning` or `error`.
 - Response includes `Cache-Control: no-store`.
 
 ### `DELETE /v1/admin/jobs/:jobId`
