@@ -90,8 +90,12 @@ export type CollectionIndexState = {
   changedFields: Array<keyof CollectionIndexSnapshot>;
   /** Documents were uploaded (added or replaced) through the API since the last successful index; deletes apply to the index at once. */
   documentsChanged: boolean;
+  /** Why a re-index is required, in machine-readable form (empty when the index is in sync). */
+  reasons: CollectionIndexReason[];
   note: string;
 };
+
+export type CollectionIndexReason = "no_active_index" | "settings_changed" | "documents_changed" | "reading_improved";
 
 export type RagCollection = {
   id: string;

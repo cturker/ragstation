@@ -282,6 +282,7 @@ function indexedCollection(collection: RagCollection, version: string): RagColle
       desiredSnapshot: snapshot,
       changedFields: [],
       documentsChanged: true,
+      reasons: ["documents_changed"],
       note: "",
     },
   };

@@ -490,10 +490,8 @@ function estimateGenerationContextCharBudget(runtimeConfig = config): number | n
   const estimatedCharsPerToken = 2;
   const reservedPromptChars = 900;
 
-  return Math.max(
-    runtimeConfig.chunkSize,
-    maxContextTokens * estimatedCharsPerToken - reservedPromptChars,
-  );
+  // No floor from a chunk size: the server default is not the collection's, and the best source is always kept.
+  return Math.max(0, maxContextTokens * estimatedCharsPerToken - reservedPromptChars);
 }
 
 export function selectSourcesForGeneration(sources: RagSource[], runtimeConfig = config): RagSource[] {
