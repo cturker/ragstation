@@ -1,0 +1,427 @@
+[
+  {
+    "id": "txt-founded-year",
+    "question": "In which year was Lumora Systems founded?",
+    "expect": {
+      "file": "welcome.txt",
+      "contains": "founded in 2011"
+    }
+  },
+  {
+    "id": "txt-founders",
+    "question": "Who founded the company?",
+    "expect": {
+      "file": "welcome.txt",
+      "contains": "Mara Veldkamp and Oskar Lindqvist"
+    }
+  },
+  {
+    "id": "txt-orientation-time",
+    "question": "At what time does orientation start on the first day?",
+    "expect": {
+      "file": "welcome.txt",
+      "contains": "Orientation starts at 9:30"
+    }
+  },
+  {
+    "id": "txt-mascot",
+    "question": "What is the name of the company mascot?",
+    "expect": {
+      "file": "welcome.txt",
+      "contains": "lighthouse otter called Pip"
+    }
+  },
+  {
+    "id": "txt-buddy",
+    "question": "For how long does a new employee get a buddy?",
+    "expect": {
+      "file": "welcome.txt",
+      "contains": "buddy for their first 90 days"
+    }
+  },
+  {
+    "id": "md-password-length",
+    "question": "What is the minimum length of a password?",
+    "expect": {
+      "file": "security-policy.md",
+      "contains": "at least 14 characters",
+      "section": "Accounts and passwords"
+    }
+  },
+  {
+    "id": "md-vpn-command",
+    "question": "Which command connects me to the corporate VPN?",
+    "expect": {
+      "file": "security-policy.md",
+      "contains": "lumora-vpn connect --profile corp",
+      "section": "Remote access"
+    }
+  },
+  {
+    "id": "md-incident-deadline",
+    "question": "Within how many hours must a security incident be reported?",
+    "expect": {
+      "file": "security-policy.md",
+      "contains": "within 2 hours",
+      "section": "Reporting an incident"
+    }
+  },
+  {
+    "id": "md-data-levels",
+    "question": "What are the data classification levels?",
+    "expect": {
+      "file": "security-policy.md",
+      "contains": "Public, Internal, Confidential and Restricted",
+      "section": "Data classification"
+    }
+  },
+  {
+    "id": "md-disk-encryption",
+    "question": "Which disk encryption do company laptops use?",
+    "expect": {
+      "file": "security-policy.md",
+      "contains": "XTS-AES 256",
+      "section": "Devices"
+    }
+  },
+  {
+    "id": "pdf-core-hours",
+    "question": "What are the core working hours?",
+    "expect": {
+      "file": "employee-handbook.pdf",
+      "contains": "10:00 to 15:00",
+      "page": 1
+    }
+  },
+  {
+    "id": "pdf-meal-allowance",
+    "question": "How much is the daily meal allowance on business trips?",
+    "expect": {
+      "file": "employee-handbook.pdf",
+      "contains": "45 euros per day",
+      "page": 2
+    }
+  },
+  {
+    "id": "pdf-pagebreak-deadline",
+    "question": "What happens to an expense report that is submitted more than forty-five days after the purchase, and who can make an exception?",
+    "expect": {
+      "file": "employee-handbook.pdf",
+      "contains": "rejected unless the finance director has granted",
+      "page": 2
+    }
+  },
+  {
+    "id": "pdf-pagebreak-exception",
+    "question": "What does the finance director have to grant, and by when, for a late expense report?",
+    "expect": {
+      "file": "employee-handbook.pdf",
+      "contains": "granted a written exception before the deadline",
+      "page": 3
+    }
+  },
+  {
+    "id": "pdf-review-months",
+    "question": "In which months are performance reviews held?",
+    "expect": {
+      "file": "employee-handbook.pdf",
+      "contains": "April and October",
+      "page": 3
+    }
+  },
+  {
+    "id": "pdf-booking-portal",
+    "question": "Which portal must be used to book trips?",
+    "expect": {
+      "file": "employee-handbook.pdf",
+      "contains": "Voyager portal",
+      "page": 4
+    }
+  },
+  {
+    "id": "pdf-return-equipment",
+    "question": "How soon after the last day must company equipment be returned?",
+    "expect": {
+      "file": "employee-handbook.pdf",
+      "contains": "within 5 working days",
+      "page": 4
+    }
+  },
+  {
+    "id": "docx-sick-leave",
+    "question": "How many days of sick leave are employees entitled to?",
+    "expect": {
+      "file": "benefits.docx",
+      "contains": "10 working days",
+      "section": "Time off"
+    }
+  },
+  {
+    "id": "docx-parental-leave",
+    "question": "How long is parental leave?",
+    "expect": {
+      "file": "benefits.docx",
+      "contains": "16 weeks",
+      "section": "Time off"
+    }
+  },
+  {
+    "id": "docx-wellness-budget",
+    "question": "How much is the yearly wellness budget?",
+    "expect": {
+      "file": "benefits.docx",
+      "contains": "600 euros per year",
+      "section": "Health and wellbeing"
+    }
+  },
+  {
+    "id": "docx-gym",
+    "question": "How much of the gym membership does the company reimburse?",
+    "expect": {
+      "file": "benefits.docx",
+      "contains": "40 euros per month",
+      "section": "Perks"
+    }
+  },
+  {
+    "id": "docx-pension",
+    "question": "How much does the company match in pension contributions?",
+    "expect": {
+      "file": "benefits.docx",
+      "contains": "6 percent of the gross salary",
+      "section": "Retirement"
+    }
+  },
+  {
+    "id": "pptx-revenue-target",
+    "question": "What is the revenue target for 2027?",
+    "expect": {
+      "file": "sales-kickoff.pptx",
+      "contains": "48 million euros",
+      "slide": 2
+    }
+  },
+  {
+    "id": "pptx-new-markets",
+    "question": "Which new markets does the company expand into in 2027?",
+    "expect": {
+      "file": "sales-kickoff.pptx",
+      "contains": "Brazil and Japan",
+      "slide": 3
+    }
+  },
+  {
+    "id": "pptx-notes-stretch",
+    "question": "Under which condition is the stretch target unlocked?",
+    "expect": {
+      "file": "sales-kickoff.pptx",
+      "contains": "renewals exceed 91 percent",
+      "slide": 2
+    }
+  },
+  {
+    "id": "pptx-notes-discount",
+    "question": "What discount can sales reps approve without VP sign-off?",
+    "expect": {
+      "file": "sales-kickoff.pptx",
+      "contains": "up to 12 percent",
+      "slide": 4
+    }
+  },
+  {
+    "id": "pptx-subscription-price",
+    "question": "What will the Beacon Cloud subscription cost per device per month?",
+    "expect": {
+      "file": "sales-kickoff.pptx",
+      "contains": "39 euros per device per month",
+      "slide": 4
+    }
+  },
+  {
+    "id": "pptx-plans-due",
+    "question": "When are the regional plans due?",
+    "expect": {
+      "file": "sales-kickoff.pptx",
+      "contains": "due on 5 February",
+      "slide": 5
+    }
+  },
+  {
+    "id": "html-support-hours",
+    "question": "What are the support hours?",
+    "expect": {
+      "file": "support-faq.html",
+      "contains": "08:00 to 20:00 CET",
+      "section": "What are the support hours?"
+    }
+  },
+  {
+    "id": "html-reset-device",
+    "question": "How long do I hold the reset button to reset my Beacon device?",
+    "expect": {
+      "file": "support-faq.html",
+      "contains": "12 seconds",
+      "section": "How do I reset my Beacon device?"
+    }
+  },
+  {
+    "id": "html-critical-response",
+    "question": "How quickly is a critical ticket answered?",
+    "expect": {
+      "file": "support-faq.html",
+      "contains": "within 30 minutes",
+      "section": "How fast do you respond to critical tickets?"
+    }
+  },
+  {
+    "id": "html-serial-number",
+    "question": "Where is the serial number of my device printed?",
+    "expect": {
+      "file": "support-faq.html",
+      "contains": "inside the battery compartment",
+      "section": "Where do I find the serial number of my device?"
+    }
+  },
+  {
+    "id": "html-priority-phone",
+    "question": "Which phone number reaches priority support?",
+    "expect": {
+      "file": "support-faq.html",
+      "contains": "+372 555 0142",
+      "section": "How do I reach priority support?"
+    }
+  },
+  {
+    "id": "csv-warranty-prism-hub-max",
+    "question": "What is the warranty of the Prism Hub Max in months?",
+    "expect": {
+      "file": "price-list.csv",
+      "contains": "PX-2020"
+    }
+  },
+  {
+    "id": "csv-price-relay-cold-chain",
+    "question": "How much does the Relay Cold Chain cost?",
+    "expect": {
+      "file": "price-list.csv",
+      "contains": "RL-04"
+    }
+  },
+  {
+    "id": "csv-warranty-beacon-pro",
+    "question": "How many months of warranty does the Beacon Pro outdoor kit have?",
+    "expect": {
+      "file": "price-list.csv",
+      "contains": "LB-310"
+    }
+  },
+  {
+    "id": "csv-warranty-fuel-sensor",
+    "question": "What is the warranty period of the fuel level sensor?",
+    "expect": {
+      "file": "price-list.csv",
+      "contains": "SN-104"
+    }
+  },
+  {
+    "id": "xlsx-lisbon-headcount",
+    "question": "How many people work in the Lisbon office?",
+    "expect": {
+      "file": "office-locations.xlsx",
+      "contains": "Lisbon",
+      "sheet": "Offices"
+    }
+  },
+  {
+    "id": "xlsx-hq",
+    "question": "Which office is the headquarters?",
+    "expect": {
+      "file": "office-locations.xlsx",
+      "contains": "Tallinn (headquarters)",
+      "sheet": "Offices"
+    }
+  },
+  {
+    "id": "xlsx-oslo-floor",
+    "question": "How large is the Oslo office in square metres?",
+    "expect": {
+      "file": "office-locations.xlsx",
+      "contains": "Oslo",
+      "sheet": "Offices"
+    }
+  },
+  {
+    "id": "xlsx-lantern-day",
+    "question": "On which date is Lantern Day?",
+    "expect": {
+      "file": "office-locations.xlsx",
+      "contains": "Lantern Day",
+      "sheet": "Holidays"
+    }
+  },
+  {
+    "id": "xlsx-harbour-cleanup",
+    "question": "Which office takes part in Harbour Cleanup Day?",
+    "expect": {
+      "file": "office-locations.xlsx",
+      "contains": "Harbour Cleanup Day",
+      "sheet": "Holidays"
+    }
+  },
+  {
+    "id": "tr-annual-leave",
+    "question": "İstanbul ofisinde yıllık izin kaç iş günüdür?",
+    "expect": {
+      "file": "izin-politikasi.md",
+      "contains": "20 iş günü ücretli yıllık izin",
+      "section": "Yıllık izin"
+    }
+  },
+  {
+    "id": "tr-marriage-leave",
+    "question": "Evlilik izni kaç gün sürer?",
+    "expect": {
+      "file": "izin-politikasi.md",
+      "contains": "Evlilik izni 3 iş günüdür",
+      "section": "Özel izinler"
+    }
+  },
+  {
+    "id": "tr-birthday-leave",
+    "question": "Doğum günümde izin kullanabilir miyim?",
+    "expect": {
+      "file": "izin-politikasi.md",
+      "contains": "doğum günlerinde 1 gün ücretli izin",
+      "section": "Özel izinler"
+    }
+  },
+  {
+    "id": "tr-leave-request",
+    "question": "İzin talebi ne kadar önceden yapılmalı?",
+    "expect": {
+      "file": "izin-politikasi.md",
+      "contains": "en az 7 gün önce",
+      "section": "İzin talebi"
+    }
+  },
+  {
+    "id": "none-dogs",
+    "question": "Are dogs allowed in the Lumora offices?",
+    "expect": null
+  },
+  {
+    "id": "none-ticker",
+    "question": "What is the stock ticker symbol of Lumora Systems?",
+    "expect": null
+  },
+  {
+    "id": "none-capital",
+    "question": "What is the capital city of Australia?",
+    "expect": null
+  },
+  {
+    "id": "none-pancakes",
+    "question": "How do I make fluffy pancakes from scratch?",
+    "expect": null
+  }
+]

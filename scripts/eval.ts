@@ -1,0 +1,319 @@
+/**
+ * Retrieval-quality evaluation (`npm run eval`). Run it before and after a change to ingestion, chunking or the
+ * embedded text, and compare the two tables.
+ *
+ * It does NOT start the server, Chroma or any HTTP: it loads and splits every file of test/eval/corpus/ with the
+ * same functions the indexer uses (loadFileDocuments, splitDocumentsInProcess), embeds the chunks and the questions
+ * of test/eval/questions.json with the real built-in model in this process, and searches them by brute force
+ * (squared L2 distance on normalised vectors, the same number Chroma's `l2` returns).
+ *
+ * A question is a HIT when a retrieved chunk comes from the expected file AND its text contains the expected
+ * phrase (case-insensitive, whitespace-normalised), however the chunks happen to be cut.
+ *
+ * Usage: npm run eval -- [--chunk-size N] [--chunk-overlap N] [--k N] [--threshold X] [--corpus DIR] [--questions FILE]
+ * Writes the full per-question result to .local/eval/<ISO timestamp>.json.
+ */
+import fs from "node:fs";
+import path from "node:path";
+import { parseArgs } from "node:util";
+import type { Document } from "@langchain/core/documents";
+import { loadConfig, SETTING_DEFAULTS } from "../src/config.js";
+import { BuiltinEmbeddings, closeBuiltinModels } from "../src/embeddings/builtin.js";
+import { DEFAULT_BUILTIN_EMBEDDING_MODEL } from "../src/embeddings/models.js";
+import { splitDocumentsInProcess } from "../src/ingestion/chunking.js";
+import { loadFileDocuments, sourceTypeForExtension } from "../src/ingestion/pipeline.js";
+
+// ---------------------------------------------------------------------------------------------------------------
+// The one place that decides what text is embedded for a chunk. Today: the chunk text itself. A later ingestion
+// change (for example a document title or a heading path in front of the text) belongs here, so the evaluation
+// embeds the same text the indexer will.
+// ---------------------------------------------------------------------------------------------------------------
+export function embeddedTextForChunk(chunk: Document): string {
+  return chunk.pageContent;
+}
+
+type Expectation = { file: string; contains: string; page?: number; slide?: number; sheet?: string; section?: string };
+type Question = { id: string; question: string; expect: Expectation | null };
+
+type Chunk = {
+  file: string;
+  sourcePath: string;
+  text: string;
+  metadata: Record<string, unknown>;
+  vector: number[];
+};
+
+type Retrieved = { file: string; distance: number; hit: boolean; location: Record<string, unknown>; snippet: string };
+
+type QuestionResult = {
+  id: string;
+  question: string;
+  expect: Expectation | null;
+  type: string;
+  /** The file's extension is not supported by the ingestion pipeline: nothing of it can be retrieved. */
+  unsupportedFile: boolean;
+  /** The expected phrase occurs in one loaded document of the file (false: lost by the loader or split across documents). */
+  inLoadedText: boolean | null;
+  /** 1-based rank of the first hit among the top k, null when none. */
+  firstHitRank: number | null;
+  firstHitDistance: number | null;
+  /** Some hit lies within the distance threshold (what a real query would pass on to the model). */
+  hitWithinThreshold: boolean;
+  /** true / false when the first hit's metadata carries the expected location field(s); null = not applicable. */
+  locationCorrect: boolean | null;
+  bestDistance: number | null;
+  /** No-answer questions: the best distance is above the threshold, so nothing would be passed on. */
+  correctRejection: boolean | null;
+  retrieved: Retrieved[];
+};
+
+// ---------------------------------------------------------------------------------------------------------------
+function normalise(text: string): string {
+  return text.normalize("NFC").toLowerCase().replace(/\s+/g, " ").trim();
+}
+
+function squaredL2(a: number[], b: number[]): number {
+  let sum = 0;
+  for (let i = 0; i < a.length; i += 1) {
+    const d = a[i] - b[i];
+    sum += d * d;
+  }
+  return sum;
+}
+
+function mean(values: number[]): number | null {
+  return values.length === 0 ? null : values.reduce((s, v) => s + v, 0) / values.length;
+}
+
+/** A location field of a chunk: top-level metadata first, then LangChain's `loc` object. */
+function locationValue(metadata: Record<string, unknown>, key: "page" | "slide" | "sheet" | "section"): unknown {
+  const aliases = key === "page" ? ["pageNumber", "page"] : [key];
+  const loc = typeof metadata.loc === "object" && metadata.loc !== null ? (metadata.loc as Record<string, unknown>) : {};
+  for (const alias of aliases) {
+    if (metadata[alias] !== undefined && metadata[alias] !== null) return metadata[alias];
+    if (loc[alias] !== undefined && loc[alias] !== null) return loc[alias];
+  }
+  return undefined;
+}
+
+function locationOf(metadata: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const key of ["page", "slide", "sheet", "section"] as const) {
+    const value = locationValue(metadata, key);
+    if (value !== undefined) out[key] = value;
+  }
+  return out;
+}
+
+/** true / false when at least one expected location field is present on the chunk; null otherwise. */
+function checkLocation(expect: Expectation, metadata: Record<string, unknown>): boolean | null {
+  let known = 0;
+  let correct = 0;
+  for (const key of ["page", "slide", "sheet", "section"] as const) {
+    const wanted = expect[key];
+    if (wanted === undefined) continue;
+    const actual = locationValue(metadata, key);
+    if (actual === undefined) continue;
+    known += 1;
+    if (normalise(String(actual)) === normalise(String(wanted))) correct += 1;
+  }
+  return known === 0 ? null : correct === known;
+}
+
+function pct(part: number, total: number): string {
+  return total === 0 ? "-" : `${Math.round((part / total) * 100)}%`;
+}
+
+function fixed(value: number | null, digits = 3): string {
+  return value === null ? "-" : value.toFixed(digits);
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+async function main(): Promise<void> {
+  const { values } = parseArgs({
+    options: {
+      "chunk-size": { type: "string" },
+      "chunk-overlap": { type: "string" },
+      k: { type: "string" },
+      threshold: { type: "string" },
+      corpus: { type: "string" },
+      questions: { type: "string" },
+    },
+  });
+  const number = (name: string, fallback: number): number => {
+    const raw = values[name as keyof typeof values];
+    if (raw === undefined) return fallback;
+    const parsed = Number(raw);
+    if (!Number.isFinite(parsed)) throw new Error(`--${name} must be a number, got "${raw}".`);
+    return parsed;
+  };
+  const chunkSize = number("chunk-size", SETTING_DEFAULTS.chunkSize);
+  const chunkOverlap = number("chunk-overlap", SETTING_DEFAULTS.chunkOverlap);
+  const k = number("k", SETTING_DEFAULTS.retrievalK);
+  const threshold = number("threshold", SETTING_DEFAULTS.retrievalDistanceThreshold);
+  const corpusDir = path.resolve(values.corpus ?? "test/eval/corpus");
+  const questionsFile = path.resolve(values.questions ?? "test/eval/questions.json");
+  const questions = JSON.parse(fs.readFileSync(questionsFile, "utf8")) as Question[];
+
+  // ---- Load and split ----------------------------------------------------------------------------------------
+  const fileNames = fs.readdirSync(corpusDir, { withFileTypes: true })
+    .filter((entry) => entry.isFile() && !entry.name.startsWith("."))
+    .map((entry) => entry.name)
+    .sort();
+  const fileStatus: Array<{ file: string; status: "ok" | "unsupported" | "failed"; documents: number; chunks: number; error?: string }> = [];
+  const loadedTextByFile = new Map<string, string[]>();
+  const chunkRecords: Array<Omit<Chunk, "vector"> & { embedText: string }> = [];
+
+  for (const file of fileNames) {
+    const extension = path.extname(file).toLowerCase();
+    const sourceType = sourceTypeForExtension(extension);
+    if (!sourceType) {
+      fileStatus.push({ file, status: "unsupported", documents: 0, chunks: 0 });
+      continue;
+    }
+    try {
+      const filePath = path.join(corpusDir, file);
+      const documents = await loadFileDocuments({ filePath, extension, sourceType });
+      const chunks = await splitDocumentsInProcess(documents, { chunkSize, chunkOverlap });
+      loadedTextByFile.set(file, documents.map((d) => normalise(d.pageContent)));
+      for (const chunk of chunks) {
+        chunkRecords.push({
+          file,
+          sourcePath: String(chunk.metadata.sourcePath ?? filePath),
+          text: chunk.pageContent,
+          metadata: chunk.metadata as Record<string, unknown>,
+          embedText: embeddedTextForChunk(chunk),
+        });
+      }
+      fileStatus.push({ file, status: "ok", documents: documents.length, chunks: chunks.length });
+    } catch (error) {
+      fileStatus.push({ file, status: "failed", documents: 0, chunks: 0, error: error instanceof Error ? error.message : String(error) });
+    }
+  }
+
+  // ---- Embed -------------------------------------------------------------------------------------------------
+  const config = loadConfig();
+  const embeddings = new BuiltinEmbeddings({
+    model: DEFAULT_BUILTIN_EMBEDDING_MODEL,
+    cacheDir: config.embedding.cacheDir,
+    threads: config.embedding.builtinThreads,
+  });
+  console.log(`Corpus: ${fileNames.length} files, ${chunkRecords.length} chunks (chunkSize ${chunkSize}, overlap ${chunkOverlap}); k ${k}, threshold ${threshold}`);
+  const started = Date.now();
+  const vectors = chunkRecords.length === 0 ? [] : await embeddings.embedDocuments(chunkRecords.map((c) => c.embedText));
+  const chunks: Chunk[] = chunkRecords.map((c, i) => ({ file: c.file, sourcePath: c.sourcePath, text: c.text, metadata: c.metadata, vector: vectors[i] }));
+  console.log(`Embedded ${chunks.length} chunks in ${((Date.now() - started) / 1000).toFixed(1)} s; embedding ${questions.length} questions...`);
+
+  // ---- Answer every question ---------------------------------------------------------------------------------
+  const unsupportedFiles = new Set(fileStatus.filter((f) => f.status !== "ok").map((f) => f.file));
+  const results: QuestionResult[] = [];
+  for (const item of questions) {
+    const queryVector = await embeddings.embedQuery(item.question);
+    const ranked = chunks
+      .map((chunk) => ({ chunk, distance: squaredL2(queryVector, chunk.vector) }))
+      .sort((a, b) => a.distance - b.distance)
+      .slice(0, k);
+    const expect = item.expect;
+    const needle = expect ? normalise(expect.contains) : "";
+    const retrieved: Retrieved[] = ranked.map(({ chunk, distance }) => ({
+      file: chunk.file,
+      distance,
+      hit: expect !== null && chunk.sourcePath.replace(/\\/g, "/").endsWith(expect.file) && normalise(chunk.text).includes(needle),
+      location: locationOf(chunk.metadata),
+      snippet: chunk.text.replace(/\s+/g, " ").slice(0, 120),
+    }));
+    const firstHitIndex = retrieved.findIndex((r) => r.hit);
+    const firstHit = firstHitIndex >= 0 ? ranked[firstHitIndex] : null;
+    const bestDistance = ranked[0]?.distance ?? null;
+    results.push({
+      id: item.id,
+      question: item.question,
+      expect,
+      type: expect ? path.extname(expect.file).slice(1).toLowerCase() : "no-answer",
+      unsupportedFile: expect !== null && unsupportedFiles.has(expect.file),
+      inLoadedText: expect === null || !loadedTextByFile.has(expect.file)
+        ? null
+        : loadedTextByFile.get(expect.file)!.some((text) => text.includes(needle)),
+      firstHitRank: firstHitIndex >= 0 ? firstHitIndex + 1 : null,
+      firstHitDistance: firstHit ? firstHit.distance : null,
+      hitWithinThreshold: retrieved.some((r, i) => r.hit && ranked[i].distance <= threshold),
+      locationCorrect: expect && firstHit ? checkLocation(expect, firstHit.chunk.metadata) : null,
+      bestDistance,
+      correctRejection: expect === null ? bestDistance === null || bestDistance > threshold : null,
+      retrieved,
+    });
+  }
+
+  // ---- Report ------------------------------------------------------------------------------------------------
+  const types = [...new Set(results.filter((r) => r.expect).map((r) => r.type))].sort();
+  const summarise = (subset: QuestionResult[]) => {
+    const n = subset.length;
+    const hit1 = subset.filter((r) => r.firstHitRank === 1).length;
+    const hitK = subset.filter((r) => r.firstHitRank !== null).length;
+    const mrr = n === 0 ? null : subset.reduce((s, r) => s + (r.firstHitRank ? 1 / r.firstHitRank : 0), 0) / n;
+    const passesThreshold = subset.filter((r) => r.firstHitDistance !== null && r.firstHitDistance <= threshold).length;
+    const withinThreshold = subset.filter((r) => r.hitWithinThreshold).length;
+    const locApplicable = subset.filter((r) => r.locationCorrect !== null);
+    const locCorrect = locApplicable.filter((r) => r.locationCorrect).length;
+    return {
+      n, hit1, hitK, mrr, passesThreshold, withinThreshold,
+      locCorrect, locApplicable: locApplicable.length,
+      unsupported: subset.filter((r) => r.unsupportedFile).length,
+      meanHitDistance: mean(subset.filter((r) => r.firstHitDistance !== null).map((r) => r.firstHitDistance!)),
+    };
+  };
+  const answerable = results.filter((r) => r.expect);
+  const noAnswer = results.filter((r) => !r.expect);
+  const overall = summarise(answerable);
+  const perType = Object.fromEntries(types.map((t) => [t, summarise(answerable.filter((r) => r.type === t))]));
+  const rejected = noAnswer.filter((r) => r.correctRejection).length;
+  const noAnswerMeanBest = mean(noAnswer.filter((r) => r.bestDistance !== null).map((r) => r.bestDistance!));
+
+  const header = ["type", "n", "hit@1", `hit@${k}`, "MRR", "<=thr", "hit<=thr", "location", "unsup", "hitDist"];
+  const row = (label: string, s: ReturnType<typeof summarise>) => [
+    label, String(s.n), pct(s.hit1, s.n), pct(s.hitK, s.n), fixed(s.mrr, 2), pct(s.passesThreshold, s.n), pct(s.withinThreshold, s.n),
+    s.locApplicable === 0 ? "n/a" : `${s.locCorrect}/${s.locApplicable}`, String(s.unsupported), fixed(s.meanHitDistance),
+  ];
+  const rows = [header, ...types.map((t) => row(t, perType[t])), row("ALL", overall)];
+  const widths = header.map((_, c) => Math.max(...rows.map((r) => r[c].length)));
+  console.log("");
+  for (const [i, r] of rows.entries()) {
+    console.log(r.map((cell, c) => (c === 0 ? cell.padEnd(widths[c]) : cell.padStart(widths[c]))).join("  "));
+    if (i === 0 || i === rows.length - 2) console.log(widths.map((w) => "-".repeat(w)).join("  "));
+  }
+  console.log(`\nNo-answer questions: ${rejected}/${noAnswer.length} correctly rejected (best distance > ${threshold}); mean best distance ${fixed(noAnswerMeanBest)}`);
+  console.log(`Answerable questions: mean distance of the first hit ${fixed(overall.meanHitDistance)}`);
+  const unsupportedList = fileStatus.filter((f) => f.status === "unsupported").map((f) => f.file);
+  console.log(`Unsupported files (${unsupportedList.length}): ${unsupportedList.join(", ") || "none"}`);
+  for (const failed of fileStatus.filter((f) => f.status === "failed")) console.log(`Failed to load ${failed.file}: ${failed.error}`);
+  const notInText = answerable.filter((r) => r.inLoadedText === false);
+  if (notInText.length > 0) {
+    console.log(`Phrase not inside any single loaded document (loader loss or split across pages): ${notInText.map((r) => r.id).join(", ")}`);
+  }
+  const misses = answerable.filter((r) => r.firstHitRank === null && !r.unsupportedFile);
+  if (misses.length > 0) {
+    console.log("\nMisses on supported files:");
+    for (const r of misses) {
+      const top = r.retrieved[0];
+      console.log(`  ${r.id}: expected ${r.expect!.file}; best was ${top?.file ?? "-"} at ${fixed(top?.distance ?? null)}`);
+    }
+  }
+
+  const outDir = path.resolve(".local/eval");
+  fs.mkdirSync(outDir, { recursive: true });
+  const outFile = path.join(outDir, `${new Date().toISOString().replace(/:/g, "-")}.json`);
+  fs.writeFileSync(outFile, JSON.stringify({
+    startedAt: new Date().toISOString(),
+    parameters: { chunkSize, chunkOverlap, k, threshold, model: DEFAULT_BUILTIN_EMBEDDING_MODEL },
+    files: fileStatus,
+    summary: { overall, perType, noAnswer: { n: noAnswer.length, correctlyRejected: rejected, meanBestDistance: noAnswerMeanBest } },
+    questions: results,
+  }, null, 2));
+  console.log(`\nFull result: ${path.relative(process.cwd(), outFile)}`);
+}
+
+try {
+  await main();
+} finally {
+  await closeBuiltinModels();
+}
