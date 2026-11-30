@@ -167,7 +167,8 @@ const prompt = `Answer only from this context:\n\n${context}\n\nQuestion: ${ques
 - Every retrieve and query response has `timings` (queue, embedding, search and, for query, generation in ms). Send `Accept: text/event-stream` to get the request's stage while it runs (`queued`, `embedding`, `searching`, …) followed by the normal result: [docs/user_api_endpoints.md](docs/user_api_endpoints.md#request-stages-and-timings).
 - A runnable browser example is at `http://localhost:3010/test-frontend/` (source in [test_frontend/](test_frontend/README.md)). The full API is in [docs/user_api_endpoints.md](docs/user_api_endpoints.md), [docs/http_workflows.md](docs/http_workflows.md) and [docs/openapi.yaml](docs/openapi.yaml).
 - Your app can also manage collections and their documents over the admin API: create a collection, upload or delete documents, re-index and follow the job, as shown in [Level 2](#level-2--search-your-own-documents). Every endpoint is in [docs/admin_api_endpoints.md](docs/admin_api_endpoints.md).
-- AI assistants: an MCP server that exposes retrieval as a tool is planned.
+- Building the app with an AI coding agent (Claude Code, Cursor, ...): [docs/building_with_ai.md](docs/building_with_ai.md) says what to give the agent and has a prompt to copy.
+- AI assistants: an MCP server that exposes retrieval as a tool is planned ([roadmap](docs/roadmap.md)).
 
 ### Put a collection into an app or a website
 
@@ -345,8 +346,10 @@ The two places for settings (`.env` for the machine, the admin panel for the res
 
 - [docs/configuration.md](docs/configuration.md) — the two places for settings, the machine's environment variables, every panel setting, running on another machine.
 - [docs/admin_auth.md](docs/admin_auth.md) — sign-in, setup code, users, roles, sessions and action tokens.
-- [docs/operations.md](docs/operations.md) — readiness, rate limits, timings, concurrency, index cleanup, CLI scripts.
-- [docs/README.md](docs/README.md) — API documentation index: public and admin endpoints, HTTP workflows, OpenAPI, guides for building a frontend.
+- [docs/operations.md](docs/operations.md) — readiness, rate limits, timings, logs, index cleanup, CLI scripts.
+- [docs/concurrency.md](docs/concurrency.md) — many collections, users and jobs on one server: queues, limits, measured numbers.
+- [docs/building_with_ai.md](docs/building_with_ai.md) — building an app on RAGStation with an AI coding agent.
+- [docs/README.md](docs/README.md) — index of all docs: public and admin API, HTTP workflows, OpenAPI, architecture.
 - [docs/roadmap.md](docs/roadmap.md) — planned features; [CHANGELOG.md](CHANGELOG.md) — release notes.
 - Stack: Node.js, TypeScript, Express 5, LangChain, Chroma, SQLite (`better-sqlite3`), transformers.js (built-in embeddings).
 
