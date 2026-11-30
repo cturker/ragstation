@@ -1,0 +1,34 @@
+# Roadmap: planned features
+
+What we plan to build next, roughly in order of priority. There are no dates: a feature ships when it is ready, and each release lists what it added in [CHANGELOG.md](../CHANGELOG.md). Ideas and requests are welcome as [GitHub issues](https://github.com/kmkarakaya/ragstation/issues).
+
+## Next
+
+- **MCP server.** Use your collections from AI assistants such as Claude Desktop, Claude Code and Cursor: list collections and search them as MCP tools, signed in with a collection access key.
+- **More document formats.** HTML (text only, without scripts and styles), CSV and JSON Lines (one record per document), and JSON with a mapping that says which field is the text, which is the id and which become metadata. Today a collection reads TXT, MD, PDF, DOC and DOCX.
+- **Better search results.** Filter by metadata (for example by file or document type), rerank the top passages with a second model, combine keyword and vector search (hybrid search), and return more varied passages. Each change will be measured with the evaluation tool below before it becomes a default.
+- **Evaluation tool.** `npm run eval` with a file of questions (and the file or answer you expect for each): it runs them against a collection and reports how often the right passage was found and how often "no answer" was right, as JSON and a readable table.
+
+## Later
+
+- **Help with the distance threshold.** The default threshold suits the built-in model; other embedding models need another value, and a threshold that is too strict returns nothing. Planned: a default per model or a filter relative to the best match, and a note in the response when the threshold removed results.
+- **Embedding models only.** Ollama lists chat models next to embedding models, and a chat model fails only when indexing starts. Where a service says what a model is, the panel will show embedding models first and refuse a chat model when the collection is created.
+- **A real end-to-end readiness check.** An optional test search (and answer) through the whole pipeline, beyond today's cheap checks of each part.
+- **Metrics.** A `GET /metrics` endpoint (Prometheus format), and the OpenAPI description served by the server and checked against its routes.
+- **Clearer embedding services list.** For each service, which collections use it now and which will use it after their next re-index.
+- **File names from older Windows tools.** Some Windows command-line tools send file names in the Windows code page instead of UTF-8, so non-English letters arrive broken. These names will be refused with a clear message, or converted.
+
+## Project health
+
+- Keep dependencies up to date (`npm audit`) and the CI actions current.
+- Add a linter to the CI checks.
+- A "Known limitations" section in the README.
+
+## Not planned
+
+Some things are left out on purpose:
+
+- **Conversation history in `/query`.** Each question is answered on its own; RAGStation keeps no conversations. An app that needs follow-up questions keeps the conversation itself and calls `/retrieve` with its own chat model.
+- **Several organisations on one server.** One server is one organisation, and its admin is the server's owner. Run one server per organisation.
+- **Single sign-on, two-factor sign-in and password reset by e-mail.** Not for now. A lost password is reset on the server with `npm run admin:reset-password`.
+- **Changing the port or the Chroma address in the admin panel.** These are machine settings and stay in `.env` (see [configuration.md](configuration.md)).

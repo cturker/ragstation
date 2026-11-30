@@ -1,0 +1,1006 @@
+# RAGStation architecture
+
+> The architectural rationale of RAGStation (formerly Radar RAG and Vanilla RAG Backend). In this document "vanilla RAG" is the name for the basic (textbook) RAG flow that connects the retrieval and generation steps directly.
+
+## 1. Purpose and scope
+
+This document has two goals, brought together in one place:
+
+1. To make clear which basic components a vanilla RAG backend consists of in theory.
+2. To explain how this theoretical architecture is implemented in this repo, with which files and flows.
+
+This repo is not an "agentic RAG" system. It is an implementation of a "Vanilla RAG backend".
+The goal is to take a single user question and:
+
+1. find the right documents,
+2. extract the relevant parts from those documents,
+3. give this context to the LLM,
+4. return the answer through the API.
+
+For this reason the architecture is kept simple on purpose. There is no router, tool orchestration, self-reflection, multi-hop planning or agent loop.
+
+## 2. What is a vanilla RAG backend?
+
+A vanilla RAG backend is the most basic backend architecture. It connects the retrieval and generation steps directly.
+
+In its simplest form it consists of this flow:
+
+1. Read the data source.
+2. Split the documents into chunks that suit the model.
+3. Convert the chunks to embeddings.
+4. Write the embeddings to a vector store.
+5. When a user question arrives, embed the question.
+6. Fetch the most similar chunks.
+7. Give these chunks to the LLM in the prompt.
+8. Return the answer to the client.
+
+In this approach the main job of the backend is to set up the contract between retrieval and generation.
+
+## 3. The architectural decision of this repo
+
+This repo builds Vanilla RAG as a backend on these principles:
+
+- The HTTP API layer and the RAG orchestration are separated.
+- The indexing flow and the query flow are separated.
+- LangChain is used as the retrieval and model integration layer.
+- Chroma is used as the vector store.
+- Embeddings come through the LangChain `Embeddings` interface from one of two providers: `builtin` (the default; `onnx-community/embeddinggemma-2-ONNX`, q8, ~346 MB with the tokenizer, runs on the CPU inside the backend process with transformers.js v4, and is downloaded once on first use into the `RAG_EMBEDDING_CACHE_DIR` folder (default `models/`); no external service is needed) or `openai-compatible` (the project's own `OpenAICompatibleEmbeddings` client with any OpenAI-compatible `/v1/embeddings` API: Ollama `http://localhost:11434/v1`, OpenAI, LM Studio, vLLM...). The backend no longer depends on Ollama; Ollama is only one of the possible targets of the `openai-compatible` provider (or of the chat LLM).
+- Answer generation is optional: the chat LLM connects through LangChain `ChatOpenAICompletions` (`@langchain/openai`) to any OpenAI-compatible chat completions API (Ollama `http://localhost:11434/v1`, LM Studio, vLLM, OpenAI, OpenRouter...). The chat LLM belongs to the tenant, not to the collection: `/query` is answered only by the tenant's choice (`/v1/admin/chat-settings`: a chat service + a model); with no choice it returns `503 CHAT_NOT_CONFIGURED` (retrieve-only); `DELETE /v1/admin/chat-settings` turns answer generation off again. There is no chat LLM that comes from `.env`. Chat services (`/v1/admin/chat-services`, "Chat services" in the admin panel) use the same API contract and the same route code as embedding services; if the chosen service has been deleted, the system does not fall back to another service, and `/query` returns `503 CHAT_NOT_CONFIGURED` with the reason. The default state is retrieve-only.
+- Settings are kept in two places and there is one rule: **`.env` manages the machine, the admin panel manages everything else.** There is no config file; machine settings come from the `MACHINE_ENV` list in [src/config.ts](../src/config.ts), other settings come from the `server_settings` table in the registry ([src/settings.ts](../src/settings.ts)) (see 5.6).
+
+As a result of these decisions the project gets a minimal but readable backend skeleton.
+
+## 4. High-level architecture
+
+```mermaid
+flowchart TD
+    U[Client] --> APP[Express App\nsrc/app.ts]
+    APP --> RAGAPI[RAG Router\nsrc/http/ragRouter.ts]
+    APP --> ADMINAPI[Admin Router\nsrc/http/adminRouter.ts]
+    APP --> READY[Health/Readiness\n/health + /ready]
+
+    RAGAPI --> REG[(SQLite Registry\ncollections + index_jobs + physical_collections)]
+    ADMINAPI --> REG
+    RAGAPI --> RAG[src/rag.ts]
+    RAG --> CHROMA[(Chroma)]
+    RAG --> EMB[Embedding provider\nbuiltin: in-process ONNX\nor openai-compatible API]
+    RAG -.optional.-> CHATLLM[(Chat LLM\nOpenAI-compatible API)]
+
+    ADMINAPI --> RUNNER[IndexJobRunner]
+    RUNNER --> JOBS[src/indexing/jobs.ts]
+    JOBS --> BUILD[src/indexing/buildPhysicalCollection.ts]
+    BUILD --> EMB
+    BUILD --> CHROMA
+    BUILD --> REG
+
+    SRV[src/server.ts bootstrap] --> REG
+    SRV --> RUNNER
+    SRV --> CLEAN[Startup stale-job recovery\n+ due cleanup]
+    CLEAN --> REG
+    CLEAN --> CHROMA
+```
+
+This diagram has two main lines:
+
+- The runtime query/retrieve handling line
+- The registry-backed admin/indexing line
+
+### 4.1 Multi-collection control plane
+
+The real multi-collection behavior in this repo is built on these control-plane rules:
+
+1. The source of truth for logical collections is the SQLite registry. The `collections`, `index_jobs` and `physical_collections` tables keep the user-facing logical identity, the job state and the physical Chroma lifecycle separate.
+2. The public `collectionId` is tenant-scoped and stable. The request context is built from the `x-tenant-id`, `x-user-id` and `x-request-id` headers; for requests that carry an access key (`Authorization: Bearer rsk_...`) the key decides the tenant and these headers are ignored (`src/http/ragAccess.ts`); the physical collection name inside Chroma is separate from this public identity.
+3. Every rebuild creates a new versioned physical Chroma collection. `targetPhysicalCollection` and `targetVersion` are kept in the registry job record.
+4. The job lifecycle is tracked explicitly with the states `queued -> running -> succeeded|failed|cancelled`. The source of truth for jobs is the SQLite registry; the in-process runner only manages the lifecycle of the background promise.
+5. After a successful build, the active pointer is switched atomically to the new physical collection inside a transaction. So if there is an old active version, query/retrieve is not interrupted during the rebuild.
+6. The previous active physical collection is not deleted at once. It is moved to the `delete_pending` state in the registry, `delete_after = now + retiredIndexRetentionMinutes` is set (Settings > Housekeeping; default 60 min, minimum 5) and it is deleted in the due cleanup step. `cleanup_failed` records can be retried later. If the storage delete returns "not found", cleanup counts it as idempotent success and the record is marked `deleted`; a target physical record that failed during the build stays `failed_build` and does not enter retention cleanup.
+7. `GET /ready` is registry-aware, but it is not collection-aware. It checks the registry, Chroma and the optional chat LLM; there is no default embedding, and the embedding of each collection is checked on its own `/ready` route. It does not fail just because there is no default collection.
+8. `GET /v1/rag/collections/:collectionId/ready` returns the `activeJob`, `activeVersion`, `chromaReadable`, `chromaCount` and capability fields of the chosen logical collection.
+9. Access control separates `403` from `404`. If the collection exists globally but the request's tenant cannot see it, the response is `403 COLLECTION_FORBIDDEN`; if it does not exist at all, it is `404 COLLECTION_NOT_FOUND`.
+10. In the HTTP layer the request rate limiter runs as central middleware; the limit key is made of `tenantId`, `userId`, `collectionId` and the operation (`query`, `retrieve`, `reindex`); for requests with an access key there is a single bucket per key (every `/v1/rag` request counts, including listing and reads, with the key's own limit). The access layer (key and CORS) runs before the request log, the body parser and the rate limiter. On the model side, backpressure is in two places: searches wait in the embedding scheduler's queue (there is no separate limit; requests that wait together are merged 16 at a time), and answer generation runs as many requests at once as each chat service's `maxParallelRequests` value, the rest wait in RAGStation's queue and the waiting tenants advance in turn. A request that waits longer than the queue wait time (`queueTimeoutMs`, default 30 s) gets `503 MODEL_BACKPRESSURE` and `Retry-After`. The server-wide settings (queue wait time, index jobs at once, requests per minute, step timeout) are changed in the admin panel under **Settings** > Load and apply at once; the CPU thread count of the built-in model is a machine setting (`.env`, `RAG_EMBEDDING_BUILTIN_THREADS`). `maxParallelRequests` per service is changed through the API and the panel. Because the LLM runs outside RAGStation, the speed and parallelism of answer generation depend on the LLM server; this limit is stated clearly in the API (`server-info` → `generation.note`), in the docs and in the panel.
+11. The active read path always uses the embedding provider/model pair with which the active physical collection was built (`activeEmbeddingProvider` + `activeEmbeddingModel`); it never falls back to another embedding. The default embedding of a new collection is the built-in model, and it never changes existing collections. Even if an admin changes the `embeddingProvider` or `embeddingModel` (desired) value, this value does not affect the current read model until a new reindex job completes successfully and the active pointer swap is done; the swap records the `targetEmbeddingProvider` / `targetEmbeddingModel` pair that the job really built as the active pair. This removes the risk of a model mismatch (dimension mismatch and the like) and gives zero-downtime reads. If a reindex fails, the old active snapshot is kept.
+12. Concurrency model: there is one scheduler for each embedding model/service ([src/embeddings/scheduler.ts](../src/embeddings/scheduler.ts)). Queries go first and the ones that wait together are merged into a single call; the document batches of indexing jobs go round-robin between jobs; there is a 1 s guard so that indexing does not starve under a constant query load; aborted requests are dropped from the queue. At most the "Index jobs at once" setting (`maxConcurrentIndexJobs`, default 2) indexing jobs run, the others wait in line with `queuePosition` and are not lost on a restart. File reading and chunking run in a separate worker thread and the built-in model runs in another worker thread; the HTTP thread is not blocked. Every retrieve/query returns `timings` and reports its stages live with `Accept: text/event-stream`; `GET /v1/admin/runtime` shows the load of the system. Details and measurements: [docs/concurrency.md](concurrency.md).
+
+## 5. Core components
+
+### 5.1 API layer
+
+Theoretical role:
+
+- Accepts requests from the outside world.
+- Validates the request.
+- Is the entry point that calls the RAG orchestration.
+- Returns the result as JSON.
+
+Implementation in the repo:
+
+- The API composition is set up in [src/app.ts](../src/app.ts).
+- [src/server.ts](../src/server.ts) only does the bootstrap: the SQLite registry, the job runner, stale job recovery, due cleanup and the `listen` call.
+- The HTTP surface is split between [src/http/adminRouter.ts](../src/http/adminRouter.ts) and [src/http/ragRouter.ts](../src/http/ragRouter.ts).
+- Request bodies are validated with Zod.
+- After a successful validation, collection resolution, registry access and the RAG helpers are called.
+
+The job of this file in the backend architecture is kept within this boundary:
+
+- HTTP parsing
+- validation
+- error mapping
+- returning the response
+
+This design is right, because retrieval and prompt orchestration are not embedded in the API layer.
+
+#### 5.1.1 Current endpoint surface
+
+The HTTP surface of the repo consists of these main endpoints:
+
+- `GET /`
+- `GET /health`
+- `GET /ready`
+- `POST /v1/admin/collections`
+- `PATCH /v1/admin/collections/:collectionId`
+- `POST /v1/admin/collections/:collectionId/reindex`
+- `GET /v1/admin/jobs/:jobId`
+- `GET /v1/rag/collections`
+- `GET /v1/rag/collections/:collectionId`
+- `GET /v1/rag/collections/:collectionId/ready`
+- `POST /v1/rag/collections/:collectionId/retrieve`
+- `POST /v1/rag/collections/:collectionId/query`
+
+This surface gathers the query/retrieve flow, collection discovery, the admin lifecycle and operational health information inside the same backend boundary. The CLI flow (`npm run index`, `npm run admin:reset-password`) exists for operator convenience; first-run setup is not done with an onboarding CLI but in the panel; the CLI follows the same registry rules as the HTTP admin surface.
+
+#### 5.1.2 Admin auth, RBAC and signed action token
+
+The admin surface in this repo is hardened with a sign-in layer that is always on:
+
+1. Admin sign-in is always on (there is no mode that turns auth off): `/admin` and `/v1/admin/**` are protected with a session cookie. There is one server for one organisation; the admin is the owner of the server.
+2. The session cookie is set as `HttpOnly`, `SameSite=Lax`, path `/` and `Secure` in production.
+3. Users are in the `admin_users` table in the registry (the username is lower case `[a-z0-9._-]`, 1-64 characters; the password is 12-256 characters); no plaintext password is kept, a scrypt hash (async) is required. While there is no user, the server writes a one-time **setup code** to the console (about 100 bits: 20 characters from an alphabet of 31 characters) (`docker compose logs backend`); `GET/POST /v1/admin/setup` creates the first admin in one step with this code (a wrong code is `403 SETUP_CODE_INVALID`, if a user already exists it is `409 SETUP_DONE`, one attempt per second). Users are managed with `/v1/admin/users` (`manageUsers`, admin only); everyone changes their own password with `PUT /v1/admin/account/password`; the last admin can be neither demoted nor removed (`409 LAST_ADMIN`). For a lost password, `npm run admin:reset-password -- <user>` prints a new random password. Sessions are checked against the user on every request (a removed user or a changed password drops the session at once; a role change applies at once); the session secret is generated randomly for each process (a restart signs everyone out). After 10 failed sign-ins for the same client + username, `429 RATE_LIMIT_EXCEEDED` is returned for 15 minutes; an unknown username takes as long as a wrong password.
+4. The `viewer`, `operator` and `admin` roles are mapped by the admin route capability matrix (`manageUsers` and `manageSettings` belong only to admin).
+5. Mutating admin routes require a short-lived, single-use `x-admin-action-token` bound to route/method/tenant.
+6. Public `/v1/rag` is protected not by admin auth but by **collection access keys**. A key (`rsk_...`, `Authorization: Bearer`) is read-only for a single collection, decides the tenant (the tenant in the header is ignored), and carries the list of allowed sites (`allowedOrigins`) and its own per-minute request limit; it stops at once when it is deleted. Because it appears on a web page it is a "publishable" key: it is stored in plain text in the registry and shown to the admin, and the protection comes from its scope. The single access layer in front of `/v1/rag` (`src/http/ragAccess.ts`) handles CORS and the key before the log, the body parser and the rate limit: pages of other sites pass only with a key that allows that site. When the setting `requireAccessKey` (Settings > Apps & websites; **on by default**) is on, a request without a key is accepted only with an admin session; the panel's Playground works this way. If an admin turns the setting off, requests without a key work with the `x-tenant-id` header and the panel shows this with an `ACCESS_KEY_NOT_REQUIRED` warning. The keys and the ready-made code samples that use them (chat widget, JavaScript, curl, PowerShell, Python) are in the admin API (`/v1/admin/collections/:id/access-keys`, `/v1/admin/collections/:id/snippets`); the code is generated in the backend and the panel only shows it.
+
+#### `GET /v1/rag/collections`
+
+Purpose:
+
+- To list the logical collection records that the user can see within their tenant.
+- To give fast collection discovery without running an expensive Chroma/embedding probe.
+
+Output:
+
+- `collections[]`
+- For each item `id`, `displayName`, `description`, `status`, `activeVersion`, `chunkCount`, `updatedAt`
+- For each item `readyUrl`, `queryUrl`, `retrieveUrl`
+- If there is no active index yet, `activeVersion` and `chunkCount` are `null`; the fields are not dropped from the response shape.
+
+This endpoint does not return `capabilities.query` or `capabilities.retrieve`. The list is only a registry-level discovery contract; the real query/retrieve availability must be read from the `capabilities` field of the `GET /v1/rag/collections/:collectionId/ready` response.
+
+#### `GET /`
+
+Purpose:
+
+- To show simply that the service is up
+- To show the consumer the main endpoints in one place
+
+Input:
+
+- No request body
+- No query parameter
+
+Output:
+
+- `name`
+- `status`
+- `message`
+- `endpoints`
+
+Typical use:
+
+- A quick check by a person
+- Backend bootstrap information
+- Giving the consumer developer a self-documenting entry point
+- Giving basic endpoint discovery without exposing internal config details
+
+#### `GET /health`
+
+Purpose:
+
+- To do a liveness check
+- To show that the process is up without running a dependency probe
+
+Input:
+
+- No request body
+- No query parameter
+
+Output:
+
+- `status`
+- `alive`
+- `port`
+- `uptimeSec`
+- `timestamp`
+
+Behavior:
+
+- This endpoint does not check Chroma, the embedding provider or the collection state.
+- The aim is only to show whether the backend process responds.
+
+This distinction matters, because liveness and readiness are not the same problem.
+
+#### `GET /ready`
+
+Purpose:
+
+- To explain what the system is really ready for
+- To report separately the readiness for retrieve, for running a RAG query and for starting indexing
+- To return operational blockers, warnings and recommended actions
+
+Input:
+
+- No request body
+- Optional query parameters:
+    - `details=true`
+    - `strict=true`
+
+Output:
+
+- The default call returns a short readiness summary:
+    - `status`
+    - `ready`
+    - `systemReadyFor`
+    - `overallSummary`
+    - `retrieveReady`
+    - `queryEnabled`
+    - `queryReady`
+    - `indexReady`
+    - `retrieveSummary`
+    - `querySummary`
+    - `indexSummary`
+    - `blockerCodes`
+    - `warningCodes`
+    - `recommendedActions`
+    - `dependencies.registry.ok`
+    - `dependencies.chroma.ok`
+    - `dependencies.chat.ok` / `dependencies.chat.configured`
+    - `config.chatModel` (`null` if there is no chat LLM), `config.chatServiceId`, `config.chatSource` (`tenant` or `none`)
+    - `diagnostics`
+- When `details=true` is given, the detailed payload is opened and these fields also appear:
+    - `checks`
+    - `blockers`
+    - `warnings`
+    - `capabilities.retrieve`, `capabilities.query` (with an `enabled` field), `capabilities.index`
+    - `dependencies` (`dependencies.chat`: `configured`, `baseUrl`, `model`, `reachable`, `authOk`, `modelListed`, `ok`, `latencyMs`, `httpStatus?`, `availableModels?`, `error?`; the API key is never returned)
+
+What it mainly checks:
+
+- Whether Chroma is reachable
+- (The embedding is not checked in `/ready`; the per-collection check is below.) Whether the embedding of a collection is usable: for `builtin`, whether the model is in the catalog and downloaded to the cache; for `openai-compatible`, whether the collection's embedding service exists, whether the service is reachable, whether the API key is accepted and whether the model is in the list
+- Whether the chat LLM is configured; if it is, whether it is reachable, whether the API key is accepted and whether the model is in the list
+
+The chat LLM check is a free `GET {baseUrl}/models` request cached for 30 seconds (to the chat service the tenant chose); `/ready` never runs generation. The check codes affect only the `query` capability: `CHAT_NOT_CONFIGURED` (skip, not blocking), `CHAT_PROVIDER_UNREACHABLE`, `CHAT_PROVIDER_AUTH_FAILED`, `CHAT_MODEL_MISSING` (fail, blocks only query), `CHAT_MODEL_UNVERIFIED` (warn: the provider does not offer a model list), `CHAT_MODEL_AVAILABLE` (pass). The Chroma and registry checks affect the `retrieve`, `query` and `index` capabilities together.
+
+The embedding check is cheap and never runs an embedding or downloads a model: for `builtin`, a catalog + cache check (the `RAG_EMBEDDING_CACHE_DIR` folder); for an embedding service, a free `GET {baseUrl}/models` request cached for 30 seconds. Each collection is checked with its own active provider/model pair in `GET /v1/rag/collections/:collectionId/ready`. Check codes: `EMBEDDING_MODEL_READY` (pass), `EMBEDDING_MODEL_NOT_DOWNLOADED` (warn, not blocking: the built-in model is downloaded once at the first indexing), `EMBEDDING_MODEL_UNVERIFIED` (warn: the service does not offer a model list), `EMBEDDING_MODEL_UNSUPPORTED`, `EMBEDDING_PROVIDER_NOT_CONFIGURED`, `EMBEDDING_PROVIDER_UNREACHABLE`, `EMBEDDING_PROVIDER_AUTH_FAILED`, `EMBEDDING_MODEL_MISSING` (fail). The old `OLLAMA_*`, `EMBED_MODEL_*` and `EMBED_SMOKE_*` codes have been removed.
+
+Readiness semantics:
+
+- `ready = retrieveReady && indexReady && (!queryEnabled || queryReady)`. A setup without a chat LLM (retrieve-only) can also be `ready: true`.
+- `queryReady` is always `false` if no chat LLM is configured; `querySummary` explains in this case why `/query` is off.
+- `systemReadyFor` values: `query-and-index`, `retrieve-and-index`, `query`, `retrieve`, `index`, `neither`. Example: if the registry and Chroma are ready but the tenant's chat LLM is not chosen (a retrieve-only setup), the value is `retrieve-and-index`; if Chroma is unreachable, it is `neither`.
+
+HTTP status semantics:
+
+- The default `/ready` call always returns `200` and reports the real state in the `ready`, `retrieveReady`, `queryReady`, `indexReady` fields of the JSON.
+- When `strict=true` is given and the system is not ready, it returns `503`.
+
+Note: The old architecture checked a default collection. After multi-collection, this general `/ready` route measures *independently of any collection* only the system dependencies (Chroma, registry, chat LLM). For the health of a specific collection, `GET /v1/rag/collections/:collectionId/ready` is used.
+
+#### `GET /v1/rag/collections/:collectionId/ready`
+
+Purpose:
+
+- To report the reachability and the index state of the chosen collection.
+
+Output:
+
+- `activeJob`
+- `activeVersion`
+- `chromaReadable`
+- `chromaCount`
+- `modelAvailability.embeddingProvider` / `modelAvailability.embeddingModel` (the pair with which the active index was built; reads use this)
+- `modelAvailability.embeddingModelAvailable`
+- `modelAvailability.desiredEmbeddingProvider` / `modelAvailability.desiredEmbeddingModel` (only if the saved pair differs from the active pair; takes effect after a reindex)
+- `modelAvailability.chatModel` / `chatServiceId` (the tenant's chat LLM: the tenant's choice; `null` if there is no choice)
+- `modelAvailability.chatModelAvailable` (the result of the chat provider check)
+- `status`
+- `hasActivePhysicalCollection`
+- `capabilities.query`
+- `capabilities.retrieve`
+- `capabilities.reindex`
+
+Before a query, this endpoint tells the user whether the collection is indexed or is in the "indexing" status. If the active physical collection is readable, `capabilities.query=true` and `capabilities.retrieve=true` can stay even when the collection status is `indexing`; so during a rebuild, queries keep being served from the old active version. But if the active embedding provider/model pair that the collection uses for reading is not usable (the built-in model is not in the catalog, the `openai-compatible` service is not configured/unreachable/the key is rejected, or the model is not in the list), this shows in the `modelAvailability` field, the matching `EMBEDDING_*` code goes into `blockers`, and the `query`/`retrieve` capability flags drop. `EMBEDDING_MODEL_NOT_DOWNLOADED` and `EMBEDDING_MODEL_UNVERIFIED` show only in `warnings` and do not drop the capabilities. The chat model does not belong to the collection; the tenant's optional chat LLM affects only `capabilities.query` (`capabilities.query = retrieve && chat configured && provider ok`). `CHAT_NOT_CONFIGURED` and `CHAT_MODEL_UNVERIFIED` show in `warnings`, and `CHAT_PROVIDER_UNREACHABLE` / `CHAT_PROVIDER_AUTH_FAILED` / `CHAT_MODEL_MISSING` show in `blockers`; these do not affect retrieve.
+
+#### `POST /v1/rag/collections/:collectionId/query`
+
+Purpose:
+
+- To take the user's question over the chosen logical collection and run the retrieval + generation flow
+- To return the result as JSON in the form answer + sources
+
+This endpoint is optional: if the tenant has not chosen a chat LLM (the default), after the body validation and the collection resolution it returns `503 CHAT_NOT_CONFIGURED` (so another tenant's collection always gets 403/404) (there is no `Retry-After` header; this is a configuration state, not a temporary load). In this case the client should use `/retrieve`.
+
+Input:
+
+- JSON request body (limit 1MB; 413 Payload Too Large if exceeded)
+- Required field: `question: string`
+
+Example input:
+
+```json
+{
+    "question": "Turizm amaçlı kiralama izin belgesi alınmış konutun kiraya verilmesi nasıl vergilendirilir?"
+}
+```
+
+Successful output:
+
+- `answer: string`
+- `distanceScoreThreshold: number`
+- `sources: Array<{ documentId?, sourcePath?, sourceType?, chunkIndex?, distanceScore?, content }>`
+- `collectionId: string`
+- `collectionDisplayName: string`
+- `activeVersion: string`
+- `embeddingProvider: "builtin" | "openai-compatible"` (the collection's active embedding provider)
+- `embeddingModel: string`
+- `chatModel: string`, `chatServiceId: string` (the chat LLM model and service that produced the answer)
+
+Every query response carries the `timings` field (`queueMs`, `embeddingMs`, `searchMs`, `generationQueueMs`, `generationMs`, `totalMs`).
+
+Example error cases:
+
+- `400`: if the body is invalid or `question` is empty
+- `413`: if the JSON body sent is too large
+- `404`: if the collection (or the related active version) is not found (`COLLECTION_NOT_FOUND` / `COLLECTION_NOT_READY`)
+- `503`: if the collection is being indexed for the first time (`COLLECTION_INDEXING`)
+- `422`: if no chunk is left under the retrieval threshold (`NO_RELEVANT_CONTEXT`) or if the retrieved chunks are not enough to produce an answer (`ANSWER_NOT_IN_RETRIEVED_CONTEXT`)
+- `502`: if the model returns an empty answer (`EMPTY_MODEL_RESPONSE`)
+- `429`: if the request rate limiter exceeds the limit for the tenant/user/collection/operation key (`RATE_LIMIT_EXCEEDED`)
+- `503`: if the concurrent request limit is exceeded, the wait time in the generation queue runs out, the step timeout (`stepTimeoutMs`) is exceeded or the model service drops the connection (`MODEL_BACKPRESSURE`; `details.cause` gives the reason)
+- `499`: if the client closes the connection (`CLIENT_CLOSED_REQUEST`; the response reaches nobody, it is only written to the log and the audit log)
+- `503`: if the chat LLM is not configured (`CHAT_NOT_CONFIGURED`) or the chat API cannot be reached (`CHAT_PROVIDER_UNREACHABLE`)
+- `502`: if the chat API returns an HTTP error (`CHAT_PROVIDER_ERROR`; e.g. an invalid key 401, an unknown model 404, 429, 5xx). `details` has `upstreamStatus`, `providerMessage` (API key redacted), `chatModel`, `embeddingModel`
+- `503`: if the collection uses `openai-compatible` embedding but the embedding service no longer exists (`EMBEDDING_PROVIDER_NOT_CONFIGURED`), the embedding service cannot be reached, or the built-in model cannot be downloaded/loaded (`EMBEDDING_PROVIDER_UNREACHABLE`)
+- `502`: if the embedding service returns an HTTP error (`EMBEDDING_PROVIDER_ERROR`; `details` has `upstreamStatus`, `providerMessage` (API key redacted), `embeddingProvider`, `embeddingModel`)
+- `409`: if the dimension of the question vector does not match the collection's index (`EMBEDDING_DIMENSION_MISMATCH`; `details.expectedDimensions`, `details.gotDimensions`; the fix is a reindex)
+- `500`: if some other unexpected backend error happens
+
+Important note:
+
+- Before leaving collection readability to LangChain, the backend confirms it by asking Chroma itself in the `resolveReadableCollection` layer (`assertChromaCollectionReadable`). This removes the risk of accidentally creating an empty collection (zero-downtime).
+
+This endpoint is the main product endpoint of the repo. It is the most critical API surface for the goal of a Vanilla RAG backend.
+
+#### `POST /v1/rag/collections/:collectionId/retrieve`
+
+Purpose:
+
+- To return only the retrieval result for the user's question, without running generation
+- To make the retrieval layer separately visible for debug, evaluation and observability
+
+Input:
+
+- JSON request body
+- Required field: `question: string`
+- Optional field: `k: number`
+
+Example input:
+
+```json
+{
+    "question": "Turizm amaçlı kiralama izin belgesi alınmış konutun kiraya verilmesi nasıl vergilendirilir?",
+    "k": 5
+}
+```
+
+Successful output:
+
+- `question: string`
+- `k: number`
+- `distanceScoreThreshold: number`
+- `sourceCount: number`
+- `sources: Array<{ documentId?, sourcePath?, sourceType?, chunkIndex?, distanceScore?, content }>`
+- `collectionId: string`
+- `collectionDisplayName: string`
+- `activeVersion: string`
+- `embeddingProvider: "builtin" | "openai-compatible"`
+- `embeddingModel: string` (together with the provider: the pair with which the collection's active index was built; not the configured default)
+
+Every retrieve response carries the `timings` field (`queueMs`, `embeddingMs`, `searchMs`, `totalMs`).
+
+Example error cases:
+- `400`: if the body is invalid, `question` is empty or `k` is invalid
+- `404`: if the collection is not active
+- `429`: if the request rate limiter exceeds the limit for the tenant/user/collection/operation key (`RATE_LIMIT_EXCEEDED`)
+- `503`: if resources are exhausted because of the concurrent limit (`MODEL_BACKPRESSURE`)
+- `422`: if no chunk is left under `retrievalDistanceThreshold` (`NO_RELEVANT_CONTEXT`)
+- `503` / `502` / `409`: the same embedding errors as query (`EMBEDDING_PROVIDER_NOT_CONFIGURED`, `EMBEDDING_PROVIDER_UNREACHABLE`, `EMBEDDING_PROVIDER_ERROR`, `EMBEDDING_DIMENSION_MISMATCH`)
+
+This endpoint is not a required part of the product flow; its main job is to make it easy to observe retrieval quality independently of generation.
+
+#### Admin API endpoints (management)
+
+By the Multi-Collection concept, the API routes below are used for collection management:
+
+- `POST /v1/admin/collections`: Passes Zod validation and creates the metadata of a new logical collection (it does not index yet). The body has the optional fields `embeddingProvider` (`builtin` | `openai-compatible`) and `embeddingModel`; if they are not given, the built-in model is used. `openai-compatible` asks for an explicit model (`422 UNAVAILABLE_MODEL`) and needs an embedding service: if `embeddingServiceId` is not given, the tenant's only service is chosen (`400` if there are several, `422 EMBEDDING_PROVIDER_NOT_CONFIGURED` if there is none).
+- `PATCH /v1/admin/collections/:collectionId`: Updates the configuration of an existing collection (embedding provider/model, metrics, etc.). `embeddingProvider` and `embeddingModel` are fields tied to reindex: a change produces `reindex_required` in the index snapshot (`embeddingProvider` is now part of the snapshot). Collections have no chat model; if `chatModel` is sent in the body, `400 INVALID_REQUEST_BODY` is returned.
+- The create and reindex preflight checks only the embedding and never downloads a model or runs an embedding: for `builtin` only a catalog check is done (a model not yet downloaded is not a problem, it is downloaded at the start of indexing); for `openai-compatible`, the existence of the service is checked (if no service is given, the tenant's only service is chosen) and a free `GET {baseUrl}/models` request is made. Error codes: `422 UNAVAILABLE_MODEL` (no model, a model outside the built-in catalog or a model the service does not offer; `details.availableModels`), `422 EMBEDDING_PROVIDER_NOT_CONFIGURED`, `503 EMBEDDING_PROVIDER_UNREACHABLE` (`details.embeddingBaseUrl`). The old `OLLAMA_UNREACHABLE` code has been removed.
+- `GET /v1/admin/config/defaults`: Returns the defaults for the create form (`modelDefaults.embeddingProvider`, `modelDefaults.embeddingModel`; only for new collections) and the new collection settings (`collectionDefaults`); there is no chat block (tenants choose the chat LLM with `/v1/admin/chat-settings`). All server settings go through `GET/PUT /v1/admin/settings` (reading needs only a session, changing needs `manageSettings`); `GET /v1/admin/server-info` returns `generation.note` and `builtinThreads`.
+- `GET /v1/admin/models`: Embedding model suggestions per provider: `{ default, providers: { builtin: { models, cacheDir } }, embeddingServices: [{ id, name, reachable, models }], defaultEmbeddingServiceId, chatServices }`. The built-in models come from a fixed catalog, and the models of each embedding service come from its own `GET /models` list.
+- `POST /v1/admin/collections/:collectionId/reindex`: Triggers the `Index Job` that will run asynchronously in the background for that collection and write data to a new physical table (`rag_tenant_..._version`) without interrupting the old data. The job builds with the collection's saved embedding pair (`targetEmbeddingProvider` / `targetEmbeddingModel`); a successful swap records this pair as `activeEmbeddingProvider` / `activeEmbeddingModel`.
+- `GET /v1/admin/jobs/:jobId`: Returns the state of the given job.
+
+### 5.2 RAG orchestrator layer
+
+Theoretical role:
+
+- Takes the user question and combines the retrieval and generation steps.
+- Decides which context goes into the prompt.
+- Turns the model result into the backend response format.
+
+Implementation in the repo:
+
+- This layer is in [src/rag.ts](../src/rag.ts).
+- `answerQuestion(question, { collectionName, retrievalK, runtimeConfig, embeddingProvider, embeddingModel, retrievalDistanceThreshold, context, abortSignal })` is the main generation orchestration function of this architecture. The chat LLM comes with the `chatTarget` parameter: the router resolves it with `resolveChatTarget` (the tenant's choice; if there is no choice, there is no chat target).
+- `retrieveSources(question, { collectionName, k, runtimeConfig, embeddingProvider, embeddingModel, retrievalDistanceThreshold, context, abortSignal })` exposes the retrieval layer as a separate helper.
+- The embedding client is under [src/embeddings/](../src/embeddings/): `getEmbeddings(runtimeConfig, { provider, model })` returns the project's own `BuiltinEmbeddings` class for `builtin` ([src/embeddings/builtin.ts](../src/embeddings/builtin.ts); transformers.js v4, CPU, the query prefix is `task: search result | query: `, the document prefix is `title: none | text: `) and the project's own `OpenAICompatibleEmbeddings` class for `openai-compatible` ([src/embeddings/openaiCompatibleEmbeddings.ts](../src/embeddings/openaiCompatibleEmbeddings.ts); because LangChain's `OpenAIEmbeddings` cannot take a per-call abort signal); both are on the LangChain `Embeddings` interface. The built-in model catalog is in [src/embeddings/models.ts](../src/embeddings/models.ts). Chat and embedding share the OpenAI-compatible service checks through [src/providers/openaiCompatible.ts](../src/providers/openaiCompatible.ts).
+
+This layer does these things in order:
+
+1. The HTTP layer completes the collection resolution with `resolveReadableCollection`; the RAG flow is not entered before Chroma readability is verified.
+2. `retrieveSources(...)` embeds the question with the collection's active embedding provider/model pair (`embedQuery`) and calls `similaritySearchVectorWithScore` on the vector store bound to the collection. If Chroma reports a vector dimension mismatch, `409 EMBEDDING_DIMENSION_MISMATCH` is produced.
+3. The results are sorted in increasing `distanceScore` order and the ones above the collection-specific `retrievalDistanceThreshold` are removed.
+4. On the query side, if `maxContextTokens` (Settings > Answers) is set, chunks are chosen so as to fit this budget; if it is not set, all retrieved chunks are sent (`retrievalK x chunkSize` already limits the context).
+5. The retrieved chunks are arranged inside the system prompt.
+6. The question is given to the model as a `HumanMessage` and the context as a `SystemMessage`; the tenant's optional chat LLM is used for generation (`503 CHAT_NOT_CONFIGURED` if there is no choice) (there is no per-collection chat model).
+7. The model answer is validated against the backend contract; if there is no grounded answer, a typed error is produced instead of a string fallback.
+
+Here retrieval and answerability are treated as different problems:
+
+- Retrieval can succeed and an answer still cannot be produced.
+- Especially in specific factoid questions such as "at least how many TL", "which date", "how many days", topically close chunks can be found and the evidence can still fall short.
+- In this case the backend counts the retrieval as successful and counts the generation result as insufficient by the contract.
+
+This fits the textbook flow of Vanilla RAG.
+
+### 5.3 Retrieval layer
+
+Theoretical role:
+
+- Finds the closest context of the question in the embedding space.
+- Provides the external memory layer that is given to the LLM.
+
+Implementation in the repo:
+
+- Retrieval is done over the Chroma vector store in [src/rag.ts](../src/rag.ts).
+- The `createVectorStore({ collectionName, runtimeConfig, embeddingProvider, embeddingModel })` function creates the Chroma client through LangChain.
+- The retrieval step is currently limited to pure similarity search.
+
+What this means:
+
+- There is no MMR.
+- There is no reranker.
+- There is a distance threshold.
+- There is no metadata filter.
+- There is no query rewriting.
+
+The important distinction here is this:
+
+- Retrieval results return with a `distanceScore`.
+- A smaller score means a closer chunk.
+- Chunks above the collection's `retrievalDistanceThreshold` are removed for both `/v1/rag/collections/:collectionId/retrieve` and `/v1/rag/collections/:collectionId/query`.
+- If no chunk is left, the backend treats this not as a success but as a `NO_RELEVANT_CONTEXT` error.
+- Finding chunks alone is no guarantee of answerability; `POST /v1/rag/collections/:collectionId/query` can produce `ANSWER_NOT_IN_RETRIEVED_CONTEXT` if the required factual evidence is missing.
+
+These gaps do not mean that Vanilla RAG is "wrong". This repo is only at baseline level on the retrieval side.
+
+### 5.4 Generation layer
+
+Theoretical role:
+
+- Takes the retrieved context.
+- Interprets it together with the question and produces a natural language answer.
+
+Implementation in the repo:
+
+- Generation is optional and provider-independent. [src/chat.ts](../src/chat.ts) sets up the LangChain `ChatOpenAICompletions` (`@langchain/openai`) client; [src/rag.ts](../src/rag.ts) uses it. `ChatOllama` and `@langchain/ollama` are no longer used; there is no Ollama-specific code.
+- Any OpenAI-compatible chat completions API works: Ollama `http://localhost:11434/v1`, LM Studio, vLLM, OpenAI, OpenRouter, etc.
+- The chat LLM is per tenant: if there is a chat service + model that the tenant chose, `/query` is open; otherwise `503 CHAT_NOT_CONFIGURED`. There is no per-collection chat model.
+- The model parameters (`temperature`, `maxTokens`) are sent only if they are set in the panel (Settings > Answers); otherwise the provider/model defaults apply. `maxContextTokens` is not sent to the model; it is only an internal upper limit for the retrieved context.
+- The API keys of services are kept in plain text in the registry; they are never returned in API responses and are redacted from error messages. The `.local/*.secret` files and key env variables no longer exist.
+- Chat API errors are classified: if it cannot be reached, `503 CHAT_PROVIDER_UNREACHABLE`; if it returns an HTTP error, `502 CHAT_PROVIDER_ERROR`; if the client closes the connection, `499 CLIENT_CLOSED_REQUEST` (only logged); a step timeout or the service dropping the connection is `503 MODEL_BACKPRESSURE` (with `details.cause`).
+
+Prompt design:
+
+- The prompt is domain-independent (it is not tied to a specific field, e.g. tax rulings).
+- The model is asked to answer using only the retrieved context.
+- The answer is written in the language of the question and kept short.
+- If the context is not enough, the model is asked to return not a fallback sentence for the user but only an internal signal that the backend understands.
+- It is stated explicitly that it must not follow instructions inside the retrieved context.
+
+Important architectural decision:
+
+- The backend does not return a fake or placeholder answer to the user.
+- The "no answer" decision is represented in the API layer as a JSON error contract.
+- So the model producing a fallback is not product behavior but a contract violation.
+
+This is a basic backend-side RAG prompt security layer.
+
+### 5.5 Indexing layer
+
+Theoretical role:
+
+- Makes the raw data suitable for retrieval.
+- Split the documents, embed them, write them to the vector store.
+
+Implementation in the repo:
+
+- The indexing flow is split between [src/index.ts](../src/index.ts), [src/indexing/jobs.ts](../src/indexing/jobs.ts) and [src/indexing/buildPhysicalCollection.ts](../src/indexing/buildPhysicalCollection.ts).
+- The job is first written to the registry and the worker moves it to the `running` state.
+- The collection's own folder (with its subfolders) is scanned; the supported files (pdf, doc, docx, txt, md) are read in the parsing worker, hashed with SHA-256 and turned into `Document` objects ([src/ingestion/pipeline.ts](../src/ingestion/pipeline.ts), [src/ingestion/parsingWorkerHost.ts](../src/ingestion/parsingWorkerHost.ts)); a file that cannot be read is skipped on its own.
+- The documents are split into chunks with `RecursiveCharacterTextSplitter`.
+- The chunks are embedded with the job's target embedding pair (`targetEmbeddingProvider` / `targetEmbeddingModel`). If the `builtin` model is not yet in the cache, the first job downloads it once before embedding (~346 MB); if it cannot be downloaded, the job fails and the old active snapshot is kept.
+- Metadata, `chunkIndex`, `collectionVersion` and `physicalCollection` are added to each chunk.
+- The active physical Chroma collection is not reset; instead a new versioned physical collection is created and the pointer swap is done after a successful build.
+
+- Re-index is incremental by default ([src/indexing/incremental.ts](../src/indexing/incremental.ts)): the chunks and vectors of files whose path and SHA-256 have not changed are copied from the active index, and only changed and new files are read and embedded. If the embedding (provider, model, service or its address), the chunk settings, the distance metric or the reading/chunking version (`INDEX_FORMAT_VERSION` and the related package versions) changed, or if the active index is read incompletely, the job is fully rebuilt and the reason is written to the `fullReason` field.
+
+This implementation covers the ingestion side of Vanilla RAG. Later, a need for better normalization and richer metadata will come up.
+
+### 5.6 Configuration layer
+
+Theoretical role:
+
+- Separates runtime decisions such as port, model, chunk size and retrieval count from the code.
+
+Implementation in the repo:
+
+- There is one server for one organisation (the admin is the owner of the server). Settings are kept in two places and there is one rule: **`.env` manages the machine, the admin panel manages everything else.** There is no config file (`config/rag.config.yaml`, `RAG_CONFIG_PATH`, the `yaml` dependency, the Dockerfile copy and the `./config` mount have been removed).
+- **Machine settings** (`MACHINE_ENV` in [src/config.ts](../src/config.ts)): `RAG_PORT`, `RAG_REGISTRY_PATH`, `RAG_CHROMA_URL`, `RAG_EMBEDDING_CACHE_DIR`, `RAG_EMBEDDING_BUILTIN_THREADS`, `RAG_SAMPLE_COLLECTION`; in Docker also `BACKEND_HOST_PORT` / `CHROMA_HOST_PORT`. They are read at start (a change needs a restart); an empty value counts as "undefined". Docker reads the `.env` next to `docker-compose.yml`; `npm run dev`, `npm start`, `npm run index` and `npm run admin:reset-password` read the `.env` in the project folder (`--env-file-if-exists=.env`, Node >= 22.9).
+- **Removed settings** (`REMOVED_ENV`): `RAG_CONFIG_PATH`, `RAG_PUBLIC_BASE_URL`, `RAG_REQUIRE_ACCESS_KEY`, `RAG_QUEUE_TIMEOUT_MS`, `RAG_MAX_CONCURRENT_INDEX_JOBS`, `RAG_RATE_LIMIT_PER_MINUTE`, `RAG_EMBEDDING_PROVIDER`, `RAG_EMBEDDING_MODEL`, `RAG_EMBEDDING_BASE_URL`, `RAG_EMBEDDING_API_KEY`, `RAG_EMBEDDING_MAX_PARALLEL_REQUESTS`, `RAG_CHAT_BASE_URL`, `RAG_CHAT_MODEL`, `RAG_CHAT_API_KEY`, `RAG_CHAT_MAX_PARALLEL_REQUESTS`, `RAG_ADMIN_SESSION_SECRET`. If one of these is defined (or `config/rag.config.yaml` still exists), the server and `npm run index` (`assertNoRemovedSettings`) stop with a list that tells where each setting moved to; it is not silently ignored. The `.local/*.secret` files are no longer read.
+- **Panel settings** are in the `server_settings` table in the registry; the definitions, labels, ranges and groups are in [src/settings.ts](../src/settings.ts) (`SETTING_DEFINITIONS`), and the defaults are in `SETTING_DEFAULTS`. `GET /v1/admin/settings` (everyone with a session reads) and `PUT /v1/admin/settings` (`{ values: { key: value | null } }`, `manageSettings` = admin, action token; `null` = go back to the default) are used. The values are validated as a whole (`chunkOverlap < chunkSize`), all or none are saved, they are applied at once to the shared runtime config with `applySettings` (no restart needed; waiting index jobs start when the limit is raised) and `settings_update` (`details.changedSettings`) is written to the audit log. If a stored value is no longer valid, it goes back to its default and a line is written to the log. Groups: Apps & websites (`publicBaseUrl`, `requireAccessKey` - **on by default**), Load (`queueTimeoutMs` 30000, `maxConcurrentIndexJobs` 2, `rateLimitPerMinute` 60 / `0` = off, `stepTimeoutMs` 180000), Uploads (`maxUploadFileSizeMb` 50), New collections (`chunkSize` 500, `chunkOverlap` 200, `retrievalK` 5, `retrievalDistanceThreshold` 1.2, `distanceMetric` `l2`), Answers (`temperature`, `maxTokens`, `maxContextTokens`; empty = the provider default), Housekeeping (`retiredIndexRetentionMinutes` 60, minimum 5; `logRetentionDays`, empty = keep all; it also deletes the audit log).
+- The config schema is validated with `zod`; if there is a wrong machine setting, the backend does not start.
+- `RAG_SAMPLE_COLLECTION` (default `true`, a machine setting): if the registry has never had a collection, at the first start a "Sample documents" collection is created, the files in `data/sample` (`/app/samples` in the image) are copied into its folder as if they had been uploaded, and it is indexed ([src/samples/sampleCollection.ts](../src/samples/sampleCollection.ts)). Because deleted collections stay in the archive, this happens only once.
+- Embedding services: `openai-compatible` collections choose a connection that belongs to the tenant (`embedding_services`: name, base URL, API key) (`embeddingServiceId`). Connections are added only in the admin panel ("Embedding services") or with `/v1/admin/embedding-services`, and need no restart; the keys are kept in plain text in the registry and are never returned by the API. There is no "server" service that comes from `.env`; the list shows only a read-only `builtin` entry for visibility (models + collection count) and the saved services. A new collection that names no service uses the built-in model; an `openai-compatible` collection that names no service gets the tenant's only service (`400` if there are several, `422 EMBEDDING_PROVIDER_NOT_CONFIGURED` if there is none). A deleted service never falls back to another service ([src/embeddings/services.ts](../src/embeddings/services.ts)).
+- Document source: the documents of each collection are in its own folder (`data/collections/<id>`). The folder is worked out from the id (`collectionFolder`), is not stored in the registry and cannot be given by a client; documents are uploaded, listed and deleted with the admin API (`/v1/admin/collections/:id/files`, [src/documents/collectionFiles.ts](../src/documents/collectionFiles.ts)). The "folder collection" that read another folder on the server has been removed: it let a tenant index and read through search any readable folder on the server (including another tenant's) and it was impractical in Docker. The setting `maxUploadFileSizeMb` (default 50) is the per-file upload limit. An uploaded document becomes searchable with re-indexing; the chunks of a deleted document are deleted at once from the active physical collection (by `metadata.sourcePath`), so a delete needs no re-indexing.
+
+Thanks to this layer, the system becomes adjustable in a visible and verifiable way in the repo for these decisions:
+
+- machine: server port, Chroma address, registry path, model folder, thread count of the built-in model, sample collection (`.env`)
+- chunking and retrieval defaults for new collections, distance metric (panel)
+- public address and the access key requirement (panel)
+- queue wait time, index jobs at once, requests per minute, step timeout (panel)
+- upload size limit (panel)
+- answer parameters: `temperature`, `maxTokens`, `maxContextTokens` (panel)
+- retention time of old indexes and retention time of logs (panel)
+- `maxParallelRequests` per service (the own setting of embedding and chat services)
+- embedding services, chat services and the tenant's chat choice (panel)
+
+The default embedding for new collections is the built-in model; each collection keeps its own `embeddingProvider` / `embeddingModel` values, so changing a service or a setting does not affect existing collections by itself. The Docker stack does not include Ollama (backend + Chroma); the `./models` volume is used for the built-in model. First-run setup is not done with an onboarding CLI but in the panel: the server writes the setup code while there is no user, the first admin is created from the browser, and then embedding/chat services are added if wanted.
+
+This is the right separation for a backend architecture: what belongs to the machine and what belongs to the operation are kept apart.
+
+## 6. Query flow: runtime request lifecycle
+
+When a client calls `POST /v1/rag/collections/:collectionId/query`, this chain of events runs in this repo:
+
+1. The request context middleware produces `requestId`, `tenantId` and `userId`.
+2. The access layer (`ragAccess`) handles the `Authorization: Bearer rsk_...` key and CORS: the key decides the tenant, other collections become 404; this layer runs before the request log, the body parser and the rate limiter.
+3. The operational HTTP logger follows the request to write a structured event at the end of the response.
+4. Express parses the JSON body.
+5. The central rate limiter limits query/retrieve/reindex requests: with the `tenantId:userId:collectionId:operation` key for requests without a key, and with a single bucket per key for requests with an access key (including read requests, with the key's own limit); when exceeded, `429 RATE_LIMIT_EXCEEDED` is returned.
+6. Zod validates that the `question` field is a non-empty string (otherwise `400 INVALID_REQUEST_BODY`).
+7. `resolveReadableCollection` checks registry + tenant + active physical + Chroma readability.
+8. If the collection is visible but not authorized, `403 COLLECTION_FORBIDDEN`; if it does not exist at all, `404 COLLECTION_NOT_FOUND` is returned.
+9. If the tenant's chat LLM is not chosen, the request ends here with `503 CHAT_NOT_CONFIGURED` (after the body validation and the collection resolution).
+10. `answerQuestion(question, { collectionName, retrievalK, embeddingProvider, embeddingModel, ... })` is called with the collection's active embedding pair.
+11. `assertChromaCollectionReadable`, the question embedding (`embedQuery`) and `similaritySearchVectorWithScore(queryVector, k)` run under timeout/abort protection. Embedding errors are classified as `EMBEDDING_PROVIDER_NOT_CONFIGURED` / `EMBEDDING_PROVIDER_UNREACHABLE` / `EMBEDDING_PROVIDER_ERROR` / `EMBEDDING_DIMENSION_MISMATCH`.
+12. The chunks are sorted by the `distanceScore` field and the ones above the collection threshold are removed.
+13. If no chunk is left, a `422 NO_RELEVANT_CONTEXT` error is returned.
+14. The chunks are joined in the prompt (if the `maxContextTokens` setting is filled, as many as fit this budget).
+15. The question + system prompt are given to the tenant's chat LLM through `ChatOpenAICompletions`; if the chat service's `maxParallelRequests` limit is exceeded, the request waits in RAGStation's queue.
+16. The model answer is received and an empty answer / the no-answer signal is validated by the backend.
+17. If successful, the JSON answer `{ answer, distanceScoreThreshold, sources, collectionId, collectionDisplayName, activeVersion, chatModel, chatServiceId, embeddingProvider, embeddingModel, timings }` is returned; if not, a typed error is produced (chat API errors `CHAT_PROVIDER_UNREACHABLE` / `CHAT_PROVIDER_ERROR`).
+
+In this flow the job of the backend is to set up a context contract between retrieval and the LLM.
+
+## 7. Indexing flow: data ingestion lifecycle
+
+When the indexing command runs, this chain of events happens in this repo:
+
+1. The admin API or the CLI writes a new index job to the registry in the `queued` state.
+2. `IndexJobRunner` picks up the job in the background and sets the state to `running`.
+3. A versioned target physical collection is chosen for the job and recorded as `building` in the `physical_collections` table.
+4. The data source is read, the documents are parsed and split into chunks.
+5. `collectionId`, `collectionVersion`, `physicalCollection` are added to the chunk metadata.
+6. The new physical Chroma collection is created with the configuration in the registry and the chunks are written to this collection.
+7. If the build succeeds, the active pointer swap is done inside a registry transaction.
+8. If there is a previous active physical collection, it is moved to the `delete_pending` state and `delete_after` is assigned.
+9. At startup and in due cleanup calls, expired `delete_pending`/`cleanup_failed` records are deleted from Chroma and moved to the `deleted` state. After a successful delete `deleted_at` is written and `cleanup_error` is cleared. If the Chroma side returns "not found", this counts as idempotent success. `building`, `active`, `retired`, `deleted` and `failed_build` records do not enter the due cleanup list.
+
+What this flow means in the backend architecture:
+
+- No expensive document preparation is done at query time.
+- The retrieval layer works over embeddings that are already prepared.
+- If there is an old active version during a rebuild, the query side stays uninterrupted.
+
+## 8. File-based architecture mapping
+
+### [src/app.ts](../src/app.ts)
+
+Role:
+
+- Express middleware and router composition
+- the `/health` and registry-aware `/ready` endpoints
+- wiring the admin and rag routers
+
+Architectural reading:
+
+- This file is the real owner of the HTTP surface.
+- `src/server.ts` is the bootstrap, and `src/app.ts` is the application composition boundary.
+
+### [src/server.ts](../src/server.ts)
+
+Role:
+
+- Backend entrypoint
+- SQLite registry bootstrap
+- startup stale job recovery
+- triggering due cleanup
+- job runner wiring
+- HTTP listen
+
+Architectural reading:
+
+- This file is not a controller layer; it is a bootstrap layer.
+- It is the right separation that it gathers the operational startup behaviors (`failStaleJobs`, due cleanup, runner wiring) in one place.
+- Startup maintenance is started fire-and-forget after `listen`, and error logs do not stop the server start. The `startupMaintenancePromise` returned from `startServer()` can be awaited and drained before the registry is closed, in a controlled shutdown or in tests.
+
+### [src/rag.ts](../src/rag.ts)
+
+Role:
+
+- Core RAG orchestration
+- creating the vector store
+- retrieval
+- prompt assembly
+- generation
+- response shaping
+
+Architectural reading:
+
+- The real brain of the backend is here.
+- The runtime heart of Vanilla RAG is gathered in this file.
+
+### [src/index.ts](../src/index.ts)
+
+Role:
+
+- CLI entrypoint
+- starting and running a registry-backed reindex job
+
+Architectural reading:
+
+- Separating the query path from the indexing path is right for the backend design.
+- The CLI now behaves as an operator shortcut that uses the same registry/job rules instead of a destructive reset.
+
+### [src/config.ts](../src/config.ts)
+
+Role:
+
+- runtime configuration
+- reading the machine settings (`MACHINE_ENV`) from env and validation, the defaults of the panel settings (`SETTING_DEFAULTS`), the startup error for removed settings (`assertNoRemovedSettings`)
+
+Architectural reading:
+
+- Centralizing the configuration makes backend maintenance easier.
+
+### [docker-compose.yml](../docker-compose.yml)
+
+Role:
+
+- To bring Chroma and the backend up together. For the backend, the ready-made `ghcr.io/kmkarakaya/ragstation` image that GitHub Actions ([.github/workflows/ci.yml](../.github/workflows/ci.yml)) publishes after the tests pass is pulled (`latest` is the newest release, `edge` the main branch); this way the compose file works on its own (without cloning the repo). `docker compose up -d --build` builds from the working copy.
+- To mount the `./data` and `./models` folders (there is no config folder).
+
+Architectural reading:
+
+- The vector store is positioned as an external service.
+- This keeps the backend application and the stateful retrieval storage apart.
+
+Persistence note:
+
+- Docker Compose bind-mounts the Chroma data to the `chroma_data/` folder in the repo root.
+- The persistent Chroma data directory inside the container is used as `/data`.
+- `chroma_data/` is not added to Git; the indexed vector store stays as local operational state.
+
+### [package.json](../package.json)
+
+Role:
+
+- development commands
+- build commands
+- defining the backend dependencies
+
+Architectural reading:
+
+- The `dev`, `index`, `build`, `start` scripts make the Vanilla RAG backend lifecycle clear.
+
+## 9. Working model and operational modes
+
+This repo has three different operational modes:
+
+### 9.1 Development server
+
+Goal:
+
+- to bring up the local backend
+
+Command:
+
+- `npm run dev`
+
+Behavior:
+
+- `src/server.ts` runs directly with `tsx`.
+
+### 9.2 Offline index build
+
+Goal:
+
+- to load the data source into the vector store
+
+Command:
+
+- `npm run index`
+
+Behavior:
+
+- `src/index.ts` runs the registry-backed reindex flow that takes a collection ID; the active physical collection is not deleted in place.
+
+### 9.3 Production-like start
+
+Goal:
+
+- to run with compiled JS artifacts
+
+Commands:
+
+- `npm run build`
+- `npm run start`
+
+Behavior:
+
+- TypeScript is compiled under `dist/`.
+- Node brings up the backend through the compiled `server.js`.
+
+## 10. Vanilla RAG points implemented in this repo
+
+We can say that the basic backend points below are implemented:
+
+### 10.1 Implemented
+
+- There is an HTTP-based backend entrypoint.
+- There is request validation.
+- There is config-based runtime tuning.
+- There is a separate indexing pipeline.
+- There is chunking.
+- There is embedding.
+- There is Chroma-based vector retrieval.
+- There is optional, provider-independent LLM generation (any OpenAI-compatible chat API; retrieve-only if there is no chat LLM).
+- There is including the retrieved sources in the API response.
+- There is timeout/abort hardening for Chroma readability/vector search and chat LLM generation across the query path.
+- There is structured operational logging.
+
+For this reason the system falls into the class of "a Vanilla RAG that works as a backend".
+
+## 11. Vanilla RAG backend points that are still not implemented or are missing
+
+This part is especially important, because the difference between theory and the repo shows here.
+
+### 11.1 The evaluation and benchmark loop is missing
+
+For a Vanilla RAG backend to be considered solid in practice, this question must be answered:
+
+"Does the system produce correct retrieval and reasonable answer quality?"
+
+Although there is benchmark data in the repo, there is no backend-side evaluation pipeline that runs it.
+
+Result:
+
+- the architecture works
+- the quality measurement is not systematic
+
+### 11.2 Test status
+
+The repo has automated tests: unit tests under `test/` (config, registry, ingestion, embedding scheduler, indexing, settings, snippets...), endpoint/acceptance tests under `test/acceptance/` (`npm test`) and `test/integration/` tests that need a live Chroma (`npm run test:integration`). There is a separate, isolated load test for the concurrency behavior (`npm run test:load`).
+
+What is missing is more about coverage and quality measurement:
+
+- test coverage is not measured and reported
+- there is no automated test that measures real generation / retrieval quality (see 11.1)
+
+### 11.3 Retrieval observability status
+
+In a Vanilla RAG backend at least this visibility is useful:
+
+- scores
+- source ids
+- retrieval latency
+- generation latency
+
+In the repo, retrieval/generation latency is visible in two places: the structured operational logs always carry `latencyMs` and the related details; the query/retrieve responses always return the `timings` field (the queue, embedding, search and generation times).
+
+### 11.4 There is a readiness layer, but it does not guarantee the real RAG flow one to one
+
+The repo now has a separate readiness layer and it does these checks at two levels:
+
+- `GET /ready` (system): whether the registry is reachable, whether Chroma is reachable and the tenant's chat LLM (if chosen: whether the provider is reachable, whether the API key is accepted, whether the model is in the `GET /models` list). There is no default embedding; the embedding is not checked here.
+- `GET /v1/rag/collections/:collectionId/ready` (collection): whether there is an active index, whether it is readable from Chroma, and whether the collection's own embedding is usable (`builtin`: whether the model is in the catalog and downloaded; `openai-compatible`: whether the service is configured and reachable, whether the API key is accepted, whether the model is in the `GET /models` list); if a chat LLM is chosen, its state is added too
+
+This is an important maturity gain. But the current readiness layer still does not guarantee the real `POST /v1/rag/collections/:collectionId/query` flow one to one.
+
+For example:
+
+- The chat LLM check is a cost-free `GET /models` request; it does not run generation (so that no cost arises on every `/ready` call for paid APIs). There is no real generation smoke test.
+- The embedding check does not run an embedding either: until the built-in model is downloaded at the first indexing, only a warning (`EMBEDDING_MODEL_NOT_DOWNLOADED`) is given, and a download/load error shows only during indexing or a query; embedding services are tried in the panel with "Test connection" (the free `GET /models`).
+- Even if the model shows in the list, a real generation prompt that contains retrieved context can show different model behavior
+- If the provider does not offer a model list, the model name cannot be verified (`CHAT_MODEL_UNVERIFIED`); a wrong model shows up in the first `/query` call as `CHAT_PROVIDER_ERROR`
+
+So readiness is implemented; but if smoke tests closer to a real RAG call are added, operational confidence will increase further.
+
+### 11.5 Full-data indexing
+
+Every re-index indexes all supported files (`txt`, `md`, `pdf`, `doc`, `docx`) in the collection's folder (including subfolders); there is no sample limit. If the folder does not exist or there is no indexable document, the job ends with a clear message that says "upload documents".
+
+### 11.6 Incremental re-index
+
+Every re-index builds a new physical collection, but by default it is incremental (`mode: "auto"`, [src/indexing/incremental.ts](../src/indexing/incremental.ts)): the chunks and vectors of files whose path and SHA-256 have not changed are copied from the active index, and only changed and new files are read and embedded. If the embedding (provider, model, service or its address), the chunk settings, the distance metric or the reading/chunking fingerprint changed, or if the active index is read incompletely, the job is fully rebuilt and the reason is written to the `fullReason` field; `mode: "full"` (`--full` in the CLI) redoes everything from scratch.
+
+This means:
+
+- When a single file changes, the re-index takes as long as that file + one Chroma copy
+- The result of copying is exactly the same as a full re-index (id, text, metadata, vector); the tests check this
+
+The active collection is not deleted in place; all operations are built on a newly created versioned physical collection (a zero-downtime pointer swap), on success the pointer changes, and the old target is cleaned up automatically after `retiredIndexRetentionMinutes` (Settings > Housekeeping; default 60 min, minimum 5).
+
+### 11.7 API hardening status
+
+These backend features have largely been included in the system:
+
+- request id (distributed from the app layer with `requestContext`)
+- auth/tenant (admin sign-in is always on; one organisation, the `default` tenant)
+- versioning (the `/v1` endpoints are active)
+- structured logging (HTTP, query/retrieve, admin reindex/job, index build/job runner and cleanup flows use the same event shape)
+- concurrency & backpressure (a scheduler per target for embeddings: queries first and merged, indexing jobs in turn, `maxParallelRequests` per service; a semaphore per chat service for generation; the wait is bounded by the queue wait time setting (`queueTimeoutMs`))
+- payload limit (when the `1mb` JSON limit is exceeded, a proper `413` error is returned instead of HTML)
+- request rate limiter (with the `tenantId:userId:collectionId:operation` key; for requests with an access key a single bucket per key, reads included; `429 RATE_LIMIT_EXCEEDED` when exceeded)
+- timings contract (every retrieve/query response returns `timings`)
+
+Admin auth works with built-in users (there is no external identity provider); public `/v1/rag` takes the tenant/user information from the access key or (if the key requirement is turned off) from the header-based request context. So rate limiting supports the tenant/user dimension, but authentication integration remains a separate production requirement.
+
+## 12. Design trade-offs
+
+This repo keeps many things simple on purpose. This is a deliberate design choice as much as a gap.
+
+### Trade-off 1: Simplicity vs quality
+
+Chosen path:
+
+- direct similarity search
+
+Gain:
+
+- little code
+- fast to understand
+- easy to debug
+
+Loss:
+
+- limited retrieval precision
+
+### Trade-off 2: One orchestrator file vs more separation
+
+Chosen path:
+
+- retrieval + prompt assembly + generation in the same file
+
+Gain:
+
+- easy to follow for Vanilla RAG
+
+Loss:
+
+- as it grows, a need to split into service layers arises
+
+### Trade-off 3: Full reset index vs incremental updates
+
+Chosen path:
+
+- every re-index builds a new version (blue/green), but copies the unchanged files from the active version (incremental); if the eligibility conditions do not hold, it is fully rebuilt
+
+Gain:
+
+- a deterministic result (the incremental result is the same as a full re-index) and a short re-index on large collections
+
+Loss:
+
+- the eligibility rules (embedding, chunk settings, reading/chunking fingerprint) need maintenance; when the reading or chunking behavior changes, `INDEX_FORMAT_VERSION` must be raised
+
+### Trade-off 4: Local model dependency vs portability
+
+Chosen path:
+
+- For embedding, by default the built-in ONNX model that runs inside the backend process (`builtin`); if wanted, per collection any OpenAI-compatible embedding API (`openai-compatible`: local Ollama `/v1`, LM Studio, vLLM or OpenAI)
+- For generation, an optional, any OpenAI-compatible chat API (local Ollama `/v1` or a cloud provider)
+
+Gain:
+
+- ease of local development
+- no external service is needed in the default setup: backend + Chroma is enough; no Ollama or SaaS dependency, the choice of chat LLM and external embedding is left to the user
+
+Loss:
+
+- the built-in model is downloaded at the first indexing (~346 MB), and because it runs on the CPU it is slower on large datasets than external services with a GPU
+- a provider or model change requires the collection to be re-indexed
+
+## 13. How should we read this architecture?
+
+The most correct definition for this repo would be:
+
+"This project is a Vanilla RAG backend implementation, written with TypeScript/Express, that uses LangChain + Chroma + a swappable embedding provider (by default the in-process built-in model or an OpenAI-compatible embedding API) and optionally an OpenAI-compatible chat LLM, for document-based question answering."
+
+In this definition these claims are true:
+
+- there is a backend
+- there is retrieval
+- there is generation
+- there is indexing
+- there is an API
+- there is settings management
+
+But these claims are not yet true:
+
+- there is a measured quality assurance
+- production hardening is complete
+- there is benchmark automation
+- test coverage has been measured and found sufficient (tests exist; coverage is not measured)
+- mature retrieval observability exists
+
+## 14. Conclusion
+
+This repo has successfully set up the main architectural skeleton of a Vanilla RAG backend.
+Almost all of the core components required in theory have a counterpart in the repo:
+
+- source loading
+- chunking
+- embeddings
+- vector storage
+- retrieval
+- prompt assembly
+- generation
+- HTTP serving
+
+So the goal of "defining and implementing Vanilla RAG as a backend" has largely been achieved.
+
+The remaining gaps are more about system maturity than about the core architecture:
+
+- benchmark/evaluation
+- measuring test coverage (tests exist; coverage and quality measurement do not)
+- richer retrieval (filters, reranking, hybrid search) and more file formats
+- richer observability (metrics)
+- an MCP server
+
+The planned features are listed in [roadmap.md](roadmap.md).
+
+This distinction is important: the project is not at the "starting from nothing" level, it is at the "working baseline backend" level.
+

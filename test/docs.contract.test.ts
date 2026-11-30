@@ -36,7 +36,7 @@ describe('docs static contract', () => {
   });
 
   it('does not contain old endpoints or stale config paths in architecture doc', async () => {
-    const docPath = path.resolve(process.cwd(), 'ragstation_mimarisi.md');
+    const docPath = path.resolve(process.cwd(), 'docs/architecture.md');
     const content = await fs.readFile(docPath, 'utf8');
 
     assert.ok(!content.includes('GET /rag/query'), 'Should not mention legacy GET /rag/query route');
@@ -47,13 +47,13 @@ describe('docs static contract', () => {
     assert.ok(!content.includes('data.indexSampleSize'), 'Should not mention stale data.indexSampleSize config');
     assert.ok(content.includes('/v1/admin/collections'), 'Should describe the admin collection API');
     assert.ok(content.includes('readyUrl'), 'Should describe collection discovery links');
-    assert.ok(content.includes('Liste sadece registry-level discovery kontratıdır'), 'Should describe list endpoint as cheap registry discovery');
-    assert.ok(content.includes('activeVersion` ve `chunkCount` alanları `null`'), 'Should describe stable null fields for unindexed collection discovery');
+    assert.ok(content.includes('registry-level discovery'), 'Should describe list endpoint as cheap registry discovery');
+    assert.ok(content.includes('`activeVersion` and `chunkCount` are `null`'), 'Should describe stable null fields for unindexed collection discovery');
     assert.ok(content.includes('delete_pending'), 'Should describe retention cleanup state');
     assert.ok(content.includes('cleanup_failed'), 'Should describe retryable cleanup failure state');
     assert.ok(content.includes('deleted_at'), 'Should describe successful cleanup timestamp semantics');
     assert.ok(content.includes('failed_build'), 'Should describe failed build physical state');
-    assert.ok(content.includes('idempotent başarı'), 'Should describe idempotent storage missing delete behavior');
+    assert.ok(content.includes('idempotent success'), 'Should describe idempotent storage missing delete behavior');
     assert.ok(content.includes('COLLECTION_FORBIDDEN'), 'Should describe 403 vs 404 access behavior');
     assert.ok(content.includes('modelAvailability'), 'Should describe collection-level model availability in readiness');
     assert.ok(content.includes('hasActivePhysicalCollection'), 'Should document hasActivePhysicalCollection boolean in readiness');
