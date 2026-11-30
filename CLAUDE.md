@@ -77,7 +77,7 @@ Implemented in [src/http/adminAuth.ts](src/http/adminAuth.ts), users in [src/adm
 | Readiness, rate limiting, timings, cleanup, logs, CLI scripts | `docs/operations.md` |
 | A step users run by hand | `README.md` (beginner path) and, for HTTP, `docs/http_workflows.md` |
 | How clients/AI agents should integrate | `docs/building_with_ai.md` |
-| A planned feature shipped or agreed | `docs/roadmap.md`; user-visible changes also in `CHANGELOG.md` |
+| A planned feature shipped or agreed | `docs/roadmap.md`; user-visible changes also in `CHANGELOG.md` and the README's **Features** list |
 
 - API: [docs/README.md](docs/README.md), [docs/user_api_endpoints.md](docs/user_api_endpoints.md), [docs/admin_api_endpoints.md](docs/admin_api_endpoints.md), [docs/http_workflows.md](docs/http_workflows.md), [docs/openapi.yaml](docs/openapi.yaml).
 - Architecture rationale: [docs/architecture.md](docs/architecture.md). Planned features: [docs/roadmap.md](docs/roadmap.md) (keep it current when a planned feature ships or a new one is agreed).
