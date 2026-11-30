@@ -83,7 +83,7 @@ Implemented in [src/http/adminAuth.ts](src/http/adminAuth.ts), users in [src/adm
 
 - API: [docs/README.md](docs/README.md), [docs/user_api_endpoints.md](docs/user_api_endpoints.md), [docs/admin_api_endpoints.md](docs/admin_api_endpoints.md), [docs/http_workflows.md](docs/http_workflows.md), [docs/openapi.yaml](docs/openapi.yaml).
 - Architecture rationale: [docs/architecture.md](docs/architecture.md). Planned features: [docs/roadmap.md](docs/roadmap.md) (keep it current when a planned feature ships or a new one is agreed).
-- Releases: [CHANGELOG.md](CHANGELOG.md), license Apache-2.0 ([LICENSE](LICENSE)). CI publishes the image as `edge` on every push to main and as `latest` + the version on a `v*` tag (not a pre-release). To release: bump `package.json`, add the CHANGELOG entry (`## X.Y.Z (date)`), merge to main, then `git tag vX.Y.Z && git push origin vX.Y.Z`; CI then also creates the GitHub Release with that CHANGELOG section and `docker-compose.yml` attached (README downloads it from `releases/latest/download/`) ([scripts/release-notes.sh](scripts/release-notes.sh); no section = no release).
+- Releases: [CHANGELOG.md](CHANGELOG.md), license Apache-2.0 ([LICENSE](LICENSE)). How a release is made (version numbers, steps, what CI does, fixing a bad tag): [RELEASING.md](RELEASING.md). Tag only after the user's yes.
 - **Knowledge graph**: see [AGENTS.md](AGENTS.md). For codebase questions run `graphify query "<question>"` (also `graphify path` / `graphify explain`) when `graphify-out/graph.json` exists, instead of broad grep.
 
 ## After changing code

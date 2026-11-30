@@ -13,7 +13,7 @@ const root = process.cwd();
 
 async function markdownFiles(): Promise<string[]> {
   const docs = (await fs.readdir(path.join(root, "docs"))).filter((name) => name.endsWith(".md")).map((name) => `docs/${name}`);
-  return ["README.md", "CHANGELOG.md", "CLAUDE.md", "AGENTS.md", "test_frontend/README.md", ...docs];
+  return ["README.md", "CHANGELOG.md", "CLAUDE.md", "AGENTS.md", "RELEASING.md", "test_frontend/README.md", ...docs];
 }
 
 function linksOf(markdown: string): string[] {

@@ -405,6 +405,7 @@ The two places for settings (`.env` for the machine, the admin panel for the res
 - [docs/building_with_ai.md](docs/building_with_ai.md) — building an app on RAGStation with an AI coding agent.
 - [docs/README.md](docs/README.md) — index of all docs: public and admin API, HTTP workflows, OpenAPI, architecture.
 - [docs/roadmap.md](docs/roadmap.md) — planned features; [CHANGELOG.md](CHANGELOG.md) — release notes.
+- [RELEASING.md](RELEASING.md) — how a new version is released (for maintainers).
 - Stack: Node.js, TypeScript, Express 5, LangChain, Chroma, SQLite (`better-sqlite3`), transformers.js (built-in embeddings).
 
 ## License
