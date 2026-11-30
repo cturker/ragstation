@@ -832,7 +832,7 @@ export async function answerQuestion(question: string, options: {
   embeddingProvider: EmbeddingProvider;
   embeddingModel: string;
   embeddingTarget?: EmbeddingTarget;
-  /** The tenant's chat LLM (resolveChatTarget); defaults to the server's chat LLM from config. */
+  /** The tenant's chat LLM (resolveChatTarget); defaults to no chat target (noChatTarget()). */
   chatTarget?: ChatTarget;
   retrievalDistanceThreshold?: number;
   context?: RequestContext;

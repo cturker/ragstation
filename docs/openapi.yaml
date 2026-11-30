@@ -77,18 +77,23 @@ paths:
                 oneOf:
                   - $ref: "#/components/schemas/ReadySummary"
                   - $ref: "#/components/schemas/ReadyDetailsResponse"
+                  - $ref: "#/components/schemas/ReadyAnonymousResponse"
         "503":
           description: Returned only when strict=true and the system is not ready
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/ReadyDetailsResponse"
+                oneOf:
+                  - $ref: "#/components/schemas/ReadySummary"
+                  - $ref: "#/components/schemas/ReadyDetailsResponse"
+                  - $ref: "#/components/schemas/ReadyAnonymousResponse"
   /v1/rag/collections:
     get:
       tags: [Public RAG]
       security:
         - {}
         - BearerAccessKey: []
+        - AdminSessionCookie: []
       operationId: listPublicCollections
       summary: List public collections visible to the current tenant
       parameters:
@@ -102,6 +107,20 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/PublicCollectionListResponse"
+        "401":
+          description: ACCESS_KEY_INVALID (unknown, deleted or malformed key) or ACCESS_KEY_REQUIRED (the server requires a key or an admin session)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiErrorResponse"
+        "403":
+          description: ACCESS_KEY_ORIGIN_NOT_ALLOWED (the key does not allow the calling website) or ACCESS_KEY_REQUIRED (a page of another website sent no key)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiErrorResponse"
+        "429":
+          $ref: "#/components/responses/ApiError"
         "500":
           $ref: "#/components/responses/ApiError"
   /v1/rag/collections/{collectionId}:
@@ -110,6 +129,7 @@ paths:
       security:
         - {}
         - BearerAccessKey: []
+        - AdminSessionCookie: []
       operationId: getPublicCollection
       summary: Get one public collection
       parameters:
@@ -124,9 +144,13 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/PublicCollectionDetailResponse"
+        "401":
+          $ref: "#/components/responses/ApiError"
         "403":
           $ref: "#/components/responses/ApiError"
         "404":
+          $ref: "#/components/responses/ApiError"
+        "429":
           $ref: "#/components/responses/ApiError"
         "500":
           $ref: "#/components/responses/ApiError"
@@ -136,6 +160,7 @@ paths:
       security:
         - {}
         - BearerAccessKey: []
+        - AdminSessionCookie: []
       operationId: getCollectionReady
       summary: Get collection-specific readiness and capability state
       parameters:
@@ -145,14 +170,20 @@ paths:
         - $ref: "#/components/parameters/CollectionId"
       responses:
         "200":
-          description: Collection readiness payload
+          description: Collection readiness payload (the short form when the request uses an access key)
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/CollectionReadinessPayload"
+                oneOf:
+                  - $ref: "#/components/schemas/CollectionReadinessPayload"
+                  - $ref: "#/components/schemas/CollectionReadinessShort"
+        "401":
+          $ref: "#/components/responses/ApiError"
         "403":
           $ref: "#/components/responses/ApiError"
         "404":
+          $ref: "#/components/responses/ApiError"
+        "429":
           $ref: "#/components/responses/ApiError"
         "500":
           $ref: "#/components/responses/ApiError"
@@ -162,6 +193,7 @@ paths:
       security:
         - {}
         - BearerAccessKey: []
+        - AdminSessionCookie: []
       operationId: retrieveSources
       summary: Retrieve source chunks and the effective embedding provider and model
       description: >-
@@ -217,6 +249,14 @@ paths:
                 $ref: "#/components/schemas/ApiErrorResponse"
         "413":
           $ref: "#/components/responses/ApiError"
+        "499":
+          description: >-
+            CLIENT_CLOSED_REQUEST (details.cause is client_closed). The client closed the connection during the
+            request; nothing can be sent back, so this status only appears in the logs and the audit log.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiErrorResponse"
         "429":
           description: Rate-limited
           headers:
@@ -245,8 +285,9 @@ paths:
           description: >-
             EMBEDDING_PROVIDER_NOT_CONFIGURED (the collection uses the openai-compatible provider but
             its embedding service no longer exists), EMBEDDING_PROVIDER_UNREACHABLE (the embedding service cannot be
-            reached, or the built-in model cannot be downloaded or loaded), MODEL_BACKPRESSURE (timeout, abort,
-            overload or embedding queue timeout), COLLECTION_INDEXING (a queued or running index job is building
+            reached, or the built-in model cannot be downloaded or loaded), MODEL_BACKPRESSURE (overload, embedding
+            queue timeout, or an interrupted step: details.cause is step_timeout when the step took longer than the
+            step timeout setting, provider_timeout when the model's service cut it off), COLLECTION_INDEXING (a queued or running index job is building
             the first version; details { collectionId, jobStatus: queued | running, queuePosition }), or
             COLLECTION_STORAGE_INCONSISTENT.
             A request that waited longer than the queue wait setting (queueTimeoutMs, Settings > Load) in the embedding model's queue (a first
@@ -265,13 +306,14 @@ paths:
       security:
         - {}
         - BearerAccessKey: []
+        - AdminSessionCookie: []
       operationId: queryCollection
       summary: Retrieve context, generate a grounded answer, and return model metadata
       description: >-
         Answer generation is optional. It uses the tenant's chosen chat LLM (any OpenAI-compatible chat
         completions API, e.g. Ollama /v1, LM Studio, vLLM, OpenAI, OpenRouter). Without a chat LLM
-        the backend is retrieve-only and this endpoint returns 503 CHAT_NOT_CONFIGURED before validating the
-        body or looking up the collection. The answer is grounded only in the retrieved context and written in
+        the backend is retrieve-only and this endpoint returns 503 CHAT_NOT_CONFIGURED. That check comes after the
+        body and the collection: a bad body (400) and collection errors (403, 404, 503) are reported first. The answer is grounded only in the retrieved context and written in
         the language of the question.
 
         With `Accept: text/event-stream` the response is a Server-Sent Events stream (status 200): `stage` events
@@ -328,6 +370,14 @@ paths:
           $ref: "#/components/responses/ApiError"
         "422":
           $ref: "#/components/responses/ApiError"
+        "499":
+          description: >-
+            CLIENT_CLOSED_REQUEST (details.cause is client_closed). The client closed the connection during the
+            request; nothing can be sent back, so this status only appears in the logs and the audit log.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiErrorResponse"
         "429":
           description: Rate-limited
           headers:
@@ -361,10 +411,11 @@ paths:
             CHAT_PROVIDER_UNREACHABLE (the chat LLM API cannot be reached), EMBEDDING_PROVIDER_NOT_CONFIGURED
             (the collection uses the openai-compatible embedding provider but its embedding service no longer exists),
             EMBEDDING_PROVIDER_UNREACHABLE (the embedding service cannot be reached, or the built-in model cannot
-            be downloaded or loaded), MODEL_BACKPRESSURE (timeout, abort, overload or generation/embedding queue
-            timeout), COLLECTION_INDEXING (details { collectionId, jobStatus, queuePosition }), or
-            COLLECTION_STORAGE_INCONSISTENT.
-            A request that waited longer than limits.queueTimeoutMs in the embedding model's queue (a first
+            be downloaded or loaded), MODEL_BACKPRESSURE (overload, generation/embedding queue timeout, or an
+            interrupted step: details.cause is step_timeout when the step took longer than the step timeout setting,
+            provider_timeout when the model's service cut it off), COLLECTION_INDEXING (details { collectionId,
+            jobStatus, queuePosition }), or COLLECTION_STORAGE_INCONSISTENT.
+            A request that waited longer than the queue wait setting (queueTimeoutMs, Settings > Load) in the embedding model's queue (a first
             built-in model load does not count) or for its chat service (more requests than its
             maxParallelRequests) gets MODEL_BACKPRESSURE with a Retry-After header and
             details { stage: "queued" | "generation_queued", waitedMs, retryAfterSeconds }.
@@ -396,8 +447,12 @@ paths:
               properties:
                 username:
                   type: string
+                  minLength: 1
+                  maxLength: 64
                 password:
                   type: string
+                  minLength: 1
+                  maxLength: 256
       responses:
         "200":
           description: Authenticated admin session summary
@@ -804,6 +859,12 @@ paths:
           $ref: "#/components/responses/ApiError"
         "400":
           $ref: "#/components/responses/ApiError"
+        "404":
+          description: EMBEDDING_SERVICE_NOT_FOUND (embeddingServiceId names no embedding service of the tenant); nothing is created.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiErrorResponse"
         "413":
           $ref: "#/components/responses/ApiError"
         "422":
@@ -860,8 +921,20 @@ paths:
           $ref: "#/components/responses/ApiError"
         "400":
           $ref: "#/components/responses/ApiError"
+        "404":
+          description: EMBEDDING_SERVICE_NOT_FOUND (embeddingServiceId names no embedding service of the tenant)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiErrorResponse"
         "413":
           $ref: "#/components/responses/ApiError"
+        "422":
+          description: EMBEDDING_PROVIDER_NOT_CONFIGURED (openai-compatible was chosen without a service and the tenant has no embedding service yet)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiErrorResponse"
         "500":
           $ref: "#/components/responses/ApiError"
   /v1/admin/config/defaults:
@@ -1003,7 +1076,17 @@ paths:
         "403":
           $ref: "#/components/responses/ApiError"
         "404":
-          $ref: "#/components/responses/ApiError"
+          description: COLLECTION_NOT_FOUND or EMBEDDING_SERVICE_NOT_FOUND (embeddingServiceId names no embedding service of the tenant)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiErrorResponse"
+        "422":
+          description: EMBEDDING_PROVIDER_NOT_CONFIGURED (switching to openai-compatible without a service while the tenant has no embedding service yet)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiErrorResponse"
         "500":
           $ref: "#/components/responses/ApiError"
     delete:
@@ -1261,7 +1344,17 @@ paths:
         "403":
           $ref: "#/components/responses/ApiError"
         "404":
-          $ref: "#/components/responses/ApiError"
+          description: COLLECTION_NOT_FOUND or EMBEDDING_SERVICE_NOT_FOUND (embeddingServiceId names no embedding service of the tenant)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiErrorResponse"
+        "422":
+          description: EMBEDDING_PROVIDER_NOT_CONFIGURED (switching to openai-compatible without a service while the tenant has no embedding service yet)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiErrorResponse"
         "500":
           $ref: "#/components/responses/ApiError"
   /v1/admin/collections/{collectionId}/reindex:
@@ -1591,6 +1684,8 @@ paths:
                 $ref: "#/components/schemas/EmbeddingServiceTestResponse"
         "400":
           $ref: "#/components/responses/ApiError"
+        "401":
+          $ref: "#/components/responses/ApiError"
         "403":
           $ref: "#/components/responses/ApiError"
         "404":
@@ -1628,6 +1723,8 @@ paths:
                 $ref: "#/components/schemas/EmbeddingServiceResponse"
         "400":
           $ref: "#/components/responses/ApiError"
+        "401":
+          $ref: "#/components/responses/ApiError"
         "403":
           $ref: "#/components/responses/ApiError"
         "404":
@@ -1652,6 +1749,8 @@ paths:
       responses:
         "204":
           description: Deleted
+        "401":
+          $ref: "#/components/responses/ApiError"
         "403":
           $ref: "#/components/responses/ApiError"
         "404":
@@ -1740,6 +1839,8 @@ paths:
                 $ref: "#/components/schemas/EmbeddingServiceTestResponse"
         "400":
           $ref: "#/components/responses/ApiError"
+        "401":
+          $ref: "#/components/responses/ApiError"
         "403":
           $ref: "#/components/responses/ApiError"
         "404":
@@ -1777,16 +1878,12 @@ paths:
                 $ref: "#/components/schemas/ChatServiceResponse"
         "400":
           $ref: "#/components/responses/ApiError"
+        "401":
+          $ref: "#/components/responses/ApiError"
         "403":
           $ref: "#/components/responses/ApiError"
         "404":
           $ref: "#/components/responses/ApiError"
-        "409":
-          description: CHAT_SERVICE_READ_ONLY
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ApiErrorResponse"
     delete:
       tags: [Admin Chat Services]
       operationId: deleteChatService
@@ -1801,12 +1898,14 @@ paths:
       responses:
         "204":
           description: Deleted
+        "401":
+          $ref: "#/components/responses/ApiError"
         "403":
           $ref: "#/components/responses/ApiError"
         "404":
           $ref: "#/components/responses/ApiError"
         "409":
-          description: CHAT_SERVICE_IN_USE (details.chatSettings) or CHAT_SERVICE_READ_ONLY
+          description: CHAT_SERVICE_IN_USE (details.chatSettings)
           content:
             application/json:
               schema:
@@ -1824,7 +1923,7 @@ paths:
         - $ref: "#/components/parameters/XRequestId"
       responses:
         "200":
-          description: The effective choice (tenant, server or none)
+          description: The effective choice (tenant or none)
           content:
             application/json:
               schema:
@@ -1862,6 +1961,8 @@ paths:
                 $ref: "#/components/schemas/ChatSettingsUpdateResponse"
         "400":
           $ref: "#/components/responses/ApiError"
+        "401":
+          $ref: "#/components/responses/ApiError"
         "403":
           $ref: "#/components/responses/ApiError"
         "404":
@@ -1879,7 +1980,7 @@ paths:
     delete:
       tags: [Admin Chat Services]
       operationId: resetChatSettings
-      summary: Remove the tenant's choice (back to the server's chat LLM, or retrieve-only)
+      summary: Remove the tenant's choice (answers off, retrieve-only)
       security:
         - AdminSessionCookie: []
       parameters:
@@ -1898,6 +1999,8 @@ paths:
                 properties:
                   settings:
                     $ref: "#/components/schemas/ChatSettings"
+        "401":
+          $ref: "#/components/responses/ApiError"
         "403":
           $ref: "#/components/responses/ApiError"
   /v1/admin/audit-log/operations:
@@ -2151,8 +2254,8 @@ components:
         type: string
     QueueRetryAfter:
       description: >-
-        Only with MODEL_BACKPRESSURE after a queue timeout (limits.queueTimeoutMs): seconds until the client
-        should try again (also in details.retryAfterSeconds). It is a tenth of limits.queueTimeoutMs, at least 1
+        Only with MODEL_BACKPRESSURE after a queue timeout (the setting queueTimeoutMs, Settings > Load): seconds until the client
+        should try again (also in details.retryAfterSeconds). It is a tenth of the setting queueTimeoutMs, at least 1
         and at most 10 (default 30 s timeout: 3 s).
       schema:
         type: string
@@ -2188,7 +2291,7 @@ components:
       name: x-admin-action-token
       in: header
       required: false
-      description: Required on POST/PATCH/PUT/DELETE admin mutations, except login, logout, and validation-only endpoints.
+      description: Required on POST/PATCH/PUT/DELETE admin mutations, except login, logout, setup, action-token (which mints it), and the validation-only and connection-test endpoints (collection validate, embedding-services/test, chat-services/test).
       schema:
         type: string
     ReadyDetails:
@@ -2998,7 +3101,7 @@ components:
       enum: [building, failed_build, active, retired, delete_pending, deleted, cleanup_failed]
     CollectionIndexSnapshot:
       type: object
-      required: [distanceMetric, chunkSize, chunkOverlap, embeddingProvider, embeddingModel]
+      required: [distanceMetric, chunkSize, chunkOverlap, embeddingProvider, embeddingModel, embeddingServiceId]
       properties:
         distanceMetric:
           $ref: "#/components/schemas/DistanceMetric"
@@ -3010,6 +3113,11 @@ components:
           $ref: "#/components/schemas/EmbeddingProvider"
         embeddingModel:
           type: string
+        embeddingServiceId:
+          type: [string, "null"]
+          description: >-
+            The embedding service (connection) of an openai-compatible index; null for builtin. Always present.
+            A change of it (like provider, model, chunking or metric) makes indexState reindex_required.
         formatVersion:
           type: integer
           description: >-
@@ -3144,7 +3252,7 @@ components:
         chatModel:
           type: [string, "null"]
           description: >-
-            The tenant's chat LLM model (its choice, else the server's; not per collection), or null when there is
+            The tenant's chat LLM model (its choice; not per collection), or null when there is
             none (retrieve-only).
         chatServiceId:
           type: [string, "null"]
@@ -3171,13 +3279,43 @@ components:
           type: boolean
         reindex:
           type: boolean
+    CollectionReadinessShort:
+      type: object
+      description: >-
+        The collection readiness a request with an access key gets: enough to enable an app's buttons, without the
+        model and service details, blockers or warnings.
+      required: [id, status, activeVersion, capabilities]
+      properties:
+        id:
+          type: string
+        status:
+          $ref: "#/components/schemas/CollectionStatus"
+        activeVersion:
+          type: [string, "null"]
+        capabilities:
+          $ref: "#/components/schemas/CollectionReadinessCapabilities"
+    ReadyAnonymousResponse:
+      type: object
+      description: >-
+        What GET /ready returns without an admin session while the setting requireAccessKey is on (the default):
+        only the overall state, for load balancers and probes. 503 with strict=true and a system that is not ready.
+      required: [status, ready, message]
+      properties:
+        status:
+          type: string
+          enum: [ok, degraded]
+        ready:
+          type: boolean
+        message:
+          type: string
     CollectionReadinessPayload:
       type: object
       description: >
         Collection-specific readiness. This endpoint can return 200 even when
         query and retrieve are blocked; consult capabilities, blockers, and warnings.
         Chat LLM codes: CHAT_NOT_CONFIGURED and CHAT_MODEL_UNVERIFIED appear in warnings;
-        CHAT_PROVIDER_UNREACHABLE, CHAT_PROVIDER_AUTH_FAILED and CHAT_MODEL_MISSING appear in
+        CHAT_PROVIDER_UNREACHABLE, CHAT_PROVIDER_AUTH_FAILED, CHAT_MODEL_MISSING and
+        CHAT_SERVICE_NOT_FOUND (the tenant chose a chat service that no longer exists) appear in
         blockers and only affect query.
         Embedding codes (checked for the collection's active embedding provider/model):
         EMBEDDING_MODEL_UNSUPPORTED, EMBEDDING_PROVIDER_NOT_CONFIGURED, EMBEDDING_PROVIDER_UNREACHABLE,
@@ -3436,7 +3574,7 @@ components:
               description: Index jobs this server process is running (the CLI indexer runs in its own process).
             queued:
               type: integer
-              description: Jobs waiting for a free slot (limits.maxConcurrentIndexJobs).
+              description: Jobs waiting for a free slot (the setting maxConcurrentIndexJobs, Settings > Load).
             maxConcurrent:
               type: integer
         generation:
@@ -3526,7 +3664,7 @@ components:
           description: openai-compatible only; the embedding service.
         chatModel:
           type: string
-          description: Chat LLM model that generated the answer (the tenant's choice, else the server's).
+          description: Chat LLM model that generated the answer (the tenant's choice).
         chatServiceId:
           type: string
           description: The chat service that generated the answer.
@@ -3642,6 +3780,9 @@ components:
           type: string
         status:
           $ref: "#/components/schemas/CollectionStatus"
+        embeddingServiceId:
+          type: string
+          description: The embedding service the new collection uses (openai-compatible only; absent for builtin).
     AdminCreateCollectionResponse:
       type: object
       required: [collection]
@@ -4021,6 +4162,7 @@ components:
         apiKey:
           type: string
           minLength: 1
+          maxLength: 1000
         maxParallelRequests:
           type: integer
           minimum: 1
@@ -4042,6 +4184,8 @@ components:
           format: uri
         apiKey:
           type: [string, "null"]
+          minLength: 1
+          maxLength: 1000
           description: A new key; null removes the stored key; omitted keeps it.
         maxParallelRequests:
           type: integer
@@ -4081,9 +4225,8 @@ components:
           type: string
           format: date-time
         lastUsedAt:
-          type: string
+          type: [string, "null"]
           format: date-time
-          nullable: true
         notes:
           type: array
           description: What the key can do, written by the server from its websites, its limit and the server's settings.
@@ -4192,8 +4335,7 @@ components:
           type: boolean
           description: The tenant's chat LLM is ready, so /query answers now.
         accessKey:
-          type: object
-          nullable: true
+          type: [object, "null"]
           required: [id, name, allowedOrigins]
           properties:
             id:
@@ -4272,6 +4414,8 @@ components:
       properties:
         setupCode:
           type: string
+          minLength: 1
+          maxLength: 64
           description: The one-time code the server prints while it has no user.
         username:
           type: string
@@ -4369,6 +4513,8 @@ components:
       properties:
         currentPassword:
           type: string
+          minLength: 1
+          maxLength: 256
         newPassword:
           type: string
           minLength: 12
@@ -4489,6 +4635,8 @@ components:
               format: uri
             apiKey:
               type: string
+              minLength: 1
+              maxLength: 1000
     EmbeddingServiceTestResponse:
       allOf:
         - $ref: "#/components/schemas/EmbeddingServiceModels"
@@ -4750,7 +4898,7 @@ components:
         queuePosition:
           type: [integer, "null"]
           description: >-
-            Computed by the server. For a queued job that waits for a free slot (limits.maxConcurrentIndexJobs):
+            Computed by the server. For a queued job that waits for a free slot (the setting maxConcurrentIndexJobs, Settings > Load):
             1 = the next job to start. null for every other job. While it waits, progress.message says how many
             jobs are ahead of it (for example "Waiting for 2 other index jobs (2 run at a time).").
         tenantId:

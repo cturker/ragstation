@@ -46,6 +46,7 @@ COPY data/sample ./samples
 RUN mkdir -p data models
 
 # NODE_ENV is intentionally not set to "production": that marks the admin session cookie as
-# Secure, which breaks admin login over plain HTTP. Set NODE_ENV=production behind HTTPS.
+# Secure, which breaks admin login over plain HTTP. Behind HTTPS, add NODE_ENV: production under
+# backend: environment: in docker-compose.yml (a .env value does not reach the container for this).
 EXPOSE 3010
 CMD ["node", "dist/server.js"]

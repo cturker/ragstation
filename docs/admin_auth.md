@@ -6,18 +6,18 @@ The public `/v1/rag/**` API is protected by collection access keys instead. By d
 
 ## The first admin: the setup code
 
-A new server has no user. While there is none, the server prints a one-time **setup code** (80 bits) to its console or log when it starts:
+A new server has no user. While there is none, the server prints a one-time **setup code** (about 100 bits) to its console or log when it starts:
 
 ```sh
 docker compose logs backend      # with Docker
 ```
 
-Open `/admin`. The sign-in page shows **Create the first admin**: enter the setup code, a username and a password (twice). The admin is created in one step and signed in. The code works only while there is no user, only from the console (never over HTTP) and only one attempt per second; two setups never both succeed. A new code is made at each start while there is still no user.
+Open `/admin`. The sign-in page shows **Create the first admin**: enter the setup code, a username and a password (twice). The admin is created in one step and signed in. The code works only while there is no user, only from the console (never over HTTP); after a wrong code, the next attempt waits a second. Two setups never both succeed. A new code is made at each start while there is still no user.
 
 For API clients:
 
 - `GET /v1/admin/setup` returns `{ "required": true }` while there is no user.
-- `POST /v1/admin/setup` with `{ "setupCode", "username", "password" }` creates the first admin and returns 201 with the session and the cookie. Errors: 403 `SETUP_CODE_INVALID`, 409 `SETUP_DONE` (a user exists), 429 (one attempt per second).
+- `POST /v1/admin/setup` with `{ "setupCode", "username", "password" }` creates the first admin and returns 201 with the session and the cookie. Errors: 403 `SETUP_CODE_INVALID`, 409 `SETUP_DONE` (a user exists), 429 (the previous attempt was a wrong code less than a second ago).
 
 ## Users
 

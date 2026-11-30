@@ -44,7 +44,7 @@ Bu repo Vanilla RAG'i backend olarak şu prensiplerle kuruyor:
 - İndeksleme akışı ile query akışı birbirinden ayrılıyor.
 - LangChain, retrieval ve model entegrasyon katmanı olarak kullanılıyor.
 - Chroma, vector store olarak kullanılıyor.
-- Embedding'ler LangChain `Embeddings` arayüzü üzerinden iki provider'dan birinden gelir: `builtin` (varsayılan; `onnx-community/embeddinggemma-2-ONNX`, q8, tokenizer ile ~346 MB, transformers.js v4 ile backend process'i içinde CPU'da çalışır, ilk kullanımda `embedding.cacheDir` klasörüne bir kez indirilir; harici servis gerekmez) veya `openai-compatible` (projenin kendi `OpenAICompatibleEmbeddings` istemcisi ile herhangi bir OpenAI uyumlu `/v1/embeddings` API'si: Ollama `http://localhost:11434/v1`, OpenAI, LM Studio, vLLM...). Backend artık Ollama'ya bağımlı değildir; Ollama sadece `openai-compatible` provider'ın (veya chat LLM'in) olası hedeflerinden biridir.
+- Embedding'ler LangChain `Embeddings` arayüzü üzerinden iki provider'dan birinden gelir: `builtin` (varsayılan; `onnx-community/embeddinggemma-2-ONNX`, q8, tokenizer ile ~346 MB, transformers.js v4 ile backend process'i içinde CPU'da çalışır, ilk kullanımda `RAG_EMBEDDING_CACHE_DIR` klasörüne (varsayılan `models/`) bir kez indirilir; harici servis gerekmez) veya `openai-compatible` (projenin kendi `OpenAICompatibleEmbeddings` istemcisi ile herhangi bir OpenAI uyumlu `/v1/embeddings` API'si: Ollama `http://localhost:11434/v1`, OpenAI, LM Studio, vLLM...). Backend artık Ollama'ya bağımlı değildir; Ollama sadece `openai-compatible` provider'ın (veya chat LLM'in) olası hedeflerinden biridir.
 - Cevap üretimi (generation) opsiyoneldir: chat LLM, LangChain `ChatOpenAICompletions` (`@langchain/openai`) ile herhangi bir OpenAI uyumlu chat completions API'sine (Ollama `http://localhost:11434/v1`, LM Studio, vLLM, OpenAI, OpenRouter...) bağlanır. Chat LLM koleksiyona değil tenant'a aittir: `/query`'yi yalnızca tenant'ın seçimi (`/v1/admin/chat-settings`: bir chat servisi + model) yanıtlar; seçim yoksa `503 CHAT_NOT_CONFIGURED` döner (retrieve-only); `DELETE /v1/admin/chat-settings` cevap üretimini tekrar kapatır. `.env`'den gelen bir chat LLM yoktur. Chat servisleri (`/v1/admin/chat-services`, admin panelinde "Chat services") embedding servisleriyle aynı API sözleşmesini ve ortak route kodunu kullanır; seçilen servis silinmişse başka bir servise düşülmez, `/query` sebebiyle birlikte `503 CHAT_NOT_CONFIGURED` döner. Varsayılan durum retrieve-only'dir.
 - Ayarlar iki yerde tutulur ve tek bir kural vardır: **`.env` makineyi, admin paneli geri kalan her şeyi yönetir.** Config dosyası yoktur; makine ayarları [src/config.ts](src/config.ts) içindeki `MACHINE_ENV` listesinden, diğer ayarlar registry'deki `server_settings` tablosundan ([src/settings.ts](src/settings.ts)) gelir (bkz. 5.6).
 
@@ -90,15 +90,15 @@ Bu diyagramda iki ana hat vardır:
 Bu repodaki gerçek multi-collection davranışı aşağıdaki control-plane kuralları ile kuruludur:
 
 1. Logical collection source of truth SQLite registry'dir. `collections`, `index_jobs` ve `physical_collections` tabloları kullanıcıya açık logical kimliği, job state'ini ve fiziksel Chroma lifecycle'ını ayrı tutar.
-2. Public `collectionId` tenant-scoped ve stabildir. Request context `x-tenant-id`, `x-user-id` ve `x-request-id` header'larından üretilir; Chroma içindeki fiziksel collection adı bu public kimlikten ayrıdır.
+2. Public `collectionId` tenant-scoped ve stabildir. Request context `x-tenant-id`, `x-user-id` ve `x-request-id` header'larından üretilir; erişim anahtarı (`Authorization: Bearer rsk_...`) olan isteklerde tenant'ı anahtar belirler ve bu header'lar yok sayılır (`src/http/ragAccess.ts`); Chroma içindeki fiziksel collection adı bu public kimlikten ayrıdır.
 3. Her rebuild yeni bir versioned physical Chroma collection üretir. `targetPhysicalCollection` ve `targetVersion` registry job kaydında tutulur.
-4. Job lifecycle açıkça `queued -> running -> succeeded|failed` state'leri ile izlenir. Job source of truth SQLite registry'dir; process içi runner sadece background promise lifecycle'ını yönetir.
+4. Job lifecycle açıkça `queued -> running -> succeeded|failed|cancelled` state'leri ile izlenir. Job source of truth SQLite registry'dir; process içi runner sadece background promise lifecycle'ını yönetir.
 5. Başarılı build sonrası aktif pointer transaction içinde atomik olarak yeni physical collection'a çevrilir. Böylece aktif eski sürüm varsa rebuild sırasında query/retrieve kesilmez.
-6. Önceki aktif fiziksel collection hemen silinmez. Registry'de `delete_pending` durumuna alınır, `delete_after = now + cleanup.retentionMs` set edilir ve due cleanup aşamasında silinir. `cleanup_failed` kayıtları daha sonra yeniden denenebilir. Storage delete "not found" dönerse cleanup idempotent başarı kabul edilir ve kayıt `deleted` yapılır; build sırasında başarısız olan hedef fiziksel kayıt ise `failed_build` kalır ve retention cleanup'a girmez.
+6. Önceki aktif fiziksel collection hemen silinmez. Registry'de `delete_pending` durumuna alınır, `delete_after = now + retiredIndexRetentionMinutes` set edilir (Ayarlar > Housekeeping; varsayılan 60 dk, en az 5) ve due cleanup aşamasında silinir. `cleanup_failed` kayıtları daha sonra yeniden denenebilir. Storage delete "not found" dönerse cleanup idempotent başarı kabul edilir ve kayıt `deleted` yapılır; build sırasında başarısız olan hedef fiziksel kayıt ise `failed_build` kalır ve retention cleanup'a girmez.
 7. `GET /ready` registry-aware'dir; ama collection-aware değildir. Registry, Chroma ve opsiyonel chat LLM'i kontrol eder; varsayılan bir embedding yoktur, her koleksiyonun embedding'i kendi `/ready` rotasında denetlenir. Default collection yok diye fail etmez.
 8. `GET /v1/rag/collections/:collectionId/ready` seçili logical collection'ın `activeJob`, `activeVersion`, `chromaReadable`, `chromaCount` ve capability alanlarını döndürür.
 9. Access kontrolünde `403/404` ayrımı vardır. Collection global olarak varsa ama request tenant'ı göremiyorsa `403 COLLECTION_FORBIDDEN`; hiç yoksa `404 COLLECTION_NOT_FOUND` döner.
-10. HTTP katmanında request rate limiter merkezi middleware olarak çalışır; limit anahtarı `tenantId`, `userId`, `collectionId` ve operation (`query`, `retrieve`, `reindex`) alanlarından oluşur. Model tarafında backpressure iki yerdedir: aramalar embedding zamanlayıcısının kuyruğunda bekler (ayrı bir sınır yoktur; birlikte bekleyenler 16'şar birleştirilir), cevap üretimi ise her chat servisinin `maxParallelRequests` değeri kadar aynı anda çalışır, fazlası RAGStation'ın kuyruğunda bekler ve bekleyen tenant'lar sırayla ilerler. Bir istek kuyruk bekleme süresinden (`queueTimeoutMs`, varsayılan 30 sn) uzun beklerse `503 MODEL_BACKPRESSURE` ve `Retry-After` alır. Sunucu geneli ayarları (kuyruk bekleme süresi, aynı anda index işi, dakikadaki istek sayısı, adım zaman aşımı) admin panelinde **Ayarlar** > Load altında değiştirilir ve hemen geçerli olur; built-in modelin CPU thread sayısı makine ayarıdır (`.env`, `RAG_EMBEDDING_BUILTIN_THREADS`). Servis başına `maxParallelRequests` ise API ve panelden değiştirilir. LLM RAGStation'ın dışında çalıştığı için cevap üretiminin hızı ve paralelliği LLM sunucusuna bağlıdır; bu sınır API'de (`server-info` → `generation.note`), belgelerde ve panelde açıkça yazılır.
+10. HTTP katmanında request rate limiter merkezi middleware olarak çalışır; limit anahtarı `tenantId`, `userId`, `collectionId` ve operation (`query`, `retrieve`, `reindex`) alanlarından oluşur; erişim anahtarı olan isteklerde ise anahtar başına tek bir kova vardır (listeleme/okuma dahil her `/v1/rag` isteği sayılır, anahtarın kendi limitiyle). Erişim katmanı (anahtar ve CORS) request log'dan, body parser'dan ve rate limiter'dan önce çalışır. Model tarafında backpressure iki yerdedir: aramalar embedding zamanlayıcısının kuyruğunda bekler (ayrı bir sınır yoktur; birlikte bekleyenler 16'şar birleştirilir), cevap üretimi ise her chat servisinin `maxParallelRequests` değeri kadar aynı anda çalışır, fazlası RAGStation'ın kuyruğunda bekler ve bekleyen tenant'lar sırayla ilerler. Bir istek kuyruk bekleme süresinden (`queueTimeoutMs`, varsayılan 30 sn) uzun beklerse `503 MODEL_BACKPRESSURE` ve `Retry-After` alır. Sunucu geneli ayarları (kuyruk bekleme süresi, aynı anda index işi, dakikadaki istek sayısı, adım zaman aşımı) admin panelinde **Ayarlar** > Load altında değiştirilir ve hemen geçerli olur; built-in modelin CPU thread sayısı makine ayarıdır (`.env`, `RAG_EMBEDDING_BUILTIN_THREADS`). Servis başına `maxParallelRequests` ise API ve panelden değiştirilir. LLM RAGStation'ın dışında çalıştığı için cevap üretiminin hızı ve paralelliği LLM sunucusuna bağlıdır; bu sınır API'de (`server-info` → `generation.note`), belgelerde ve panelde açıkça yazılır.
 11. Aktif read path, her zaman aktif fiziksel koleksiyonun build edildiği embedding provider/model çiftini (`activeEmbeddingProvider` + `activeEmbeddingModel`) kullanır; başka bir embedding'e asla düşmez. Yeni koleksiyonun varsayılan embedding'i built-in modeldir ve mevcut koleksiyonları hiç değiştirmez. Admin tarafından `embeddingProvider` veya `embeddingModel` (desired) değeri değiştirilse bile, bu değer yeni bir reindex işi başarıyla tamamlanıp aktif pointer swap yapılana kadar mevcut okuma modelini etkilemez; swap, job'un gerçekten build ettiği `targetEmbeddingProvider` / `targetEmbeddingModel` çiftini aktif çift olarak kaydeder. Bu, model uyuşmazlığı (dimension mismatch vb.) riskini ortadan kaldırarak zero-downtime okuma sağlar. Failed reindex durumunda eski aktif snapshot korunur.
 12. Eşzamanlılık modeli: her embedding modeli/servisi için tek bir zamanlayıcı vardır ([src/embeddings/scheduler.ts](src/embeddings/scheduler.ts)). Sorgular önce gider ve birlikte bekleyenler tek çağrıda birleştirilir; indeksleme işlerinin doküman grupları işler arasında sırayla gider; sürekli sorgu yükünde indeksleme aç kalmasın diye 1 sn'lik bir koruma vardır; vazgeçilen istekler kuyruktan düşer. Aynı anda en fazla "Index jobs at once" ayarı (`maxConcurrentIndexJobs`, varsayılan 2) indeksleme işi çalışır, diğerleri `queuePosition` ile sırada bekler ve yeniden başlatmada kaybolmaz. Dosya okuma ve chunk'lama ayrı bir worker thread'de, built-in model başka bir worker thread'de çalışır; HTTP iş parçacığı bloklanmaz. Her retrieve/query `timings` döndürür, `Accept: text/event-stream` ile aşamalarını canlı bildirir; `GET /v1/admin/runtime` sistemin yükünü gösterir. Ayrıntılar ve ölçümler: [docs/concurrency.md](docs/concurrency.md).
 
@@ -151,14 +151,14 @@ Bu yüzey, query/retrieve akışını, collection discovery'yi, admin lifecycle'
 
 #### 5.1.2 Admin Auth, RBAC ve Signed Action Token
 
-Admin yüzeyi bu repoda opsiyonel bir güvenlik katmanı ile sertleştirilmiştir:
+Admin yüzeyi bu repoda her zaman açık olan bir giriş (sign-in) katmanı ile sertleştirilmiştir:
 
 1. Admin girişi her zaman açıktır (auth'u kapatan bir mod yoktur): `/admin` ve `/v1/admin/**` session cookie ile korunur. Bir organizasyon için bir sunucu vardır; admin sunucunun sahibidir.
 2. Session cookie `HttpOnly`, `SameSite=Lax`, path `/` ve production'da `Secure` olarak ayarlanır.
-3. Kullanıcılar registry'deki `admin_users` tablosundadır (kullanıcı adı küçük harf `[a-z0-9._-]`, 1-64 karakter; parola 12-256 karakter); plaintext password tutulmaz, scrypt hash (asenkron) zorunludur. Kullanıcı yokken sunucu konsoluna tek kullanımlık bir **kurulum kodu** (80 bit) yazar (`docker compose logs backend`); `GET/POST /v1/admin/setup` bu kodla ilk admin'i tek adımda yaratır (yanlış kod `403 SETUP_CODE_INVALID`, kullanıcı varsa `409 SETUP_DONE`, saniyede bir deneme). Kullanıcılar `/v1/admin/users` ile (`manageUsers`, yalnızca admin) yönetilir; herkes kendi parolasını `PUT /v1/admin/account/password` ile değiştirir; son admin ne düşürülebilir ne silinebilir (`409 LAST_ADMIN`). Kayıp parola için `npm run admin:reset-password -- <kullanıcı>` yeni rastgele bir parola basar. Oturumlar her istekte kullanıcıya karşı denetlenir (silinen kullanıcı ya da değişen parola hemen oturumu düşürür; rol değişimi hemen geçerli olur); session secret her süreçte rastgele üretilir (yeniden başlatma herkesi çıkarır). Aynı istemci+kullanıcı adı için 10 başarısız girişten sonra 15 dakika `429 RATE_LIMIT_EXCEEDED` döner; bilinmeyen kullanıcı adı yanlış parola kadar uzun sürer.
+3. Kullanıcılar registry'deki `admin_users` tablosundadır (kullanıcı adı küçük harf `[a-z0-9._-]`, 1-64 karakter; parola 12-256 karakter); plaintext password tutulmaz, scrypt hash (asenkron) zorunludur. Kullanıcı yokken sunucu konsoluna tek kullanımlık bir **kurulum kodu** (yaklaşık 100 bit: 31 karakterlik alfabeden 20 karakter) yazar (`docker compose logs backend`); `GET/POST /v1/admin/setup` bu kodla ilk admin'i tek adımda yaratır (yanlış kod `403 SETUP_CODE_INVALID`, kullanıcı varsa `409 SETUP_DONE`, saniyede bir deneme). Kullanıcılar `/v1/admin/users` ile (`manageUsers`, yalnızca admin) yönetilir; herkes kendi parolasını `PUT /v1/admin/account/password` ile değiştirir; son admin ne düşürülebilir ne silinebilir (`409 LAST_ADMIN`). Kayıp parola için `npm run admin:reset-password -- <kullanıcı>` yeni rastgele bir parola basar. Oturumlar her istekte kullanıcıya karşı denetlenir (silinen kullanıcı ya da değişen parola hemen oturumu düşürür; rol değişimi hemen geçerli olur); session secret her süreçte rastgele üretilir (yeniden başlatma herkesi çıkarır). Aynı istemci+kullanıcı adı için 10 başarısız girişten sonra 15 dakika `429 RATE_LIMIT_EXCEEDED` döner; bilinmeyen kullanıcı adı yanlış parola kadar uzun sürer.
 4. `viewer`, `operator` ve `admin` rolleri admin route capability matrix'i ile eşlenir (`manageUsers` ve `manageSettings` yalnızca admin'dedir).
 5. Mutating admin route'lar kısa ömürlü, tek kullanımlık ve route/method/tenant bağlı `x-admin-action-token` ister.
-6. Public `/v1/rag` admin auth ile değil, **koleksiyon erişim anahtarlarıyla** korunur. Anahtar (`rsk_...`, `Authorization: Bearer`) tek bir koleksiyonu salt okur, tenant'ı belirler (header'daki tenant yok sayılır), izinli sitelerin (`allowedOrigins`) listesini ve kendi dakikalık istek sınırını taşır; silinince hemen durur. Web sayfasında görüneceği için "yayınlanabilir" bir anahtardır: registry'de açık metin saklanır ve admin'e gösterilir, koruma kapsamından gelir. `/v1/rag` önündeki tek erişim katmanı (`src/http/ragAccess.ts`) CORS'u ve anahtarı log, body parser ve rate limit'ten önce işler: başka sitelerin sayfaları ancak o siteye izin veren bir anahtarla geçer. Ayar `requireAccessKey` (Ayarlar > Apps & websites; **varsayılan açık**) açıkken anahtarsız istek yalnızca admin oturumuyla kabul edilir; panelin Playground'u böyle çalışır. Bir admin ayarı kapatırsa anahtarsız istekler `x-tenant-id` header'ıyla çalışır ve panel bunu `ACCESS_KEY_NOT_REQUIRED` uyarısıyla gösterir. Anahtarlar ve onları kullanan hazır kod örnekleri (HTML chatbot, JavaScript, curl, Python) admin API'sindedir (`/v1/admin/collections/:id/access-keys`, `/v1/admin/collections/:id/snippets`); kod backend'de üretilir, panel yalnızca gösterir.
+6. Public `/v1/rag` admin auth ile değil, **koleksiyon erişim anahtarlarıyla** korunur. Anahtar (`rsk_...`, `Authorization: Bearer`) tek bir koleksiyonu salt okur, tenant'ı belirler (header'daki tenant yok sayılır), izinli sitelerin (`allowedOrigins`) listesini ve kendi dakikalık istek sınırını taşır; silinince hemen durur. Web sayfasında görüneceği için "yayınlanabilir" bir anahtardır: registry'de açık metin saklanır ve admin'e gösterilir, koruma kapsamından gelir. `/v1/rag` önündeki tek erişim katmanı (`src/http/ragAccess.ts`) CORS'u ve anahtarı log, body parser ve rate limit'ten önce işler: başka sitelerin sayfaları ancak o siteye izin veren bir anahtarla geçer. Ayar `requireAccessKey` (Ayarlar > Apps & websites; **varsayılan açık**) açıkken anahtarsız istek yalnızca admin oturumuyla kabul edilir; panelin Playground'u böyle çalışır. Bir admin ayarı kapatırsa anahtarsız istekler `x-tenant-id` header'ıyla çalışır ve panel bunu `ACCESS_KEY_NOT_REQUIRED` uyarısıyla gösterir. Anahtarlar ve onları kullanan hazır kod örnekleri (chat widget, JavaScript, curl, PowerShell, Python) admin API'sindedir (`/v1/admin/collections/:id/access-keys`, `/v1/admin/collections/:id/snippets`); kod backend'de üretilir, panel yalnızca gösterir.
 
 #### `GET /v1/rag/collections`
 
@@ -287,7 +287,7 @@ Readiness semantiği:
 
 - `ready = retrieveReady && indexReady && (!queryEnabled || queryReady)`. Chat LLM'siz (retrieve-only) bir kurulum da `ready: true` olabilir.
 - `queryReady`, chat LLM yapılandırılmamışsa her zaman `false`'tur; `querySummary` bu durumda `/query`'nin neden kapalı olduğunu açıklar.
-- `systemReadyFor` değerleri: `query-and-index`, `retrieve-and-index`, `query`, `retrieve`, `index`, `neither`. Örnek: retrieve-only kurulumda varsayılan dış embedding servisi kapalıysa `retrieve`.
+- `systemReadyFor` değerleri: `query-and-index`, `retrieve-and-index`, `query`, `retrieve`, `index`, `neither`. Örnek: registry ve Chroma hazırsa ama tenant'ın chat LLM'i seçilmemişse (retrieve-only kurulum) `retrieve-and-index`; Chroma erişilemiyorsa `neither`.
 
 HTTP durum semantiği:
 
@@ -311,7 +311,7 @@ Maksat:
 - `modelAvailability.embeddingProvider` / `modelAvailability.embeddingModel` (aktif index'in build edildiği çift; okumalar bunu kullanır)
 - `modelAvailability.embeddingModelAvailable`
 - `modelAvailability.desiredEmbeddingProvider` / `modelAvailability.desiredEmbeddingModel` (sadece kaydedilmiş çift aktif çiften farklıysa; reindex sonrası geçerli olur)
-- `modelAvailability.chatModel` / `chatServiceId` (tenant'ın chat LLM'i: seçimi, yoksa server'ınki; hiçbiri yoksa `null`)
+- `modelAvailability.chatModel` / `chatServiceId` (tenant'ın chat LLM'i: tenant'ın seçimi; seçim yoksa `null`)
 - `modelAvailability.chatModelAvailable` (chat provider kontrolünün sonucu)
 - `status`
 - `hasActivePhysicalCollection`
@@ -319,7 +319,7 @@ Maksat:
 - `capabilities.retrieve`
 - `capabilities.reindex`
 
-Bu endpoint, sorgu yapmadan önce koleksiyonun endekslenip endekslenmediğini ya da "indexing" statüsünde olup olmadığını kullanıcıya bildirir. Aktif fiziksel koleksiyon okunabiliyorsa, koleksiyon statüsü `indexing` olsa bile `capabilities.query=true` ve `capabilities.retrieve=true` kalabilir; böylece rebuild sırasında eski aktif sürümden sorgu servis edilmeye devam eder. Ancak koleksiyonun okuma için kullandığı aktif embedding provider/model çifti kullanılamıyorsa (built-in model katalogda değil, `openai-compatible` servis yapılandırılmamış/erişilemiyor/key reddediliyor ya da model listede yok) bu durum `modelAvailability` alanında görünür, ilgili `EMBEDDING_*` kodu `blockers` içine girer ve `query`/`retrieve` capability bayrakları düşer. `EMBEDDING_MODEL_NOT_DOWNLOADED` ve `EMBEDDING_MODEL_UNVERIFIED` ise sadece `warnings` içinde görünür ve capability'leri düşürmez. Chat modeli koleksiyona ait değildir; global ve opsiyonel chat LLM sadece `capabilities.query`'yi etkiler (`capabilities.query = retrieve && chat yapılandırılmış && provider ok`). `CHAT_NOT_CONFIGURED` ve `CHAT_MODEL_UNVERIFIED` `warnings` içinde, `CHAT_PROVIDER_UNREACHABLE` / `CHAT_PROVIDER_AUTH_FAILED` / `CHAT_MODEL_MISSING` ise `blockers` içinde görünür; bunlar retrieve'i etkilemez.
+Bu endpoint, sorgu yapmadan önce koleksiyonun endekslenip endekslenmediğini ya da "indexing" statüsünde olup olmadığını kullanıcıya bildirir. Aktif fiziksel koleksiyon okunabiliyorsa, koleksiyon statüsü `indexing` olsa bile `capabilities.query=true` ve `capabilities.retrieve=true` kalabilir; böylece rebuild sırasında eski aktif sürümden sorgu servis edilmeye devam eder. Ancak koleksiyonun okuma için kullandığı aktif embedding provider/model çifti kullanılamıyorsa (built-in model katalogda değil, `openai-compatible` servis yapılandırılmamış/erişilemiyor/key reddediliyor ya da model listede yok) bu durum `modelAvailability` alanında görünür, ilgili `EMBEDDING_*` kodu `blockers` içine girer ve `query`/`retrieve` capability bayrakları düşer. `EMBEDDING_MODEL_NOT_DOWNLOADED` ve `EMBEDDING_MODEL_UNVERIFIED` ise sadece `warnings` içinde görünür ve capability'leri düşürmez. Chat modeli koleksiyona ait değildir; tenant'a ait ve opsiyonel chat LLM sadece `capabilities.query`'yi etkiler (`capabilities.query = retrieve && chat yapılandırılmış && provider ok`). `CHAT_NOT_CONFIGURED` ve `CHAT_MODEL_UNVERIFIED` `warnings` içinde, `CHAT_PROVIDER_UNREACHABLE` / `CHAT_PROVIDER_AUTH_FAILED` / `CHAT_MODEL_MISSING` ise `blockers` içinde görünür; bunlar retrieve'i etkilemez.
 
 #### `POST /v1/rag/collections/:collectionId/query`
 
@@ -328,7 +328,7 @@ Maksat:
 - Seçilen mantıksal (logical) koleksiyon üzerinden kullanıcı sorusunu alıp retrieval + generation akışını çalıştırmak
 - Sonucu answer + sources şeklinde JSON olarak döndürmek
 
-Bu endpoint opsiyoneldir: tenant bir chat LLM seçmemişse (varsayılan) body doğrulamasından ve koleksiyon lookup'ından önce `503 CHAT_NOT_CONFIGURED` döner (`Retry-After` header'ı yoktur; bu geçici bir yük değil, bir konfigürasyon durumudur). Bu durumda istemci `/retrieve` kullanmalıdır.
+Bu endpoint opsiyoneldir: tenant bir chat LLM seçmemişse (varsayılan), body doğrulamasından ve koleksiyon çözümlemesinden sonra `503 CHAT_NOT_CONFIGURED` döner (başka tenant'ın koleksiyonu böylece her zaman 403/404 alır) (`Retry-After` header'ı yoktur; bu geçici bir yük değil, bir konfigürasyon durumudur). Bu durumda istemci `/retrieve` kullanmalıdır.
 
 Girdi:
 
@@ -366,7 +366,8 @@ Her query response `timings` alanını taşır (`queueMs`, `embeddingMs`, `searc
 - `422`: retrieval eşiği altında chunk kalmazsa (`NO_RELEVANT_CONTEXT`) veya retrieved chunk'lar cevap üretmeye yetmezse (`ANSWER_NOT_IN_RETRIEVED_CONTEXT`)
 - `502`: model boş cevap dönerse (`EMPTY_MODEL_RESPONSE`)
 - `429`: request rate limiter tenant/user/collection/operation anahtarı için limiti aştığında (`RATE_LIMIT_EXCEEDED`)
-- `503`: Eşzamanlı istek limiti aşıldığında, generation kuyruğunda bekleme süresi dolduğunda veya client timeout'a düştüğünde (`MODEL_BACKPRESSURE`)
+- `503`: Eşzamanlı istek limiti aşıldığında, generation kuyruğunda bekleme süresi dolduğunda, adım zaman aşımı (`stepTimeoutMs`) aşıldığında veya model servisi bağlantıyı kestiğinde (`MODEL_BACKPRESSURE`; `details.cause` nedeni söyler)
+- `499`: istemci bağlantıyı kapatırsa (`CLIENT_CLOSED_REQUEST`; yanıt kimseye ulaşmaz, yalnızca log ve audit log'a yazılır)
 - `503`: chat LLM yapılandırılmamışsa (`CHAT_NOT_CONFIGURED`) veya chat API'sine ulaşılamıyorsa (`CHAT_PROVIDER_UNREACHABLE`)
 - `502`: chat API HTTP hatası dönerse (`CHAT_PROVIDER_ERROR`; ör. geçersiz key 401, bilinmeyen model 404, 429, 5xx). `details` içinde `upstreamStatus`, `providerMessage` (API key redakte edilmiş), `chatModel`, `embeddingModel` bulunur
 - `503`: koleksiyon `openai-compatible` embedding kullanıyor ama embedding servisi artık yoksa (`EMBEDDING_PROVIDER_NOT_CONFIGURED`), embedding servisine ulaşılamıyorsa ya da built-in model indirilemiyor/yüklenemiyorsa (`EMBEDDING_PROVIDER_UNREACHABLE`)
@@ -450,7 +451,7 @@ Teorik rol:
 Repodaki implementasyon:
 
 - Bu katman [src/rag.ts](src/rag.ts) içindedir.
-- `answerQuestion(question, { collectionName, retrievalK, runtimeConfig, embeddingProvider, embeddingModel, retrievalDistanceThreshold, context, abortSignal })` bu mimarinin ana generation orkestrasyon fonksiyonudur. Chat LLM `chatTarget` parametresiyle gelir: router onu `resolveChatTarget` ile çözer (tenant'ın seçimi, yoksa sunucunun chat LLM'i).
+- `answerQuestion(question, { collectionName, retrievalK, runtimeConfig, embeddingProvider, embeddingModel, retrievalDistanceThreshold, context, abortSignal })` bu mimarinin ana generation orkestrasyon fonksiyonudur. Chat LLM `chatTarget` parametresiyle gelir: router onu `resolveChatTarget` ile çözer (tenant'ın seçimi; seçim yoksa chat hedefi yoktur).
 - `retrieveSources(question, { collectionName, k, runtimeConfig, embeddingProvider, embeddingModel, retrievalDistanceThreshold, context, abortSignal })` retrieval katmanını ayrı yardımcı olarak açar.
 - Embedding istemcisi [src/embeddings/](src/embeddings/) altındadır: `getEmbeddings(runtimeConfig, { provider, model })` `builtin` için kendi `BuiltinEmbeddings` sınıfını ([src/embeddings/builtin.ts](src/embeddings/builtin.ts); transformers.js v4, CPU, query prefix'i `task: search result | query: `, doküman prefix'i `title: none | text: `), `openai-compatible` için projenin kendi `OpenAICompatibleEmbeddings` sınıfını ([src/embeddings/openaiCompatibleEmbeddings.ts](src/embeddings/openaiCompatibleEmbeddings.ts); LangChain'in `OpenAIEmbeddings`'i çağrı başına iptal sinyali alamadığı için) döndürür; ikisi de LangChain `Embeddings` arayüzündedir. Built-in model kataloğu [src/embeddings/models.ts](src/embeddings/models.ts) içindedir. Chat ve embedding, OpenAI uyumlu servis kontrollerini [src/providers/openaiCompatible.ts](src/providers/openaiCompatible.ts) üzerinden paylaşır.
 
@@ -461,7 +462,7 @@ Bu katman sırayla şunları yapar:
 3. Sonuçlar artan `distanceScore` sırasına dizilir ve collection-specific `retrievalDistanceThreshold` üstündekiler elenir.
 4. Query tarafında, `chat.maxContextTokens` ayarlıysa bu bütçeye sığacak kadar chunk seçilir; ayarlı değilse retrieved chunk'ların tamamı gönderilir (`retrievalK x chunkSize` bağlamı zaten sınırlar).
 5. Retrieved chunk'lar system prompt içinde düzenlenir.
-6. Soruyu `HumanMessage`, bağlamı `SystemMessage` olarak modele verir; generation için global ve opsiyonel chat LLM kullanılır (koleksiyon bazlı chat modeli yoktur).
+6. Soruyu `HumanMessage`, bağlamı `SystemMessage` olarak modele verir; generation için tenant'a ait ve opsiyonel chat LLM kullanılır (seçim yoksa `503 CHAT_NOT_CONFIGURED`) (koleksiyon bazlı chat modeli yoktur).
 7. Model cevabı backend kontratına göre doğrulanır; grounded cevap yoksa string fallback yerine typed hata üretilir.
 
 Burada retrieval ile answerability farklı problemler olarak ele alınır:
@@ -517,7 +518,7 @@ Repodaki implementasyon:
 - Chat LLM tenant başınadır: tenant'ın seçtiği chat servisi + model varsa `/query` açılır, yoksa `503 CHAT_NOT_CONFIGURED`. Koleksiyon bazlı chat modeli yoktur.
 - Model parametreleri (`temperature`, `maxTokens`) sadece panelde (Ayarlar > Answers) set edilmişse gönderilir; aksi halde provider/model default'ları geçerlidir. `maxContextTokens` modele gönderilmez, sadece retrieved context için içsel bir üst sınırdır.
 - Servislerin API key'leri registry'de düz metin tutulur; API cevaplarında asla dönmez ve hata mesajlarından redakte edilir. `.local/*.secret` dosyaları ve key env değişkenleri artık yoktur.
-- Chat API hataları sınıflandırılır: ulaşılamıyorsa `503 CHAT_PROVIDER_UNREACHABLE`, HTTP hatası dönerse `502 CHAT_PROVIDER_ERROR`, timeout/abort ise `503 MODEL_BACKPRESSURE`.
+- Chat API hataları sınıflandırılır: ulaşılamıyorsa `503 CHAT_PROVIDER_UNREACHABLE`, HTTP hatası dönerse `502 CHAT_PROVIDER_ERROR`; istemci bağlantıyı kapatırsa `499 CLIENT_CLOSED_REQUEST` (yalnızca loglanır), adım zaman aşımı veya servisin bağlantıyı kesmesi ise `503 MODEL_BACKPRESSURE` (`details.cause` ile).
 
 Prompt tasarımı:
 
@@ -546,7 +547,7 @@ Repodaki implementasyon:
 
 - Indexing akışı [src/index.ts](src/index.ts), [src/indexing/jobs.ts](src/indexing/jobs.ts) ve [src/indexing/buildPhysicalCollection.ts](src/indexing/buildPhysicalCollection.ts) arasında bölünmüştür.
 - Job önce registry'ye yazılır ve worker tarafından `running` durumuna alınır.
-- Veri dosyası okunur, `pdfText` alanı boş olmayan kayıtlar `Document` nesnelerine dönüştürülür.
+- Koleksiyonun kendi klasörü (alt klasörleriyle) taranır; desteklenen dosyalar (pdf, doc, docx, txt, md) parsing worker'ında okunur, SHA-256 ile hash'lenir ve `Document` nesnelerine dönüştürülür ([src/ingestion/pipeline.ts](src/ingestion/pipeline.ts), [src/ingestion/parsingWorkerHost.ts](src/ingestion/parsingWorkerHost.ts)); okunamayan bir dosya yalnızca kendisi atlanır.
 - `RecursiveCharacterTextSplitter` ile chunk'lara bölünür.
 - Chunk'lar job'un hedef embedding çiftiyle (`targetEmbeddingProvider` / `targetEmbeddingModel`) embed edilir. `builtin` model henüz cache'te yoksa ilk job onu embedding'den önce bir kez indirir (~346 MB); indirilemezse job başarısız olur ve eski aktif snapshot korunur.
 - Her chunk'a metadata, `chunkIndex`, `collectionVersion` ve `physicalCollection` eklenir.
@@ -594,20 +595,22 @@ Bu, backend mimarisi açısından doğru bir ayrımdır: makineye ait olanla iş
 Bir istemci `POST /v1/rag/collections/:collectionId/query` çağırdığında bu repoda şu olay zinciri çalışır:
 
 1. Request context middleware `requestId`, `tenantId` ve `userId` üretir.
-2. Operational HTTP logger response sonunda structured event yazmak üzere isteği izler.
-3. Express JSON body'yi parse eder.
-4. Merkezi rate limiter `tenantId:userId:collectionId:operation` anahtarıyla query/retrieve/reindex isteklerini sınırlar; aşımda `429 RATE_LIMIT_EXCEEDED` döner.
-5. Chat LLM yapılandırılmamışsa istek burada `503 CHAT_NOT_CONFIGURED` ile biter (body doğrulaması ve collection lookup yapılmaz). Ardından Zod, `question` alanının boş olmayan bir string olduğunu doğrular.
-6. `resolveReadableCollection` registry + tenant + active physical + Chroma readability kontrolünü yapar.
-7. Collection görünür ama yetkisizse `403 COLLECTION_FORBIDDEN`, hiç yoksa `404 COLLECTION_NOT_FOUND` döner.
-8. `answerQuestion(question, { collectionName, retrievalK, embeddingProvider, embeddingModel, ... })` koleksiyonun aktif embedding çiftiyle çağrılır.
-9. `assertChromaCollectionReadable`, soru embedding'i (`embedQuery`) ve `similaritySearchVectorWithScore(queryVector, k)` timeout/abort koruması altında çalışır. Embedding hataları `EMBEDDING_PROVIDER_NOT_CONFIGURED` / `EMBEDDING_PROVIDER_UNREACHABLE` / `EMBEDDING_PROVIDER_ERROR` / `EMBEDDING_DIMENSION_MISMATCH` olarak sınıflandırılır.
-7. Chunk'lar `distanceScore` alanı ile sıralanır ve collection threshold üstündekiler elenir.
-8. Hiç chunk kalmazsa `422 NO_RELEVANT_CONTEXT` hatası döner.
-9. Chunk'lar prompt içinde birleştirilir (`chat.maxContextTokens` ayarlıysa bu bütçeye sığacak kadarı).
-10. Soru + system prompt, `ChatOpenAICompletions` üzerinden tenant'ın chat LLM'ine (seçimi yoksa sunucununkine) verilir; chat servisinin `maxParallelRequests` sınırı aşılırsa istek RAGStation'ın sırasında bekler.
-11. Model cevabı alınır ve boş cevap / no-answer sinyali backend tarafından doğrulanır.
-12. Başarılıysa `{ answer, distanceScoreThreshold, sources, collectionId, collectionDisplayName, activeVersion, chatModel, embeddingProvider, embeddingModel }` JSON cevabı döner; başarısızsa typed hata üretilir (chat API hataları `CHAT_PROVIDER_UNREACHABLE` / `CHAT_PROVIDER_ERROR`).
+2. Erişim katmanı (`ragAccess`) `Authorization: Bearer rsk_...` anahtarını ve CORS'u işler: anahtar tenant'ı belirler, başka koleksiyonlar 404 olur; bu katman request log'dan, body parser'dan ve rate limiter'dan önce çalışır.
+3. Operational HTTP logger response sonunda structured event yazmak üzere isteği izler.
+4. Express JSON body'yi parse eder.
+5. Merkezi rate limiter query/retrieve/reindex isteklerini sınırlar: anahtarsız isteklerde `tenantId:userId:collectionId:operation` anahtarıyla, erişim anahtarlı isteklerde anahtar başına tek bir kovayla (okuma istekleri dahil, anahtarın kendi limitiyle); aşımda `429 RATE_LIMIT_EXCEEDED` döner.
+6. Zod, `question` alanının boş olmayan bir string olduğunu doğrular (aksi halde `400 INVALID_REQUEST_BODY`).
+7. `resolveReadableCollection` registry + tenant + active physical + Chroma readability kontrolünü yapar.
+8. Collection görünür ama yetkisizse `403 COLLECTION_FORBIDDEN`, hiç yoksa `404 COLLECTION_NOT_FOUND` döner.
+9. Tenant'ın chat LLM'i seçilmemişse istek burada `503 CHAT_NOT_CONFIGURED` ile biter (body doğrulamasından ve collection çözümlemesinden sonra).
+10. `answerQuestion(question, { collectionName, retrievalK, embeddingProvider, embeddingModel, ... })` koleksiyonun aktif embedding çiftiyle çağrılır.
+11. `assertChromaCollectionReadable`, soru embedding'i (`embedQuery`) ve `similaritySearchVectorWithScore(queryVector, k)` timeout/abort koruması altında çalışır. Embedding hataları `EMBEDDING_PROVIDER_NOT_CONFIGURED` / `EMBEDDING_PROVIDER_UNREACHABLE` / `EMBEDDING_PROVIDER_ERROR` / `EMBEDDING_DIMENSION_MISMATCH` olarak sınıflandırılır.
+12. Chunk'lar `distanceScore` alanı ile sıralanır ve collection threshold üstündekiler elenir.
+13. Hiç chunk kalmazsa `422 NO_RELEVANT_CONTEXT` hatası döner.
+14. Chunk'lar prompt içinde birleştirilir (`maxContextTokens` ayarı doluysa bu bütçeye sığacak kadarı).
+15. Soru + system prompt, `ChatOpenAICompletions` üzerinden tenant'ın chat LLM'ine verilir; chat servisinin `maxParallelRequests` sınırı aşılırsa istek RAGStation'ın sırasında bekler.
+16. Model cevabı alınır ve boş cevap / no-answer sinyali backend tarafından doğrulanır.
+17. Başarılıysa `{ answer, distanceScoreThreshold, sources, collectionId, collectionDisplayName, activeVersion, chatModel, chatServiceId, embeddingProvider, embeddingModel, timings }` JSON cevabı döner; başarısızsa typed hata üretilir (chat API hataları `CHAT_PROVIDER_UNREACHABLE` / `CHAT_PROVIDER_ERROR`).
 
 Bu akışta backend'in görevi, retrieval ile LLM arasında bir bağlam kontratı oluşturmaktır.
 
@@ -817,16 +820,14 @@ Sonuç:
 - mimari çalışıyor
 - kalite ölçümü sistematik değil
 
-### 11.2 Test stratejisi eksik
+### 11.2 Test durumu
 
-Basit bir backend mimarisi sadece runtime demo ile değil, otomatik testlerle de desteklenmelidir.
+Repoda otomatik testler vardır: `test/` altında unit testler (config, registry, ingestion, embedding scheduler, indexing, ayarlar, snippet'ler...), `test/acceptance/` altında endpoint/kabul testleri (`npm test`) ve canlı Chroma gerektiren `test/integration/` testleri (`npm run test:integration`). Eşzamanlılık davranışı için ayrı, izole bir yük testi vardır (`npm run test:load`).
 
-Repoda eksik olanlar:
+Eksik olanlar daha çok kapsam ve kalite ölçümüyle ilgilidir:
 
-- unit test
-- integration test
-- endpoint test
-- config validation test
+- test kapsamının (coverage) ölçülmesi ve raporlanması yoktur
+- gerçek bir generation / retrieval kalitesini ölçen otomatik test yoktur (bkz. 11.1)
 
 ### 11.3 Retrieval observability durumu
 
@@ -841,13 +842,10 @@ Repoda retrieval/generation latency iki yerde görünürdür: structured operati
 
 ### 11.4 Readiness katmanı var, ama gerçek RAG akışını bire bir garanti etmiyor
 
-Repo artık ayrık bir readiness katmanına sahiptir ve şu kontrolleri yapar:
+Repo artık ayrık bir readiness katmanına sahiptir ve iki seviyede şu kontrolleri yapar:
 
-- Chroma erişilebilir mi
-- Hedef collection var mı ve boş mu
-- Varsayılan embedding kullanılabilir mi (`builtin`: model katalogda mı ve indirilmiş mi; `openai-compatible`: servis yapılandırılmış ve erişilebilir mi, API key kabul ediliyor mu, model `GET /models` listesinde var mı)
-- Chat LLM yapılandırılmışsa: provider erişilebilir mi, API key kabul ediliyor mu, model `GET /models` listesinde var mı
-- Veri dosyası okunabilir mi
+- `GET /ready` (sistem): registry erişilebilir mi, Chroma erişilebilir mi ve tenant'ın chat LLM'i (seçilmişse: provider erişilebilir mi, API key kabul ediliyor mu, model `GET /models` listesinde var mı). Varsayılan bir embedding yoktur; embedding burada denetlenmez.
+- `GET /v1/rag/collections/:collectionId/ready` (koleksiyon): aktif index var mı, Chroma'dan okunabiliyor mu ve koleksiyonun kendi embedding'i kullanılabilir mi (`builtin`: model katalogda mı ve indirilmiş mi; `openai-compatible`: servis yapılandırılmış ve erişilebilir mi, API key kabul ediliyor mu, model `GET /models` listesinde var mı); chat LLM seçilmişse onun durumu da eklenir
 
 Bu önemli bir olgunluk artışıdır. Ancak mevcut readiness katmanı yine de gerçek `POST /v1/rag/collections/:collectionId/query` akışını bire bir garanti etmez.
 
@@ -873,11 +871,11 @@ Bu şu anlama gelir:
 - Tek dosya değişince re-index o dosyanın süresi + bir Chroma kopyası kadar sürer
 - Kopyalama sonucu tam re-index ile birebir aynıdır (id, metin, metadata, vektör); bunu testler sınar
 
-Aktif koleksiyon yerinde silinmez; tüm işlemler yeni yaratılan versiyonlu fiziksel koleksiyon (zero-downtime pointer swap) üzerine inşa edilir, başarı halinde pointer değişir ve eski hedef `cleanup.retentionMs` sonrasında otomatik temizlenir.
+Aktif koleksiyon yerinde silinmez; tüm işlemler yeni yaratılan versiyonlu fiziksel koleksiyon (zero-downtime pointer swap) üzerine inşa edilir, başarı halinde pointer değişir ve eski hedef `retiredIndexRetentionMinutes` (Ayarlar > Housekeeping; varsayılan 60 dk, en az 5) sonrasında otomatik temizlenir.
 
 ### 11.7 API hardening durumu
 
-Åu backend özellikleri büyük oranda sisteme dahil edilmiştir:
+Şu backend özellikleri büyük oranda sisteme dahil edilmiştir:
 
 - request id (app katmanından `requestContext` ile dağıtılır)
 - auth/tenant (admin girişi her zaman açık; tek organizasyon, `default` tenant)
@@ -885,7 +883,7 @@ Aktif koleksiyon yerinde silinmez; tüm işlemler yeni yaratılan versiyonlu fiz
 - structured logging (HTTP, query/retrieve, admin reindex/job, index build/job runner ve cleanup akışları aynı event shape'i kullanır)
 - concurrency & backpressure (embedding'ler için hedef başına zamanlayıcı: sorgular önce ve birleştirilerek, indeksleme işleri sırayla, servis başına `maxParallelRequests`; generation için chat servisi başına semafor; bekleme kuyruk bekleme süresi ayarı (`queueTimeoutMs`) ile sınırlı)
 - payload limit (`1mb` JSON sınır aşımında HTML yerine düzgün `413` hatası dönülüyor)
-- request rate limiter (`tenantId:userId:collectionId:operation` anahtarıyla `429 RATE_LIMIT_EXCEEDED`)
+- request rate limiter (`tenantId:userId:collectionId:operation` anahtarıyla; erişim anahtarlı isteklerde anahtar başına tek kova, okumalar dahil; aşımda `429 RATE_LIMIT_EXCEEDED`)
 - timings contract (her retrieve/query response `timings` döndürür)
 
 Admin auth yerleşik kullanıcılarla çalışır (harici kimlik sağlayıcı yoktur); public `/v1/rag` tenant/user bilgisini erişim anahtarından ya da (anahtar zorunluluğu kapatılmışsa) header tabanlı request context'ten alır. Bu nedenle rate limiting tenant/user boyutunu destekler, ancak kimlik doğrulama entegrasyonu ayrı bir üretim gereksinimi olarak kalır.
@@ -975,7 +973,7 @@ Ama şu iddialar henüz doğru değildir:
 - ölçümlenmiş kalite güvencesi var
 - production-hardening tamamlandı
 - benchmark automation var
-- test coverage yeterli
+- test coverage ölçülmüş ve yeterli bulunmuş (testler vardır; coverage ölçülmez)
 - olgun retrieval observability mevcut
 
 ## 14. Sonuç
@@ -997,7 +995,7 @@ Dolayısıyla "Vanilla RAG'i backend olarak tanımlayıp implement etme" hedefi 
 Eksik kalan kısımlar ise çekirdek mimariden çok sistem olgunluğu ile ilgilidir:
 
 - benchmark/evaluation
-- test automation
+- test kapsamının ölçülmesi (testler var; coverage ve kalite ölçümü yok)
 - readiness checks
 - richer observability
 - safer indexing semantics

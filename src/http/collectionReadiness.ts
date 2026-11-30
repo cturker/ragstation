@@ -30,7 +30,7 @@ export type CollectionReadinessPayload = {
     /** openai-compatible: the embedding service the active index was built with. */
     embeddingServiceId?: string;
     embeddingModelAvailable: boolean;
-    /** The tenant's chat LLM model (its choice, else the server's), or null when there is none (retrieve-only). */
+    /** The tenant's chat LLM model (its choice), or null when there is none (retrieve-only). */
     chatModel: string | null;
     /** The chat service of that model, or null when there is none. */
     chatServiceId: string | null;

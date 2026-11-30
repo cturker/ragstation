@@ -15,7 +15,7 @@ This file documents the endpoints that third-party user-facing frontends will us
 | --- | --- | --- | --- |
 | `Authorization` | Yes by default (Settings: *Public API needs an access key*) | none | `Bearer <collection access key>`; then the key decides the tenant and the collection, see [Access keys](#access-keys-websites-and-cors) |
 | `x-tenant-id` | No | `default` | Tenant scoping; used only while the server does not require an access key (ignored with a key) |
-| `x-user-id` | No | `local-dev` | Per-user tracking and rate limiting |
+| `x-user-id` | No | `local-dev` | Per-user tracking and rate limiting; used only while the server does not require an access key (with a key the user is `access-key`, with an admin session it is the username, and the header is ignored) |
 | `x-request-id` | No | Generated UUID | Traceability in logs and error responses; every response returns it in the `X-Request-Id` header |
 
 ## Access Keys, Websites And CORS
@@ -34,7 +34,7 @@ Authorization: Bearer rsk_...
 - **Limit.** A key has its own request limit per minute (`maxRequestsPerMinute`), shared by everyone who uses it, for every route (reads included). Over it: `429 RATE_LIMIT_EXCEEDED` with `Retry-After`.
 - **Publishable.** A web page that uses a key shows it to its visitors; this is expected. What protects the collection is the key's scope: one collection, read only, the websites allowed for it, its own limit. Deleting the key stops it at once.
 
-**Web pages of other websites (CORS).** Browsers send an `Origin` header; the server compares it with its own address (the request's `Host`, or `server.publicBaseUrl`):
+**Web pages of other websites (CORS).** Browsers send an `Origin` header; the server compares it with its own address (the request's `Host`, or the *Public address* setting, `publicBaseUrl`, Settings > Apps & websites):
 
 | Request | Result |
 | --- | --- |
@@ -197,7 +197,7 @@ Default summary response shape:
 }
 ```
 
-The example above has the optional chat LLM configured. The chat part of `/ready` is per tenant (the `x-tenant-id` header, `default` when it is missing), because each tenant can choose its chat LLM (`PUT /v1/admin/chat-settings`): `config.chatSource` is `tenant` (its choice) or `none` (no choice), and `config.chatServiceId` / `config.chatModel` name the chat LLM that answers `/query`. If the tenant chose a chat service that no longer exists, `queryEnabled` is `true`, `queryReady` is `false` and the blocker is `CHAT_SERVICE_NOT_FOUND`.
+The example above has the optional chat LLM configured. The chat part of `/ready` is per tenant, because each tenant can choose its chat LLM (`PUT /v1/admin/chat-settings`). Which tenant depends on the setting *Public API needs an access key*: while it is off, the `x-tenant-id` header decides (`default` when it is missing); with the default (on), an anonymous caller gets only `{ status, ready, message }` for the tenant `default`, and with an admin session the session's tenant is used. For that tenant, `config.chatSource` is `tenant` (its choice) or `none` (no choice), and `config.chatServiceId` / `config.chatModel` name the chat LLM that answers `/query`. If the tenant chose a chat service that no longer exists, `queryEnabled` is `true`, `queryReady` is `false` and the blocker is `CHAT_SERVICE_NOT_FOUND`.
 
 Answer generation is optional: without a chat LLM (the shipped default) the backend is retrieve-only, and `/ready` reports it like this:
 
@@ -236,16 +236,19 @@ Public collection list and detail responses use a sanitized DTO:
       "chunkSize": 1000,
       "chunkOverlap": 200,
       "embeddingProvider": "builtin",
-      "embeddingModel": "onnx-community/embeddinggemma-2-ONNX"
+      "embeddingModel": "onnx-community/embeddinggemma-2-ONNX",
+      "embeddingServiceId": null
     },
     "desiredSnapshot": {
       "distanceMetric": "cosine",
       "chunkSize": 1000,
       "chunkOverlap": 200,
       "embeddingProvider": "builtin",
-      "embeddingModel": "onnx-community/embeddinggemma-2-ONNX"
+      "embeddingModel": "onnx-community/embeddinggemma-2-ONNX",
+      "embeddingServiceId": null
     },
     "changedFields": [],
+    "documentsChanged": false,
     "note": "The index matches the saved settings."
   },
   "readyUrl": "/v1/rag/collections/col_123/ready",
@@ -257,7 +260,7 @@ Public collection list and detail responses use a sanitized DTO:
 Notes:
 
 - Public DTOs do not expose top-level `tenantId`, `embeddingProvider`, `embeddingModel`, `activePhysicalCollection`, `activeEmbeddingProvider`, or `activeEmbeddingModel`.
-- `indexState` snapshots include `embeddingProvider` and `embeddingModel`: changing either one in the admin configuration makes `indexState.status` `reindex_required` until a reindex completes.
+- `indexState` snapshots include `embeddingProvider`, `embeddingModel` and `embeddingServiceId` (`null` for the built-in model): changing any of them in the admin configuration makes `indexState.status` `reindex_required` until a reindex completes. `indexState.documentsChanged` is `true` when documents were uploaded since the last successful index (this also makes the status `reindex_required`).
 - Collections have no chat model of their own: the optional chat LLM used by `/query` is chosen per tenant (see `GET /ready` and the admin chat settings).
 - `description`, `indexedFileCount`, `chunkCount`, `activeVersion`, and `indexState` may be `null`.
 - `indexedFileCount` is the number of files whose content is searchable (unsupported or unreadable files are not counted); it is `null` before the first index and for indexes built before the field existed, until the next reindex.
@@ -292,16 +295,19 @@ Example response:
           "chunkSize": 1000,
           "chunkOverlap": 200,
           "embeddingProvider": "builtin",
-          "embeddingModel": "onnx-community/embeddinggemma-2-ONNX"
+          "embeddingModel": "onnx-community/embeddinggemma-2-ONNX",
+          "embeddingServiceId": null
         },
         "desiredSnapshot": {
           "distanceMetric": "cosine",
           "chunkSize": 1000,
           "chunkOverlap": 200,
           "embeddingProvider": "builtin",
-          "embeddingModel": "onnx-community/embeddinggemma-2-ONNX"
+          "embeddingModel": "onnx-community/embeddinggemma-2-ONNX",
+          "embeddingServiceId": null
         },
         "changedFields": [],
+        "documentsChanged": false,
         "note": "The index matches the saved settings."
       },
       "readyUrl": "/v1/rag/collections/col_123/ready",
@@ -407,6 +413,7 @@ Example: collection is rebuilding, but the previous active snapshot is still rea
   "modelAvailability": {
     "embeddingProvider": "openai-compatible",
     "embeddingModel": "embed-collection-specific",
+    "embeddingServiceId": "ollama-9a1c3e5d7b",
     "embeddingModelAvailable": true,
     "chatModel": "gemma3:4b",
     "chatServiceId": "ollama-4f2a9c1b7e",
@@ -435,8 +442,8 @@ Example: collection is rebuilding, but the previous active snapshot is still rea
 
 Embedding model nuance:
 
-- `modelAvailability.embeddingProvider` / `modelAvailability.embeddingModel` are the embedding the active index was built with, which is what live reads use right now. A new collection starts on the built-in model unless it names an embedding service; nothing changes an existing collection's embedding by itself.
-- If `modelAvailability.desiredEmbeddingProvider` / `desiredEmbeddingModel` appear, the admin configuration was changed and a reindex is still needed before live reads switch to that future embedding. Both fields appear together whenever the saved provider or model differs from the active pair.
+- `modelAvailability.embeddingProvider` / `modelAvailability.embeddingModel` (and, for an `openai-compatible` embedding, `modelAvailability.embeddingServiceId`, the embedding service connection; absent for the built-in model) are the embedding the active index was built with, which is what live reads use right now. A new collection starts on the built-in model unless it names an embedding service; nothing changes an existing collection's embedding by itself.
+- If `modelAvailability.desiredEmbeddingProvider` / `desiredEmbeddingModel` appear, the admin configuration was changed and a reindex is still needed before live reads switch to that future embedding. Both fields appear together whenever the saved provider, model or embedding service differs from the active one (so also when only the service differs). `modelAvailability.desiredEmbeddingServiceId` accompanies them when the saved configuration names an embedding service.
 - This matters after an admin updates `embeddingProvider` or `embeddingModel` but before reindex completes.
 - `embeddingModelAvailable` comes from a cheap check of the active pair that never runs an embedding: the built-in catalog for `builtin` (a not-yet-downloaded built-in model still counts as available; it downloads on first use), or the service's `GET /models` for `openai-compatible`.
 
@@ -508,7 +515,7 @@ Notes:
 
 Use this when the frontend should return a grounded answer plus the supporting sources.
 
-Answer generation is optional. It needs a chat LLM (any OpenAI-compatible chat completions API: Ollama `/v1`, LM Studio, vLLM, OpenAI, OpenRouter, ...): the tenant's choice (`PUT /v1/admin/chat-settings`, see the [admin API](./admin_api_endpoints.md#chat-services-and-the-chat-choice)). When there is none (the default), this endpoint returns `503 CHAT_NOT_CONFIGURED` before the body is validated and before the collection is looked up; use `/retrieve` instead. Check `GET /ready` (`queryEnabled`) or `capabilities.query` in collection readiness before enabling a Query action.
+Answer generation is optional. It needs a chat LLM (any OpenAI-compatible chat completions API: Ollama `/v1`, LM Studio, vLLM, OpenAI, OpenRouter, ...): the tenant's choice (`PUT /v1/admin/chat-settings`, see the [admin API](./admin_api_endpoints.md#chat-services-and-the-chat-choice)). When there is none (the default), this endpoint returns `503 CHAT_NOT_CONFIGURED`; use `/retrieve` instead. The check comes after the body and the collection: a bad body (`400`) and collection errors (`403`, `404`, `503`) are reported first. Check `GET /ready` (`queryEnabled`) or `capabilities.query` in collection readiness before enabling a Query action.
 
 Request body:
 

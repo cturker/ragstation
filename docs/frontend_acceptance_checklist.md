@@ -6,7 +6,7 @@ Use this checklist to evaluate whether a frontend built against this backend is 
 
 - Uses only `/v1/rag` and `/v1/admin` endpoints.
 - Does not call legacy `/rag/query` or `/rag/retrieve`.
-- Sends `x-tenant-id`, `x-user-id`, and `x-request-id`.
+- Sends `x-request-id` always. On `/v1/rag` it sends the collection's access key as `Authorization: Bearer <key>`; `x-tenant-id` and `x-user-id` are only used when keys are not required (the setting `requireAccessKey` is on by default).
 - Does not assume `204` responses have JSON bodies.
 - Uses `GET /v1/rag/collections/:collectionId/ready` before enabling query or retrieve actions.
 - Uses `ready.capabilities.query` and `ready.capabilities.retrieve` instead of inferring capability from `status` alone.
@@ -45,19 +45,19 @@ Use this checklist to evaluate whether a frontend built against this backend is 
 
 ## Admin UX Checks
 
-- Uses `GET /v1/admin/auth/session` to bootstrap admin auth state when admin auth is enabled.
+- Uses `GET /v1/admin/auth/session` to bootstrap admin auth state (sign-in is always on).
 - Can log in with `POST /v1/admin/auth/login` and log out with `POST /v1/admin/auth/logout`.
 - Redirects `/admin/` to `/admin/login` or an equivalent login route when unauthenticated.
 - Fetches `POST /v1/admin/auth/action-token` just before protected admin mutations.
 - Sends `x-admin-action-token` only on protected mutating admin routes, not on read-only or validation-only requests.
 - Derives admin tenant and user context from the authenticated session instead of trusting user-editable inputs.
-- Enforces role-aware UI state: `viewer` read-only, `operator` can mutate non-destructive flows, `admin` can delete collections and jobs.
+- Enforces role-aware UI state: `viewer` read-only, `operator` can mutate non-destructive flows, `admin` can delete collections and jobs and additionally manage embedding services (`manageEmbeddingServices`), chat services (`manageChatServices`), access keys (`manageAccessKeys`), users (`manageUsers`) and settings (`manageSettings`).
 - Can create collections with `POST /v1/admin/collections`.
 - Shows backend defaults for create forms with `GET /v1/admin/config/defaults`.
 - Shows runtime embedding model suggestions for create forms with `GET /v1/admin/models` (`providers.builtin.models`, and each embedding service's `models` in `embeddingServices`).
 - For `openai-compatible`, lets the create/edit form choose an embedding service (`embeddingServiceId`, from `GET /v1/admin/models` `embeddingServices`) and lists that service's models.
 - Can list, add (with a connection test), edit and delete embedding services with `/v1/admin/embedding-services`, shows the `warnings` the API returns, never shows or keeps API keys after saving, and explains `409 EMBEDDING_SERVICE_IN_USE` (`details.collections`).
-- Lets the create/edit form choose `embeddingProvider` (`builtin` or `openai-compatible`) next to `embeddingModel`, defaulting to `modelDefaults` from `GET /v1/admin/config/defaults`, and requires a model when `openai-compatible` is not the default provider.
+- Lets the create/edit form choose `embeddingProvider` (`builtin` or `openai-compatible`) next to `embeddingModel`, defaulting to `modelDefaults` from `GET /v1/admin/config/defaults`, and requires a model for `openai-compatible`.
 - Handles create/reindex preflight failures `422 UNAVAILABLE_MODEL` (show `details.availableModels`), `422 EMBEDDING_PROVIDER_NOT_CONFIGURED`, and `503 EMBEDDING_PROVIDER_UNREACHABLE`.
 - Does not send `chatModel` in collection create/update/validate bodies (it is rejected with `400 INVALID_REQUEST_BODY`); the chat LLM is chosen per tenant with `GET/PUT/DELETE /v1/admin/chat-settings` (admin only), and chat services are managed with `/v1/admin/chat-services`.
 - Uses validate endpoints before expensive saves or reindex actions.

@@ -1,6 +1,6 @@
 # Admin API Reference
 
-This file documents the collection-management, job-management, and audit-log endpoints under `/v1/admin`.
+This file documents the endpoints under `/v1/admin`: sign-in and first-run setup, users, settings, collections and their documents, jobs, embedding and chat services, access keys and code samples, the runtime view and the audit log.
 
 If the frontend only needs end-user question answering, this file is optional. For admin consoles, provisioning tools, and operational dashboards, it is required.
 
@@ -21,7 +21,7 @@ Role matrix:
 
 | Role | Allowed admin surface |
 | --- | --- |
-| `viewer` | Read-only `GET /v1/admin/**` (settings included) plus auth session endpoints and the own password |
+| `viewer` | Read-only: every `GET /v1/admin/**` (settings included) except users and access keys (admins only; code samples with a key need an admin too), plus the auth session endpoints and the own password |
 | `operator` | Viewer access plus create, validate, update, reindex, job cancel, and document upload/delete (`manageDocuments`) |
 | `admin` | Operator access plus collection delete, job delete, bulk delete, embedding services (`manageEmbeddingServices`), chat services and the chat choice (`manageChatServices`), collection access keys (`manageAccessKeys`), users (`manageUsers`) and server settings (`manageSettings`) |
 
@@ -49,7 +49,7 @@ Notes:
 
 - `x-tenant-id` and `x-user-id` matter only on the public `/v1/rag` API, and only when it does not require an access key (Settings > Apps & websites).
 - `/v1/admin/**` derives tenant and user from the authenticated session and ignores incoming `x-tenant-id` and `x-user-id`.
-- Validation endpoints stay exempt from action-token checks because they do not mutate persistent state.
+- Validation endpoints (`POST .../validate`) and the connection tests (`POST /v1/admin/embedding-services/test`, `POST /v1/admin/chat-services/test`) need no action token because they do not change stored state; the tests still need their capability (admins).
 
 ## Collection Configuration Fields
 
@@ -227,7 +227,7 @@ Request body:
 
 ### `POST /v1/admin/auth/action-token`
 
-Mints a short-lived signed token for a specific mutating admin route. The frontend should call this just in time before `POST`, `PATCH`, or `DELETE` admin mutations.
+Mints a short-lived signed token for a specific mutating admin route. The frontend should call this just in time before `POST`, `PUT`, `PATCH`, or `DELETE` admin mutations.
 
 Request body:
 
@@ -247,11 +247,11 @@ Response:
 }
 ```
 
-Send the returned `actionToken` as the `x-admin-action-token` header on the matching mutation. Returns `403 FORBIDDEN` when the session's role lacks the capability for the requested route.
+Send the returned `actionToken` as the `x-admin-action-token` header on the matching mutation. Returns `403 FORBIDDEN` when the session's role lacks the capability for the requested route, and `400 INVALID_REQUEST_BODY` when the method and path match no admin route or a route that needs no token (for example a validation).
 
 ### `POST /v1/admin/auth/logout`
 
-Clears the session cookie and invalidates the in-memory session.
+Clears the session cookie and invalidates the in-memory session → `204`. No session needed (signing out twice is fine).
 
 ## First admin and users
 
@@ -265,7 +265,7 @@ No session needed. Creates the first admin and signs it in, in one step: `{ "set
 
 - `403 SETUP_CODE_INVALID`: wrong code.
 - `409 SETUP_DONE`: a user exists already.
-- `429 RATE_LIMIT_EXCEEDED` (`Retry-After: 1`): one attempt per second.
+- `429 RATE_LIMIT_EXCEEDED` (`Retry-After: 1`): after a wrong code, the next attempt has to wait a second.
 - `400 INVALID_REQUEST_BODY`: the username or password breaks the rules below.
 
 ### `GET /v1/admin/users`
@@ -392,7 +392,7 @@ Behavior:
 
 `PATCH /v1/admin/collections/:collectionId`
 
-All fields above are optional on update.
+All fields above are optional on update. Limits are the same as on create (`retrievalK` at most 50). `embeddingServiceId` cannot be cleared with `null`: send another service id, or switch the collection to `builtin`.
 
 Special cases:
 
@@ -418,6 +418,7 @@ Reindex-bound fields:
 - `chunkOverlap`
 - `embeddingProvider`
 - `embeddingModel`
+- `embeddingServiceId`
 
 If any reindex-bound field changes, the backend persists the configuration but expects a reindex before the indexed snapshot fully matches the desired settings.
 
@@ -463,10 +464,10 @@ Notes:
 
 - Before saving, the backend runs a cheap embedding preflight on the resolved `embeddingProvider` / `embeddingModel`. It never downloads a model or runs an embedding. The optional chat LLM is not checked: collections can be created and indexed without it.
   - `builtin`: the model must be in the built-in catalog. A model that is not downloaded yet is fine; it is downloaded at the start of the first indexing.
-  - `openai-compatible`: `embedding.baseUrl` must be configured, and a free `GET {embedding.baseUrl}/models` must succeed and (when the service lists models) include the model.
+  - `openai-compatible`: the collection's embedding service must exist, and a free `GET /models` on it must succeed and (when the service lists models) include the model.
 - On failure nothing is created:
   - `422 UNAVAILABLE_MODEL`: no model for `openai-compatible`, a built-in model outside the catalog (`details.availableModels` is the catalog), or a model the embedding service does not offer (`details.availableModels` from its `GET /models`).
-  - `422 EMBEDDING_PROVIDER_NOT_CONFIGURED`: `openai-compatible` was chosen but `embedding.baseUrl` is not set.
+  - `422 EMBEDDING_PROVIDER_NOT_CONFIGURED`: `openai-compatible` was chosen but the tenant has no embedding service yet (add one under Embedding services), or the chosen service was removed.
   - `503 EMBEDDING_PROVIDER_UNREACHABLE`: the embedding service cannot be reached or rejects the API key (`details.embeddingBaseUrl`, optional `details.httpStatus`).
 
 Example `422` response:
@@ -639,7 +640,6 @@ Supported query params:
 - `limit`
 - `cursor`
 
-`collectionId` ve `operation` tekrar eden query param olarak gönderilebilir; backend bunları çoklu seçim filtreleri olarak işler.
 
 Example response:
 
@@ -669,7 +669,7 @@ Example response:
 Notes:
 
 - `collectionId` and `operation` are optional filters; both can be supplied multiple times for an OR filter over exact matches.
-- Recorded operations include `collection_create`, `collection_update` (with `details.changedFields`: the names of the settings that changed, never their values), `delete` (collection), `document_upload`, `document_delete`, `reindex`, `job_cancel`, `job_delete`, `job_delete_batch`, `access_key_create`, `access_key_update`, `access_key_delete`, `user_create`, `user_update`, `user_delete`, `password_change`, `admin_setup`, `settings_update` (with `details.changedSettings`: the keys, never the values), `query` and `retrieve`, plus index job events (`index_job`). Reading a job (`GET /v1/admin/jobs/:jobId` and `/events`) is not recorded. `GET /v1/admin/audit-log/operations` lists the ones in the tenant's log.
+- Recorded operations include `collection_create`, `collection_update` (with `details.changedFields`: the names of the settings that changed, never their values), `delete` (collection), `document_upload`, `document_delete`, `reindex`, `job_cancel`, `job_delete`, `job_delete_batch`, `access_key_create`, `access_key_update`, `access_key_delete`, `user_create`, `user_update`, `user_delete`, `password_change`, `admin_setup`, `settings_update` (with `details.changedSettings`: the keys, never the values), `embedding_service_create`, `embedding_service_update`, `embedding_service_delete`, `chat_service_create`, `chat_service_update`, `chat_service_delete`, `chat_settings_update`, `chat_settings_reset`, `query` and `retrieve`, plus index job events (`index_job`). Reading a job (`GET /v1/admin/jobs/:jobId` and `/events`) is not recorded. `GET /v1/admin/audit-log/operations` lists the ones in the tenant's log.
 - When `collectionId` is provided, the route applies the same tenant visibility checks as other collection-scoped admin endpoints, one collection at a time.
 - Another tenant's collection returns `403 COLLECTION_FORBIDDEN`; an unknown collection returns `404 COLLECTION_NOT_FOUND`.
 - `limit` is capped by the backend, and `nextCursor` is opaque.
@@ -769,10 +769,10 @@ Example request:
 
 Notes:
 
-- Unknown body keys are rejected with `400 INVALID_REQUEST_BODY`. This includes `chatModel`: collections no longer have a chat model (the optional chat LLM is global).
+- Unknown body keys are rejected with `400 INVALID_REQUEST_BODY`. This includes `chatModel`: collections have no chat model (the optional chat LLM is chosen per tenant, under Chat services).
 - Patching reindex-bound fields usually changes `collection.indexState` to `reindex_required`.
 - After patching `embeddingProvider` or `embeddingModel`, public RAG reads keep using the snapshotted active embedding (`activeEmbeddingProvider` / `activeEmbeddingModel`) until reindex succeeds.
-- `PATCH` itself does not run the embedding preflight; use the validate endpoint to check a new embedding first (embedding readiness codes such as `EMBEDDING_MODEL_UNSUPPORTED`, `EMBEDDING_PROVIDER_NOT_CONFIGURED`, `EMBEDDING_PROVIDER_UNREACHABLE`, `EMBEDDING_MODEL_MISSING` appear as blockers, `EMBEDDING_MODEL_NOT_DOWNLOADED` / `EMBEDDING_MODEL_UNVERIFIED` as warnings). The reindex preflight checks it again before a job starts.
+- `PATCH` itself does not run the embedding preflight; use the validate endpoint to check a new embedding first (embedding readiness codes such as `EMBEDDING_MODEL_UNSUPPORTED`, `EMBEDDING_PROVIDER_NOT_CONFIGURED`, `EMBEDDING_PROVIDER_UNREACHABLE`, `EMBEDDING_PROVIDER_AUTH_FAILED`, `EMBEDDING_MODEL_MISSING` appear as blockers, `EMBEDDING_MODEL_NOT_DOWNLOADED` / `EMBEDDING_MODEL_UNVERIFIED` as warnings). The reindex preflight checks it again before a job starts.
 
 ### `DELETE /v1/admin/collections/:collectionId`
 
@@ -818,7 +818,7 @@ Notes:
 
 - Returns `202 Accepted`.
 - If a reindex is already active, the backend returns `409 COLLECTION_INDEX_ALREADY_RUNNING` (`details.jobId`, `details.status`). This is checked before the model preflight.
-- Before queueing, the backend runs the same cheap embedding preflight as create on the collection's saved `embeddingProvider` / `embeddingModel` (the job builds with that pair). It never downloads or embeds: a built-in model only has to be in the catalog (if it is not downloaded yet, the job downloads it once before embedding), and an `openai-compatible` model is checked with a free `GET {embedding.baseUrl}/models`. On failure no job starts: `422 UNAVAILABLE_MODEL`, `422 EMBEDDING_PROVIDER_NOT_CONFIGURED`, or `503 EMBEDDING_PROVIDER_UNREACHABLE`. The chat LLM is never involved in indexing, so a retrieve-only deployment can still index.
+- Before queueing, the backend runs the same cheap embedding preflight as create on the collection's saved `embeddingProvider` / `embeddingModel` (the job builds with that pair). It never downloads or embeds: a built-in model only has to be in the catalog (if it is not downloaded yet, the job downloads it once before embedding), and an `openai-compatible` model is checked with a free `GET /models` on the collection's embedding service. On failure no job starts: `422 UNAVAILABLE_MODEL`, `422 EMBEDDING_PROVIDER_NOT_CONFIGURED`, or `503 EMBEDDING_PROVIDER_UNREACHABLE`. The chat LLM is never involved in indexing, so a retrieve-only deployment can still index.
 - When the job succeeds, the collection's `activeEmbeddingProvider` / `activeEmbeddingModel` become the job's `targetEmbeddingProvider` / `targetEmbeddingModel`.
 - Reindex is one of the rate-limited operations.
 - A job of a collection without documents fails with "This collection has no indexable documents. Upload documents (.txt, .md, .pdf, .doc, .docx), then re-index."
@@ -954,8 +954,8 @@ Rules for every upload and delete:
 
 - While a reindex job of the collection is queued or running, uploads and deletes return `409 COLLECTION_INDEX_ALREADY_RUNNING` (`details.jobId`, `details.status`).
 - Supported types: `.txt`, `.md`, `.pdf`, `.doc`, `.docx`. File names are plain names (no paths), may not start with a dot, and may not contain `< > : " | ? *` or control characters. UTF-8 names (for example Turkish characters) are kept.
-- Each file may be at most `uploads.maxFileSizeMb` (default 50 MB; larger files return `413 FILE_TOO_LARGE`), at most 20 files per request (`400 TOO_MANY_FILES`).
-- With admin auth on, uploads and deletes need the `manageDocuments` capability (operator, admin) and an action token for the exact path, like other mutations.
+- Each file may be at most `maxUploadFileSizeMb` (Settings > Uploads; default 50 MB; larger files return `413 FILE_TOO_LARGE`), at most 20 files per request (`400 TOO_MANY_FILES`).
+- Uploads and deletes need the `manageDocuments` capability (operator, admin) and an action token for the exact path, like other mutations.
 - Files are written next to a temporary name and then renamed, so an interrupted upload never replaces an existing document.
 
 ### `GET /v1/admin/collections/:collectionId/files`
@@ -983,7 +983,9 @@ Example response:
 Uploads one or more documents as `multipart/form-data`, each in a part named `files`. A file with the name of an existing document replaces it.
 
 ```bash
-curl -F "files=@handbook.pdf" -F "files=@notes.md" \
+# Assumes a signed-in cookie jar and a token minted for POST on this path (see http_workflows.md).
+curl -b cookies.txt -H "x-admin-action-token: $ACTION_TOKEN" \
+  -F "files=@handbook.pdf" -F "files=@notes.md" \
   http://localhost:3010/v1/admin/collections/my-docs-1a2b3c4d5e/files
 ```
 
@@ -1003,7 +1005,7 @@ Example response (`201 Created`):
 }
 ```
 
-Files that cannot be accepted are listed in `rejected` (`UNSUPPORTED_FILE` or `INVALID_FILE_NAME`) while the others are stored. If no file can be accepted, the response is `400 UNSUPPORTED_FILE` with the list in `details.rejected`. A request without files returns `400 INVALID_REQUEST_BODY`.
+Files that cannot be accepted are listed in `rejected` (`UNSUPPORTED_FILE` or `INVALID_FILE_NAME`) while the others are stored. If no file can be accepted, the response is `400 UNSUPPORTED_FILE` with the list in `details.rejected`. A request without files, or one that is not `multipart/form-data`, returns `400 INVALID_REQUEST_BODY`.
 
 ### `DELETE /v1/admin/collections/:collectionId/files/:fileName`
 
@@ -1290,7 +1292,8 @@ Request body:
 
 Rules:
 
-- Every provided job must exist for the current tenant.
+- `jobIds` must not be empty (`400 INVALID_REQUEST_BODY`).
+- Every provided job must exist for the current tenant; one unknown id fails the whole request with `404 ROUTE_NOT_FOUND`.
 - Every provided job must already be terminal.
 - If any job is queued or running, the whole request fails with `400 INVALID_JOB_STATUS`.
 - Success returns `204 No Content`.
@@ -1330,10 +1333,10 @@ Rules:
 | `COLLECTION_STORAGE_INCONSISTENT` | `503` | Document delete: the document's chunks could not be removed from the search index (Chroma unreachable); nothing was deleted, retry later |
 | `INVALID_JOB_STATUS` | `400` | Job action was attempted in the wrong job state |
 | `UNAVAILABLE_MODEL` | `422` | Create or reindex preflight: no embedding model for `openai-compatible`, a built-in model outside the catalog, or a model the embedding service does not offer; see `details.availableModels` and `details.recommendedActions` |
-| `EMBEDDING_PROVIDER_NOT_CONFIGURED` | `422` | Create: `openai-compatible` was chosen without a service and the tenant has no embedding service yet |
+| `EMBEDDING_PROVIDER_NOT_CONFIGURED` | `422` | Create: `openai-compatible` was chosen without a service and the tenant has no embedding service yet; create or reindex: the collection's embedding service was removed |
 | `EMBEDDING_PROVIDER_UNREACHABLE` | `503` | Create or reindex preflight could not reach the embedding service or the API key was rejected; see `details.embeddingBaseUrl` |
 | `ROUTE_NOT_FOUND` | `404` | Job lookup failed tenant scoping or the route is wrong |
-| `RATE_LIMIT_EXCEEDED` | `429` | Reindex limit was hit, too many failed sign-ins (`Retry-After`), or a second setup attempt within a second |
+| `RATE_LIMIT_EXCEEDED` | `429` | Reindex limit was hit, too many failed sign-ins (`Retry-After`), or a setup attempt within a second of a wrong setup code |
 | `SETUP_DONE` | `409` | `POST /setup`: a user exists already |
 | `SETUP_CODE_INVALID` | `403` | `POST /setup`: the setup code is wrong |
 | `USER_EXISTS` | `409` | `POST /users`: the username is taken |

@@ -79,7 +79,7 @@ export const ADMIN_ACTION_TOKEN_TTL_MS = 5 * 60 * 1000;
 /** Failed sign-ins per client and username before a wait (then LOGIN_WINDOW_MS). */
 const MAX_FAILED_LOGINS = 10;
 const LOGIN_WINDOW_MS = 15 * 60 * 1000;
-/** After a wrong setup code, the next attempt waits a second (the code has 80 bits; this keeps guessing pointless). */
+/** After a wrong setup code, the next attempt waits a second (the code has about 99 bits; this keeps guessing pointless). */
 const SETUP_ATTEMPT_INTERVAL_MS = 1000;
 /** Most throttle entries kept: beyond it the oldest go first, so the map cannot grow without bound. */
 const MAX_THROTTLE_ENTRIES = 10_000;
@@ -252,7 +252,7 @@ export function isAdminActionTokenRequired(method: string, path: string): boolea
   return matchAdminRoute(method, path)?.actionTokenRequired ?? false;
 }
 
-/** "ABCD-EFGH-…": 80 random bits in Crockford-like base32 (no 0/O, 1/I/L), easy to type from a log. */
+/** "ABCD-EFGH-…": about 99 random bits (20 characters of 31) in Crockford-like base32 (no 0/O, 1/I/L), easy to type from a log. */
 export function createSetupCode(): string {
   const alphabet = "23456789ABCDEFGHJKMNPQRSTUVWXYZ";
   const bytes = randomBytes(20);

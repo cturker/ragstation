@@ -74,7 +74,7 @@ The rest of this folder is the API contract.
 - Documents: every collection's documents are uploaded and managed with `GET/POST /v1/admin/collections/:collectionId/files` and `DELETE /v1/admin/collections/:collectionId/files/:fileName`. Uploads need a reindex to become searchable; deletes leave search results at once. See [admin_api_endpoints.md](./admin_api_endpoints.md#documents-of-a-collection).
 - `GET /v1/rag/collections/:collectionId/ready` may still return `200` while query is blocked; read `capabilities`, `blockers`, and `warnings`.
 - Answer generation is optional. `POST /v1/rag/collections/:collectionId/query` needs a chat LLM (any OpenAI-compatible chat completions API): the tenant's choice (`PUT /v1/admin/chat-settings`, with a chat service added in the admin panel); without one (the default) the backend is retrieve-only and `/query` returns `503 CHAT_NOT_CONFIGURED`. `GET /ready` reports this as `queryEnabled: false` and `systemReadyFor: "retrieve-and-index"`. Chat provider failures return `503 CHAT_PROVIDER_UNREACHABLE` or `502 CHAT_PROVIDER_ERROR`.
-- Send `x-request-id` on all requests. Send `x-tenant-id` and `x-user-id` on public `/v1/rag/**` requests, and derive those values from the active session for `/v1/admin/**` (sign-in is always on). By default `/v1/rag/**` needs a collection access key instead of `x-tenant-id` (Settings > Apps & websites).
+- Send `x-request-id` on all requests. Public `/v1/rag/**` requests need a collection access key (`Authorization: Bearer rsk_...`) or an admin session by default (Settings > Apps & websites > *Public API needs an access key*, on by default): `x-tenant-id` and `x-user-id` alone are not enough, and they are used only while that setting is off (a key decides the tenant itself and its requests run as the user `access-key`). For `/v1/admin/**` (sign-in is always on), derive those values from the active session instead of sending them.
 - Embeddings come from one of two providers: `builtin` (default; an ONNX model running inside the backend on CPU, downloaded once on first indexing, no external service) or `openai-compatible` (any OpenAI-compatible `/v1/embeddings` API such as Ollama, OpenAI, LM Studio, vLLM). Each collection stores its own provider and model; a new collection starts on the built-in model unless it names an embedding service, reads always use the pair the active index was built with, and changing provider or model requires a reindex. Retrieve/query responses report `embeddingProvider` and `embeddingModel`; embedding failures return `EMBEDDING_PROVIDER_NOT_CONFIGURED`, `EMBEDDING_PROVIDER_UNREACHABLE`, `EMBEDDING_PROVIDER_ERROR`, or `409 EMBEDDING_DIMENSION_MISMATCH`.
 - Use `GET /v1/admin/config/defaults` to show create-form backend defaults (the *New collections* settings and the built-in default `embeddingProvider` / `embeddingModel`), and `GET /v1/admin/models` to show embedding model suggestions per provider (built-in catalog and the `openai-compatible` service's model list). Collections have no chat model field.
 - `POST /v1/rag/collections/:collectionId/query` returns an answer, effective model metadata, and sources. `POST /v1/rag/collections/:collectionId/retrieve` returns effective model metadata and sources.
@@ -87,7 +87,7 @@ The rest of this folder is the API contract.
 - `GET /v1/admin/collections/:collectionId/physical-collections` shows physical collection lifecycle visibility for rebuild, cleanup, and failed target states.
 - `GET /v1/admin/audit-log` is the persisted newest-first operations history; `collectionId` and `operation` can be repeated for multi-select filters.
 - Some write endpoints return `204 No Content`; do not call `response.json()` on them.
-- Query, retrieve, and reindex operations are rate-limited and return `429 RATE_LIMIT_EXCEEDED` with `Retry-After`.
+- Query, retrieve, and reindex operations are rate-limited and return `429 RATE_LIMIT_EXCEEDED` with `Retry-After`. With an access key every `/v1/rag` request (reads included) is limited, in one bucket per key shared by everyone who uses it.
 - JSON request bodies are limited to `1mb`.
 
 ## Which File To Give A Coding Agent
@@ -114,7 +114,7 @@ If they want to review whether the generated frontend actually respects the back
 - A working public-RAG browser example lives at [`../test_frontend/index.html`](../test_frontend/index.html).
 - Its usage and customization guide lives at [`../test_frontend/README.md`](../test_frontend/README.md).
 - It demonstrates the current list, detail, readiness, retrieve, and query flows against `/v1/rag`.
-- It also shows `x-tenant-id`, `x-user-id`, `x-request-id`, `requestId`, `Retry-After`, and readiness-driven UI enablement.
+- It also shows `x-tenant-id`, `x-user-id`, `x-request-id`, `requestId`, `Retry-After`, and readiness-driven UI enablement. It has an access-key field (paste a collection access key; it is sent as `Authorization: Bearer ...`), which the public API needs by default (the tenant headers alone work only while *Public API needs an access key* is off).
 - It works against a retrieve-only backend too: without a chat LLM, **Generate Answer** stays disabled with an explanation (`CHAT_NOT_CONFIGURED` warning), and its invalid-body demo posts to `/retrieve`.
 - It is intentionally a public API example, not an admin collection-management UI.
 

@@ -311,7 +311,7 @@
                     </div>
                     <p id="csSettingsSummary" class="text-sm text-slate-600">Loading the chat choice...</p>
                     <p id="csSettingsStatus" class="hidden rounded-lg border p-2 text-xs"></p>
-                    <p class="text-xs text-slate-500">The chat LLM that writes the answers of Query for all collections. Retrieve never needs it. Without a choice here, the chat LLM from the server settings is used, if there is one.</p>
+                    <p class="text-xs text-slate-500">The chat LLM that writes the answers of Query for all collections. Retrieve never needs it. Without a choice here, the server writes no answers: Query returns 503 CHAT_NOT_CONFIGURED and apps show the matching passages.</p>
                     <form id="csSettingsForm" class="grid grid-cols-1 md:grid-cols-2 gap-4">
                         <div>
                             <label class="block text-xs font-bold text-slate-500 uppercase mb-1" for="csSettingsService">Chat service</label>
@@ -327,7 +327,7 @@
                             <p id="csSettingsModelHint" class="mt-1 text-xs text-slate-500"></p>
                         </div>
                         <div class="md:col-span-2 flex justify-end gap-3">
-                            <button type="button" id="btnCsSettingsReset" class="px-4 py-2 border border-slate-200 text-slate-700 hover:bg-slate-50 rounded-lg text-sm font-medium">Use server default</button>
+                            <button type="button" id="btnCsSettingsReset" class="px-4 py-2 border border-slate-200 text-slate-700 hover:bg-slate-50 rounded-lg text-sm font-medium">Turn answers off</button>
                             <button type="submit" id="btnCsSettingsSave" class="bg-indigo-600 hover:bg-indigo-700 text-white px-6 py-2 rounded-lg text-sm font-bold shadow-sm">Save</button>
                         </div>
                     </form>
