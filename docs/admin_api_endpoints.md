@@ -384,6 +384,7 @@ Behavior:
 - Embedding: omitted `embeddingProvider` / `embeddingModel` mean the built-in model (`modelDefaults`). `openai-compatible` needs an explicit `embeddingModel` (otherwise `422 UNAVAILABLE_MODEL`). The stored provider and model belong to the collection and never change by themselves.
 - Collections have no chat model. Sending `chatModel` (or any other unknown field) returns `400 INVALID_REQUEST_BODY`. The chat LLM used by `/query` is chosen per tenant and optional (see [chat services and the chat choice](#chat-services-and-the-chat-choice)).
 - Omitted create fields are filled from the *New collections* settings and the model defaults.
+- `chunkOverlap` must be smaller than `chunkSize`, checked after the defaults are filled in (`400 INVALID_REQUEST_BODY`, `details.issues[0].path` `["chunkOverlap"]`).
 - A newly created collection starts as a logical record; it is not queryable until indexing produces an active version.
 - Use `GET /v1/admin/config/defaults` to show backend defaults in the create form before save.
 - Use `GET /v1/admin/models` to populate model autocomplete or datalist suggestions while still allowing free text.
@@ -392,7 +393,7 @@ Behavior:
 
 `PATCH /v1/admin/collections/:collectionId`
 
-All fields above are optional on update. Limits are the same as on create (`retrievalK` at most 50). `embeddingServiceId` cannot be cleared with `null`: send another service id, or switch the collection to `builtin`.
+All fields above are optional on update. Limits are the same as on create (`retrievalK` at most 50). `chunkOverlap` must stay smaller than `chunkSize` on the merged result: a smaller `chunkSize` alone is refused (`400 INVALID_REQUEST_BODY`) when the stored overlap would not fit, and nothing is saved. `embeddingServiceId` cannot be cleared with `null`: send another service id, or switch the collection to `builtin`.
 
 Special cases:
 

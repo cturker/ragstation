@@ -17,6 +17,7 @@ import { describeEmbeddingReadiness } from "../readiness.js";
 import { resolveEmbeddingTarget } from "../embeddings/services.js";
 import { normalizeEmbeddingServiceId } from "../collections/indexState.js";
 import { recommendedActionFor, unique } from "../readiness.js";
+import { HttpError } from "./errors.js";
 
 export type CollectionValidationIssue = {
   code: string;
@@ -241,6 +242,22 @@ function buildChangedFields(collection: RagCollection, patch: UpdateCollectionPa
   }
 
   return changed;
+}
+
+/**
+ * Refuses chunk settings that cannot be indexed (the overlap must be smaller than the chunk size), on the values the
+ * collection ends up with: a create with the defaults filled in, or an update merged with the stored values. Without
+ * it a create or PATCH would save settings that only fail later, in the next index job.
+ */
+export function assertChunkSettings(settings: { chunkSize: number; chunkOverlap: number }): void {
+  if (settings.chunkOverlap >= settings.chunkSize) {
+    throw new HttpError(
+      400,
+      "INVALID_REQUEST_BODY",
+      `chunkOverlap (${settings.chunkOverlap}) must be smaller than chunkSize (${settings.chunkSize}).`,
+      { issues: [{ path: ["chunkOverlap"], message: "must be smaller than chunkSize" }] },
+    );
+  }
 }
 
 export function buildUpdateValidationDraft(
