@@ -104,10 +104,9 @@ These changes are usually safe:
 
 Read these files together with this example:
 
-- [`../docs/frontend_agent_handoff.md`](../docs/frontend_agent_handoff.md)
+- [`../docs/building_with_ai.md`](../docs/building_with_ai.md) (integration rules, agent prompt, acceptance checklist)
 - [`../docs/user_api_endpoints.md`](../docs/user_api_endpoints.md)
 - [`../docs/http_workflows.md`](../docs/http_workflows.md)
-- [`../docs/frontend_acceptance_checklist.md`](../docs/frontend_acceptance_checklist.md)
 - [`../docs/openapi.yaml`](../docs/openapi.yaml)
 
 ## Recommendation For End Users

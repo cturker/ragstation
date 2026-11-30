@@ -11,13 +11,30 @@ An LLM-agnostic retrieval server that finds the evidence in your documents. Run 
 
 Who it is for:
 
-- **Developers** building a chatbot or internal tool who want retrieval over their own documents.
-- **People connecting documents to an AI assistant or agent.**
-- **Learners** who want a small, readable reference implementation of retrieval-augmented generation (RAG).
+- **Companies and teams** that want search and answers over their own documents (handbooks, policies, product documentation, support articles) on their own server, with users and roles, access keys and an audit log.
+- **Developers** building a chatbot, a support widget or an internal tool on top of retrieval over their own documents.
+- **Individuals** who want to search their own document library on their own computer.
+- **Anyone connecting documents to an AI assistant or agent.**
 
 ![RAGStation features: multi-collection management, per-collection embedding models, web admin panel, built-in or external embeddings, REST API for apps and agents, and optional grounded answers](assets/brand/github-feature-highlights-1536x1024.png)
 
-**Many collections, many users, one server.** Each collection is isolated, with its own documents, index and embedding model. A re-index builds the new version next to the active one, so search keeps working, and an incremental re-index embeds only the files that changed. Searches go ahead of indexing work and are merged into shared model calls, index jobs wait in a queue and take turns batch by batch, and tenants take turns for answer generation. Every request reports where its time went (`timings`, and live stages with `Accept: text/event-stream`), and `GET /v1/admin/runtime` shows what the server is busy with. Details, measured numbers and limits: [docs/concurrency.md](docs/concurrency.md).
+## Features
+
+- **Many collections on one server.** Each collection has its own documents, index and embedding model, kept apart from the others.
+- **Your documents, uploaded in the browser or over the API.** TXT, MD, PDF, DOC and DOCX; drag and drop, replace or delete files at any time.
+- **A built-in embedding model, no setup.** EmbeddingGemma runs on the CPU inside RAGStation (downloaded on first use). Or choose, per collection, any OpenAI-compatible embedding service: Ollama, OpenAI, LM Studio and others.
+- **Search that shows its sources.** A question returns the closest passages with their file and distance, ready to pass to the language model you prefer.
+- **Optional written answers, grounded in your documents.** Connect any OpenAI-compatible chat model; answers use only the retrieved passages and say so when the documents do not contain the answer.
+- **Re-index without downtime.** A new index is built next to the active one and replaces it only when it is complete; an incremental re-index embeds only the files that changed.
+- **Ready for your app or website.** Per-collection access keys (read only, allowed websites, their own request limit) and ready-made code: a chat widget to paste into any web page, JavaScript, curl, PowerShell and Python.
+- **An admin panel for everything.** Collections, documents, index jobs, a Playground to try searches, embedding and chat services, users, settings, the audit log and system health.
+- **Users and roles.** Sign-in with viewer, operator and admin roles, a one-time setup code for the first admin, protected changes and an audit log of who changed what.
+- **Fair under load.** Searches go ahead of indexing and share model calls, index jobs queue and take turns, and every request reports where its time went (`timings`, live stages); `GET /v1/admin/runtime` shows what the server is busy with. Details and measured numbers: [docs/concurrency.md](docs/concurrency.md).
+- **Settings in the panel, applied at once.** Limits, upload size, chunking defaults and answer parameters change without a restart; only the machine settings (port, folders) are in `.env`.
+- **Your data stays with you.** Self-hosted: with the built-in embedding model and a local chat model (for example Ollama), documents and questions never leave your machine.
+- **One command to run.** `docker compose up -d` starts RAGStation and Chroma (amd64 and arm64), and a sample collection is ready to search on the first start.
+- **A documented API.** REST with an OpenAPI description, step-by-step HTTP examples and a guide for building apps with AI coding agents ([docs/](docs/README.md)).
+- **Open source** under the Apache-2.0 license.
 
 The guide below goes from the quickest start to the more advanced setups. Stop at the level you need.
 
@@ -167,7 +184,8 @@ const prompt = `Answer only from this context:\n\n${context}\n\nQuestion: ${ques
 - Every retrieve and query response has `timings` (queue, embedding, search and, for query, generation in ms). Send `Accept: text/event-stream` to get the request's stage while it runs (`queued`, `embedding`, `searching`, …) followed by the normal result: [docs/user_api_endpoints.md](docs/user_api_endpoints.md#request-stages-and-timings).
 - A runnable browser example is at `http://localhost:3010/test-frontend/` (source in [test_frontend/](test_frontend/README.md)). The full API is in [docs/user_api_endpoints.md](docs/user_api_endpoints.md), [docs/http_workflows.md](docs/http_workflows.md) and [docs/openapi.yaml](docs/openapi.yaml).
 - Your app can also manage collections and their documents over the admin API: create a collection, upload or delete documents, re-index and follow the job, as shown in [Level 2](#level-2--search-your-own-documents). Every endpoint is in [docs/admin_api_endpoints.md](docs/admin_api_endpoints.md).
-- AI assistants: an MCP server that exposes retrieval as a tool is planned.
+- Building the app with an AI coding agent (Claude Code, Cursor, ...): [docs/building_with_ai.md](docs/building_with_ai.md) says what to give the agent and has a prompt to copy.
+- AI assistants: an MCP server that exposes retrieval as a tool is planned ([roadmap](docs/roadmap.md)).
 
 ### Put a collection into an app or a website
 
@@ -345,8 +363,10 @@ The two places for settings (`.env` for the machine, the admin panel for the res
 
 - [docs/configuration.md](docs/configuration.md) — the two places for settings, the machine's environment variables, every panel setting, running on another machine.
 - [docs/admin_auth.md](docs/admin_auth.md) — sign-in, setup code, users, roles, sessions and action tokens.
-- [docs/operations.md](docs/operations.md) — readiness, rate limits, timings, concurrency, index cleanup, CLI scripts.
-- [docs/README.md](docs/README.md) — API documentation index: public and admin endpoints, HTTP workflows, OpenAPI, guides for building a frontend.
+- [docs/operations.md](docs/operations.md) — readiness, rate limits, timings, logs, index cleanup, CLI scripts.
+- [docs/concurrency.md](docs/concurrency.md) — many collections, users and jobs on one server: queues, limits, measured numbers.
+- [docs/building_with_ai.md](docs/building_with_ai.md) — building an app on RAGStation with an AI coding agent.
+- [docs/README.md](docs/README.md) — index of all docs: public and admin API, HTTP workflows, OpenAPI, architecture.
 - [docs/roadmap.md](docs/roadmap.md) — planned features; [CHANGELOG.md](CHANGELOG.md) — release notes.
 - Stack: Node.js, TypeScript, Express 5, LangChain, Chroma, SQLite (`better-sqlite3`), transformers.js (built-in embeddings).
 

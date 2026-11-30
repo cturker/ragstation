@@ -14,10 +14,7 @@ docker compose logs backend      # with Docker
 
 Open `/admin`. The sign-in page shows **Create the first admin**: enter the setup code, a username and a password (twice). The admin is created in one step and signed in. The code works only while there is no user, only from the console (never over HTTP); after a wrong code, the next attempt waits a second. Two setups never both succeed. A new code is made at each start while there is still no user.
 
-For API clients:
-
-- `GET /v1/admin/setup` returns `{ "required": true }` while there is no user.
-- `POST /v1/admin/setup` with `{ "setupCode", "username", "password" }` creates the first admin and returns 201 with the session and the cookie. Errors: 403 `SETUP_CODE_INVALID`, 409 `SETUP_DONE` (a user exists), 429 (the previous attempt was a wrong code less than a second ago).
+API clients use `GET` and `POST /v1/admin/setup`; see [First admin and users](./admin_api_endpoints.md#first-admin-and-users) for the request and the errors.
 
 ## Users
 
@@ -26,7 +23,7 @@ Admins manage users in the panel (**Users**) or with `/v1/admin/users`:
 - Usernames: 1 to 64 characters, letters, digits, dot, dash or underscore; stored in lower case.
 - Passwords: 12 to 256 characters. They are stored only as scrypt hashes. The limits come from `GET /v1/admin/users` (`passwordRule`, `usernameRule`), so a client never keeps its own copy.
 - The last admin can be neither demoted nor removed (409 `LAST_ADMIN`).
-- Everyone changes their own password with `PUT /v1/admin/account/password` (panel: **Change password**). It asks for the current password (403 `PASSWORD_INVALID` when it is wrong), ends the user's other sessions and renews this one.
+- Everyone changes their own password in the panel (**Change password**) or with `PUT /v1/admin/account/password`. It asks for the current password, ends the user's other sessions and renews this one.
 
 A lost password: there is no e-mail reset. Run where the server's data folder is:
 
@@ -64,10 +61,4 @@ Known limit: the client is told apart by its IP address. Behind a reverse proxy 
 
 ## Session flow (for API clients)
 
-1. `GET /v1/admin/setup` once on boot; if `required` is true, show the setup form (`POST /v1/admin/setup`).
-2. `POST /v1/admin/auth/login` with `{ "username": "...", "password": "..." }`; the backend verifies the stored hash and sets the session cookie. 401 means wrong name or password.
-3. `GET /v1/admin/auth/session` restores the session on boot: `{ authenticated: true, session, capabilities }`, or 401 when not signed in.
-4. Before each state-changing request, fetch a token with `POST /v1/admin/auth/action-token` and send it as the `x-admin-action-token` header.
-5. `POST /v1/admin/auth/logout` clears the cookie.
-
-Full request and response details: [admin_api_endpoints.md](./admin_api_endpoints.md) and [http_workflows.md](./http_workflows.md).
+The order of calls (setup check, login, session, action token, logout) is in [Admin Authentication](./admin_api_endpoints.md#admin-authentication); requests and responses are in [admin_api_endpoints.md](./admin_api_endpoints.md), with examples in [http_workflows.md](./http_workflows.md#2-admin-auth-flow).

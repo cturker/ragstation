@@ -197,7 +197,7 @@ Default summary response shape:
 }
 ```
 
-The example above has the optional chat LLM configured. The chat part of `/ready` is per tenant, because each tenant can choose its chat LLM (`PUT /v1/admin/chat-settings`). Which tenant depends on the setting *Public API needs an access key*: while it is off, the `x-tenant-id` header decides (`default` when it is missing); with the default (on), an anonymous caller gets only `{ status, ready, message }` for the tenant `default`, and with an admin session the session's tenant is used. For that tenant, `config.chatSource` is `tenant` (its choice) or `none` (no choice), and `config.chatServiceId` / `config.chatModel` name the chat LLM that answers `/query`. If the tenant chose a chat service that no longer exists, `queryEnabled` is `true`, `queryReady` is `false` and the blocker is `CHAT_SERVICE_NOT_FOUND`.
+The example above has the optional chat LLM configured. The chat part of `/ready` is per tenant, because each tenant can choose its chat LLM (`PUT /v1/admin/chat-settings`). Which tenant depends on [requiring a key](#access-keys-websites-and-cors): while the setting is off, the `x-tenant-id` header decides (`default` when it is missing); with the default (on), an anonymous caller gets only `{ status, ready, message }` for the tenant `default`, and with an admin session the session's tenant is used. For that tenant, `config.chatSource` is `tenant` (its choice) or `none` (no choice), and `config.chatServiceId` / `config.chatModel` name the chat LLM that answers `/query`. If the tenant chose a chat service that no longer exists, `queryEnabled` is `true`, `queryReady` is `false` and the blocker is `CHAT_SERVICE_NOT_FOUND`.
 
 Answer generation is optional: without a chat LLM (the shipped default) the backend is retrieve-only, and `/ready` reports it like this:
 
@@ -208,11 +208,11 @@ Answer generation is optional: without a chat LLM (the shipped default) the back
 
 `systemReadyFor` values: `query-and-index`, `retrieve-and-index`, `query`, `retrieve`, `index`, `neither`. `/ready` has no check of a default embedding: every collection has its own embedding, checked by `GET /v1/rag/collections/:collectionId/ready`, so a failing embedding service never changes the system report. With a chat LLM chosen but unreachable or misconfigured, `systemReadyFor` is `retrieve-and-index`, `queryReady` is `false`, and `ready` is `false`.
 
-The chat LLM check is a free, cached (30 s per service) `GET {baseUrl}/models` request to the tenant's chat service, never a generation. Its readiness codes (capability `query` only) are `CHAT_NOT_CONFIGURED` (skip), `CHAT_PROVIDER_UNREACHABLE`, `CHAT_PROVIDER_AUTH_FAILED`, `CHAT_MODEL_MISSING` (blocking failures for `query` only), `CHAT_MODEL_UNVERIFIED` (warning: the provider has no `GET /models` listing), and `CHAT_MODEL_AVAILABLE` (pass). `GET /ready?details=true` returns `capabilities: { retrieve: { ready, message }, query: { enabled, ready, message }, index: { ready, message } }` and `dependencies.chat: { configured, baseUrl, model, reachable, authOk, modelListed, ok, latencyMs, httpStatus?, availableModels?, error? }` (`modelListed` is `true`, `false`, or `"unknown"`; the API key is never returned).
+The chat LLM check is a free, cached (30 s per service) `GET {baseUrl}/models` request to the tenant's chat service, never a generation. Its readiness codes (capability `query` only) are listed under [collection readiness](#get-v1ragcollectionscollectionidready), plus `CHAT_NOT_CONFIGURED` as `skip` and `CHAT_MODEL_AVAILABLE` as `pass`. `GET /ready?details=true` returns `capabilities: { retrieve: { ready, message }, query: { enabled, ready, message }, index: { ready, message } }` and `dependencies.chat: { configured, baseUrl, model, reachable, authOk, modelListed, ok, latencyMs, httpStatus?, availableModels?, error? }` (`modelListed` is `true`, `false`, or `"unknown"`; the API key is never returned).
 
-Embeddings are not part of `/ready` (there is no default embedding to check); each collection's embedding is checked by its collection `/ready` (`modelAvailability`). That check is cheap and never runs an embedding: for the `builtin` provider it checks the built-in model catalog and whether the model is already in the `RAG_EMBEDDING_CACHE_DIR` folder; for an embedding service it is a free, cached `GET {baseUrl}/models`. Its codes are `EMBEDDING_MODEL_READY` (pass), `EMBEDDING_MODEL_NOT_DOWNLOADED` (warning, non-blocking: the built-in model is downloaded once on the first indexing), `EMBEDDING_MODEL_UNVERIFIED` (warning: the service has no `GET /models` listing), and the blocking failures `EMBEDDING_MODEL_UNSUPPORTED`, `EMBEDDING_PROVIDER_NOT_CONFIGURED`, `EMBEDDING_PROVIDER_UNREACHABLE`, `EMBEDDING_PROVIDER_AUTH_FAILED`, `EMBEDDING_MODEL_MISSING`. The API key is never returned.
+Embeddings are not part of `/ready` (there is no default embedding to check); each collection's embedding is checked by its collection `/ready` (`modelAvailability`; the check and its codes are described there; a passing check is `EMBEDDING_MODEL_READY`). The API key is never returned.
 
-Use `/ready` for deployment, operations, and environment diagnostics. `blockers` and `warnings` describe capability readiness, while `operationalAlerts` and `operations` provide aggregate queue, cleanup, and runtime context. For collection-specific frontend state, use `GET /v1/rag/collections/:collectionId/ready`.
+Use `/ready` for deployment, operations, and environment diagnostics (more in [operations.md](./operations.md#health-and-readiness)). `blockers` and `warnings` describe capability readiness, while `operationalAlerts` and `operations` provide aggregate queue, cleanup, and runtime context. For collection-specific frontend state, use `GET /v1/rag/collections/:collectionId/ready`.
 
 ## Public Collection DTO
 
@@ -445,7 +445,7 @@ Embedding model nuance:
 - `modelAvailability.embeddingProvider` / `modelAvailability.embeddingModel` (and, for an `openai-compatible` embedding, `modelAvailability.embeddingServiceId`, the embedding service connection; absent for the built-in model) are the embedding the active index was built with, which is what live reads use right now. A new collection starts on the built-in model unless it names an embedding service; nothing changes an existing collection's embedding by itself.
 - If `modelAvailability.desiredEmbeddingProvider` / `desiredEmbeddingModel` appear, the admin configuration was changed and a reindex is still needed before live reads switch to that future embedding. Both fields appear together whenever the saved provider, model or embedding service differs from the active one (so also when only the service differs). `modelAvailability.desiredEmbeddingServiceId` accompanies them when the saved configuration names an embedding service.
 - This matters after an admin updates `embeddingProvider` or `embeddingModel` but before reindex completes.
-- `embeddingModelAvailable` comes from a cheap check of the active pair that never runs an embedding: the built-in catalog for `builtin` (a not-yet-downloaded built-in model still counts as available; it downloads on first use), or the service's `GET /models` for `openai-compatible`.
+- `embeddingModelAvailable` comes from a cheap check of the active pair that never runs an embedding: the built-in model catalog and whether the model is already in the `RAG_EMBEDDING_CACHE_DIR` folder for `builtin` (a not-yet-downloaded built-in model still counts as available; it downloads on first use), or the service's free, cached `GET {baseUrl}/models` for `openai-compatible`.
 
 Chat model nuance:
 
@@ -455,8 +455,7 @@ Chat model nuance:
 Possible readiness codes (inside the `200 OK` payload — these are distinct from the HTTP error codes below):
 
 - Blockers: `COLLECTION_NO_ACTIVE_PHYSICAL_COLLECTION`, `COLLECTION_ACTIVE_PHYSICAL_UNREADABLE`, `EMBEDDING_MODEL_UNSUPPORTED`, `EMBEDDING_PROVIDER_NOT_CONFIGURED`, `EMBEDDING_PROVIDER_UNREACHABLE`, `EMBEDDING_PROVIDER_AUTH_FAILED`, `EMBEDDING_MODEL_MISSING`, `CHAT_PROVIDER_UNREACHABLE`, `CHAT_PROVIDER_AUTH_FAILED`, `CHAT_MODEL_MISSING`, `CHAT_SERVICE_NOT_FOUND` (the chosen chat service is gone; the `CHAT_*` blockers only block `query`; `retrieve` stays available).
-- Warnings: `COLLECTION_INDEX_JOB_ACTIVE`, `EMBEDDING_MODEL_NOT_DOWNLOADED` (the built-in model downloads on first use), `EMBEDDING_MODEL_UNVERIFIED` (the embedding service does not list its models), `CHAT_NOT_CONFIGURED` (retrieve-only; `/query` is disabled), `CHAT_MODEL_UNVERIFIED` (the provider does not list its models).
-
+- Warnings: `COLLECTION_INDEX_JOB_ACTIVE`, `EMBEDDING_MODEL_NOT_DOWNLOADED` (non-blocking: the built-in model is downloaded once on the first indexing), `EMBEDDING_MODEL_UNVERIFIED` (the embedding service does not list its models), `CHAT_NOT_CONFIGURED` (retrieve-only; `/query` is disabled), `CHAT_MODEL_UNVERIFIED` (the provider does not list its models).
 Frontend rule:
 
 - use `capabilities.query` and `capabilities.retrieve`,
@@ -594,15 +593,15 @@ data: { ...the same body as the JSON response... }
 
 - `stage` is `queued` (waiting before the query embedding starts), `embedding`, `searching`, `generation_queued` (waiting for a chat LLM slot, `query` only) or `generating` (`query` only). Stages arrive in this order and only when they happen: a request that does not wait gets no `queued` event.
 - `waitingFor` is only on `queued` / `generation_queued`: `indexing` (the embedding model is busy with an index job's batch), `other_requests` (other searches or answers hold the slots) or `model_loading` (the built-in model is loading; on its very first use it is also downloaded). It never names other collections or tenants.
-- Searches that wait for the same embedding model are embedded together in one call (up to 16), so searches that arrive while the model is busy cost one more model round together, not one each. A client that disconnects, or a search that times out, leaves the queue: its search is never embedded.
+- A client that disconnects, or a search that times out, leaves the queue: its search is never embedded (how searches are queued and merged: [concurrency.md](./concurrency.md#what-you-can-rely-on)).
 - The last event is exactly one `result` (the JSON response body) or one `error` (the same error envelope as in JSON mode; its `status` field is the HTTP status the JSON mode would have used).
 - Errors found before the work starts (invalid body, unknown or forbidden collection, collection not ready, `CHAT_NOT_CONFIGURED`) are normal HTTP errors in both modes.
 - While a request waits, a comment line (`: keep-alive`) is sent every 15 s.
 - Without the header nothing changes: one JSON response.
 
-**Answers and the LLM.** RAGStation manages retrieval for many collections, users and jobs itself. Answer generation (query) runs on the LLM server you connect; that server decides how many answers are generated at once and how fast. RAGStation sends up to the chat service's `maxParallelRequests` requests at once, keeps the rest in its own queue and reports the wait (`generation_queued`, `generationQueueMs`). Waiting inside the LLM server is not visible to RAGStation and counts as `generationMs`. The chat service's `maxParallelRequests` is set by the admin to what that LLM server handles; `GET /v1/admin/server-info` → `generation.note` returns this statement for clients to show.
+**Answers and the LLM.** Answer generation (`query`) runs on the LLM server you connect, which decides how many answers are generated at once and how fast. RAGStation queues the answers beyond the chat service's `maxParallelRequests` and reports that wait (`generation_queued`, `generationQueueMs`); waiting inside the LLM server counts as `generationMs`. The full statement is in [concurrency.md](./concurrency.md#query-and-the-llm); `GET /v1/admin/server-info` → `generation.note` returns it for clients to show.
 
-**Queue timeout.** A request that waits longer than *Longest wait in a queue* (Settings > Load, default 30 s) in the embedding model's queue or for its chat service gets `503 MODEL_BACKPRESSURE` with a `Retry-After` header (seconds) and `details: { stage, waitedMs, retryAfterSeconds }` (`stage` is `queued` or `generation_queued`). `Retry-After` and `retryAfterSeconds` are the same value: a tenth of that setting, at least 1 and at most 10 seconds (3 with the default 30 s). The work itself is bounded separately by the step timeout (Settings > Load > *Step timeout*, 180 s by default).
+**Queue timeout.** A request that waits longer than *Longest wait in a queue* in the embedding model's queue or for its chat service gets `503 MODEL_BACKPRESSURE` (see [Public Error Codes](#public-error-codes); the setting is in [configuration.md](./configuration.md#everything-else-the-admin-panel), what happens in a queue in [concurrency.md](./concurrency.md#what-you-can-rely-on) and [operations.md](./operations.md#concurrency-model)).
 
 ## Public Error Codes
 
@@ -616,7 +615,7 @@ data: { ...the same body as the JSON response... }
 | `NO_RELEVANT_CONTEXT` | `422` | Retrieval did not find acceptable chunks |
 | `ANSWER_NOT_IN_RETRIEVED_CONTEXT` | `422` | Chunks were retrieved but cannot support a grounded answer |
 | `EMPTY_MODEL_RESPONSE` | `502` | Model returned an empty answer |
-| `MODEL_BACKPRESSURE` | `503` | Timeout, overload, or a network/connection error reaching Chroma. After a queue timeout it has a `Retry-After` header and `details: { stage, waitedMs, retryAfterSeconds }`. When a step stopped before it finished, `details.cause` says why: `step_timeout` (longer than Settings > Load > *Step timeout*) or `provider_timeout` (the model's service stopped it: its own timeout, or it closed the connection) |
+| `MODEL_BACKPRESSURE` | `503` | Timeout, overload, or a network/connection error reaching Chroma. After a queue timeout (a request waited longer than *Longest wait in a queue*, Settings > Load, default 30 s) it has a `Retry-After` header (seconds) and `details: { stage, waitedMs, retryAfterSeconds }` (`stage` is `queued` or `generation_queued`; `Retry-After` and `retryAfterSeconds` are the same value, 3 with the default 30 s). When a step stopped before it finished, `details.cause` says why: `step_timeout` (longer than Settings > Load > *Step timeout*) or `provider_timeout` (the model's service stopped it: its own timeout, or it closed the connection) |
 | `CLIENT_CLOSED_REQUEST` | `499` | The client closed the connection before the answer was ready (a browser, proxy or tunnel gave up), `details.cause: "client_closed"`. Nothing reaches the client; it is what the log and the audit log record, so a slow model behind a proxy with a short timeout is easy to tell from a timeout of RAGStation's own |
 | `EMBEDDING_PROVIDER_NOT_CONFIGURED` | `503` | The collection was indexed with the `openai-compatible` embedding provider, but its embedding service no longer exists |
 | `EMBEDDING_PROVIDER_UNREACHABLE` | `503` | The embedding service could not be reached, or the built-in embedding model could not be downloaded or loaded |
@@ -651,7 +650,7 @@ Example error envelope (`status` is the HTTP status, also inside a stream's `err
 ## Rate Limiting And Body Limits
 
 - Successful and rejected query, retrieve, and reindex responses emit `X-RateLimit-Limit`, `X-RateLimit-Remaining`, and `X-RateLimit-Reset`. With an access key, every `/v1/rag` response does, against the key's own limit.
-- When rate-limited, the backend returns `429 RATE_LIMIT_EXCEEDED` and a `Retry-After` header.
+- When rate-limited, the backend returns `429 RATE_LIMIT_EXCEEDED` and a `Retry-After` header. What is counted and the setting that sets the limit: [operations.md](./operations.md#limits).
 - JSON bodies larger than `1mb` are rejected with `413` and `code: INVALID_REQUEST_BODY`.
 
 ## Structured Validation Errors

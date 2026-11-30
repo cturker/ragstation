@@ -14,8 +14,9 @@ It is LLM-agnostic: retrieval does not need a chat model. Your application recei
 
 ## Who it is for
 
-- Developers who build their own chatbot or internal tool and want retrieval over their own documents.
-- People who connect documents to an AI assistant or agent.
-- Learners who want a small, readable reference implementation of retrieval-augmented generation (RAG).
+- Companies and teams that want search and answers over their own documents (handbooks, policies, product documentation, support articles) on their own server, with users and roles, access keys and an audit log.
+- Developers who build a chatbot, a support widget or an internal tool and want retrieval over their own documents.
+- Individuals who want to search their own document library on their own computer.
+- Anyone who connects documents to an AI assistant or agent.
 
 The sample documents you are reading are indexed automatically on the first start, so you can try a search right away. Try asking "What is a chunk?" or "Which file formats can I index?".
