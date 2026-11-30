@@ -10,6 +10,8 @@ import {
   answerQuestion,
   buildSystemPrompt,
   describeSourceLocation,
+  overFetchCount,
+  removeOverlappingSources,
   RagQueryError,
   retrieveSources,
   selectSourcesForGeneration,
@@ -47,7 +49,7 @@ describe("rag core", () => {
     }) as any);
 
     t.mock.method(Chroma.prototype, "similaritySearchVectorWithScore", async (_vector: number[], k: number) => {
-      assert.equal(k, 2);
+      assert.equal(k, overFetchCount(2), "more than k, so near-copies can be replaced");
 
       return [[
         {
@@ -136,6 +138,34 @@ describe("retrieveSources", () => {
     assert.match(prompt, /Source 1 \| file=data\/h\.pdf \| location=pages 2-3 \| type=pdf/);
     assert.match(prompt, /Source 2 \| file=data\/o\.xlsx \| location=sheet Offices, rows 2-21 \| type=xlsx/);
     assert.match(prompt, /Source 3 \| file=data\/n\.txt \| type=text\n/);
+  });
+});
+
+describe("near-copies in search results", () => {
+  const text = (n: number) => Array.from({ length: 12 }, (_, i) => `Sentence ${n}.${i} about leave.`).join(" ");
+  it("leaves out a neighbouring chunk that repeats the better one through overlap, and identical texts", () => {
+    const a = text(1);
+    const overlapping = `${a.slice(-150)} ${text(2)}`.slice(0, a.length);
+    const sources: RagSource[] = [
+      { sourcePath: "f.md", chunkIndex: 4, content: a, distanceScore: 0.1 },
+      { sourcePath: "f.md", chunkIndex: 5, content: overlapping, distanceScore: 0.2 },
+      { sourcePath: "g.md", chunkIndex: 9, content: a, distanceScore: 0.3 },
+      { sourcePath: "f.md", chunkIndex: 7, content: text(3), distanceScore: 0.4 },
+      { sourcePath: "h.md", chunkIndex: 5, content: overlapping, distanceScore: 0.5 },
+    ];
+    assert.deepEqual(removeOverlappingSources(sources).map((source) => source.distanceScore), [0.1, 0.4, 0.5]);
+  });
+
+  it("keeps neighbouring chunks that share little text", () => {
+    const sources: RagSource[] = [
+      { sourcePath: "f.md", chunkIndex: 1, content: text(1) },
+      { sourcePath: "f.md", chunkIndex: 2, content: text(2) },
+    ];
+    assert.equal(removeOverlappingSources(sources).length, 2);
+  });
+
+  it("asks for three times k, at most 150, never less than k", () => {
+    assert.deepEqual([overFetchCount(5), overFetchCount(50), overFetchCount(60)], [15, 150, 150]);
   });
 });
 

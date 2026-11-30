@@ -21,6 +21,7 @@ import { loadConfig, SETTING_DEFAULTS } from "../src/config.js";
 import { BuiltinEmbeddings, closeBuiltinModels } from "../src/embeddings/builtin.js";
 import { DEFAULT_BUILTIN_EMBEDDING_MODEL } from "../src/embeddings/models.js";
 import { chunkTitle, splitDocumentsInProcess } from "../src/ingestion/chunking.js";
+import { overFetchCount, removeOverlappingSources } from "../src/rag.js";
 import { loadFileDocuments, sourceTypeForExtension } from "../src/ingestion/pipeline.js";
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -221,10 +222,18 @@ async function main(): Promise<void> {
   const results: QuestionResult[] = [];
   for (const item of questions) {
     const queryVector = await embeddings.embedQuery(item.question);
-    const ranked = chunks
-      .map((chunk) => ({ chunk, distance: squaredL2(queryVector, chunk.vector) }))
-      .sort((a, b) => a.distance - b.distance)
-      .slice(0, k);
+    // As retrieveSources does: over-fetch, leave out near-copies of a better passage, keep k (--no-dedupe: plain top k).
+    const sorted = chunks
+      .map((chunk, index) => ({ chunk, index, distance: squaredL2(queryVector, chunk.vector) }))
+      .sort((a, b) => a.distance - b.distance);
+    let ranked = sorted.slice(0, k);
+    if (!process.argv.includes("--no-dedupe")) {
+      const candidates = sorted.slice(0, overFetchCount(k));
+      const kept = new Set(removeOverlappingSources(candidates.map((c) => ({
+        sourcePath: c.chunk.sourcePath, chunkIndex: c.index, content: c.chunk.text, distanceScore: c.distance,
+      }))).map((source) => source.chunkIndex));
+      ranked = candidates.filter((c) => kept.has(c.index)).slice(0, k);
+    }
     const expect = item.expect;
     const needle = expect ? normalise(expect.contains) : "";
     const retrieved: Retrieved[] = ranked.map(({ chunk, distance }) => ({

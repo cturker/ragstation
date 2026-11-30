@@ -459,6 +459,43 @@ function logStep(message: string): void {
   console.log(`[rag] ${new Date().toISOString()} ${message}`);
 }
 
+/** How many passages a search asks Chroma for: three times k (at most 150), so near-copies can be replaced. */
+export function overFetchCount(k: number): number {
+  return Math.max(k, Math.min(k * 3, 150));
+}
+
+/** Characters shared by the end of one text and the start of the other (what chunk overlap repeats), either way. */
+function sharedEdgeLength(left: string, right: string): number {
+  const longest = (a: string, b: string) => {
+    for (let length = Math.min(a.length, b.length, 2000); length >= 20; length -= 1) {
+      if (a.endsWith(b.slice(0, length))) return length;
+    }
+    return 0;
+  };
+  return Math.max(longest(left, right), longest(right, left));
+}
+
+/**
+ * Leaves out passages that repeat a better-ranked one (sources come best first): the same text, or a neighbouring
+ * chunk of the same file that shares at least 30% of its text with it through chunk overlap. The k results then
+ * cover more of the documents instead of near-copies of one passage. Order is kept.
+ */
+export function removeOverlappingSources(sources: RagSource[]): RagSource[] {
+  const kept: RagSource[] = [];
+  const normalize = (text: string) => text.replace(/\s+/g, " ").trim();
+  for (const source of sources) {
+    const text = normalize(source.content);
+    const repeats = kept.some((better) => {
+      if (normalize(better.content) === text) return true;
+      if (better.sourcePath === undefined || better.sourcePath !== source.sourcePath) return false;
+      if (better.chunkIndex === undefined || source.chunkIndex === undefined || Math.abs(better.chunkIndex - source.chunkIndex) !== 1) return false;
+      return sharedEdgeLength(better.content, source.content) >= 0.3 * source.content.length;
+    });
+    if (!repeats) kept.push(source);
+  }
+  return kept;
+}
+
 function formatContext(sources: RagSource[]): string {
   return sources
     .map((source, index) => {
@@ -776,7 +813,8 @@ export async function retrieveSources(
     let docsWithScores;
     try {
       docsWithScores = await withTimeout(
-        vectorStore.similaritySearchVectorWithScore(queryVector, k),
+        // More than k, so the passages left out as near-copies (removeOverlappingSources) can be replaced.
+        vectorStore.similaritySearchVectorWithScore(queryVector, overFetchCount(k)),
         runtimeConfig.ragTimeoutMs,
         "Chroma vector search",
         options.abortSignal,
@@ -797,7 +835,7 @@ export async function retrieveSources(
       wrapNetworkError(error, "retrieval");
     }
 
-    const sources = docsWithScores
+    const candidates = docsWithScores
       .sort((left, right) => left[1] - right[1])
       .map(([doc, distanceScore]) => ({
         documentId: doc.metadata.documentId as string | undefined,
@@ -811,6 +849,7 @@ export async function retrieveSources(
       .filter((source) => (
         source.distanceScore ?? Number.POSITIVE_INFINITY
       ) <= settings.retrievalDistanceThreshold);
+    const sources = removeOverlappingSources(candidates).slice(0, k);
 
     const searchFinishedAt = Date.now();
     const retrievalMs = searchFinishedAt - retrievalStartedAt;
