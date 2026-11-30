@@ -2465,7 +2465,7 @@ components:
           description: >-
             Where RAGStation's releases live, for the admin panel's version link and update notice. The server never
             contacts GitHub; when checkForUpdates is true, the admin's browser asks latestReleaseApi itself.
-          required: [notesUrl, releasesUrl, latestReleaseApi, composeUrl, checkForUpdates]
+          required: [notesUrl, releasesUrl, latestReleaseApi, composeUrl, docsUrl, checkForUpdates]
           properties:
             notesUrl:
               type: string
@@ -2479,6 +2479,11 @@ components:
             composeUrl:
               type: string
               description: The docker-compose.yml of the latest release, for the update commands.
+            docsUrl:
+              type: string
+              description: >-
+                The documentation of the running version, with a trailing slash (https://github.com/kmkarakaya/ragstation/blob/v + the
+                version + /). Append a file path such as docs/configuration.md; pinned to the version's tag, so the docs match the server.
             checkForUpdates:
               type: boolean
               description: The setting Check for new versions, live (Settings > Housekeeping). When false, the panel does not look for new versions.

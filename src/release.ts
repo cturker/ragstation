@@ -10,6 +10,8 @@ export type ReleaseInfo = {
   releasesUrl: string;
   latestReleaseApi: string;
   composeUrl: string;
+  /** The documentation of the running version: the repository at its tag, so the docs match the server. */
+  docsUrl: string;
   checkForUpdates: boolean;
 };
 
@@ -19,6 +21,7 @@ export function describeRelease(version: string, checkForUpdates: boolean): Rele
     releasesUrl: `${REPOSITORY_URL}/releases`,
     latestReleaseApi: LATEST_RELEASE_API,
     composeUrl: `${REPOSITORY_URL}/releases/latest/download/docker-compose.yml`,
+    docsUrl: `${REPOSITORY_URL}/blob/v${version}/`,
     checkForUpdates,
   };
 }

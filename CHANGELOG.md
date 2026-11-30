@@ -10,6 +10,7 @@ The admin panel shows the version and tells admins when a newer one is out.
 
 - **Version link.** The bottom of the left menu shows "RAGStation v0.2.1", linked to the release notes of that version. `GET /v1/admin/server-info` returns the links as `release`.
 - **Update notice.** Admins see an amber "vX.Y.Z available" button there when a newer release exists. It opens the release notes and the update commands for macOS / Linux and Windows, ready to copy. Your browser asks GitHub's public releases API once per page load; the server sends nothing. Settings > Housekeeping > *Check for new versions* (`checkForUpdates`, on by default) turns it off.
+- **Help in the panel.** A Help section with the documentation of the running version, and a help icon next to each view's title. The links point at the repository at the tag of your version (`release.docsUrl`).
 - **No update button, on purpose.** Updating from inside the panel would need the Docker socket, which gives root on the host; you run the commands yourself.
 
 ## 0.2.0 (2026-11-30)

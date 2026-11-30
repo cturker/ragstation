@@ -122,6 +122,7 @@ describe("server facts for API clients", () => {
       releasesUrl: "https://github.com/kmkarakaya/ragstation/releases",
       latestReleaseApi: "https://api.github.com/repos/kmkarakaya/ragstation/releases/latest",
       composeUrl: "https://github.com/kmkarakaya/ragstation/releases/latest/download/docker-compose.yml",
+      docsUrl: `https://github.com/kmkarakaya/ragstation/blob/v${packageVersion}/`,
       checkForUpdates: true,
     });
     runtimeConfig.checkForUpdates = false;

@@ -77,6 +77,7 @@ Server facts a client needs to build its UI, so it never keeps its own copy of t
     "releasesUrl": "https://github.com/kmkarakaya/ragstation/releases",
     "latestReleaseApi": "https://api.github.com/repos/kmkarakaya/ragstation/releases/latest",
     "composeUrl": "https://github.com/kmkarakaya/ragstation/releases/latest/download/docker-compose.yml",
+    "docsUrl": "https://github.com/kmkarakaya/ragstation/blob/v0.2.1/",
     "checkForUpdates": true
   },
   "uploads": {
@@ -100,7 +101,7 @@ Server facts a client needs to build its UI, so it never keeps its own copy of t
 }
 ```
 
-- `release` says where the releases live: `notesUrl` (the running version's notes, which the panel links from the version), `releasesUrl`, `composeUrl` (the `docker-compose.yml` of the latest release, for the update commands) and `latestReleaseApi`. `checkForUpdates` follows the Settings value *Check for new versions* live. While it is true, the panel asks `latestReleaseApi` from the admin's browser (admins only, once per page load) and shows "vX.Y.Z available" when the release is newer; the server itself never contacts GitHub.
+- `release` says where the releases live: `notesUrl` (the running version's notes, which the panel links from the version), `releasesUrl`, `composeUrl` (the `docker-compose.yml` of the latest release, for the update commands), `docsUrl` (the repository at the running version's tag, with a trailing slash: append a path such as `docs/configuration.md`, so the panel's Help links show the documentation of the version that runs) and `latestReleaseApi`. `checkForUpdates` follows the Settings value *Check for new versions* live. While it is true, the panel asks `latestReleaseApi` from the admin's browser (admins only, once per page load) and shows "vX.Y.Z available" when the release is newer; the server itself never contacts GitHub.
 - `uploads.maxFileSizeBytes` follows the Settings value *Largest file* live (a saved change shows at once).
 - `uploads.formats` has one entry per extension in `uploads.extensions` (the example shows three): a label to show and `locations`, the source fields passages of that format carry (see [where a passage is in its file](user_api_endpoints.md#post-v1ragcollectionscollectionidretrieve)).
 - `generation.note` states the limit of answer generation, for clients to show: the LLM runs outside RAGStation.

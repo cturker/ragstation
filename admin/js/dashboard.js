@@ -1,5 +1,6 @@
 import { canAdminAction } from "./auth.js";
 import { clearNode } from "./dom.js";
+import { syncViewHelp } from "./help.js";
 import { pollWatchedJobs } from "./jobWatch.js";
 import { applyRoute, leaveLoginAddress, recordRoute } from "./router.js";
 import { loadServerInfo } from "./serverInfo.js";
@@ -188,6 +189,7 @@ export function switchView(viewId) {
     };
     elements.viewTitle.textContent = titles[viewId] || "Dashboard";
     syncHeaderAction();
+    syncViewHelp();
     recordRoute();
 
     if (viewId === "jobs") loadJobs();

@@ -1,5 +1,6 @@
 import { apiRequest } from "./api.js";
 import { clearNode, createEl, formatBytes } from "./dom.js";
+import { applyHelp } from "./help.js";
 import { API, elements, state } from "./state.js";
 import { applyVersionFooter } from "./updateNotice.js";
 import { syncExternalProviderOption } from "./views/editor.js";
@@ -53,6 +54,7 @@ function rebuildSelectOptions(select, keepFirst, values, labelFor) {
 export function applyServerInfo() {
     const info = state.serverInfo;
     applyVersionFooter();
+    applyHelp();
     if (elements.filesInput) {
         if (info?.uploads?.extensions) elements.filesInput.setAttribute("accept", info.uploads.extensions.join(","));
         else elements.filesInput.removeAttribute("accept");
