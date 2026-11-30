@@ -1,7 +1,12 @@
 import type { Document } from "@langchain/core/documents";
-import { TextLoader } from "@langchain/classic/document_loaders/fs/text";
 import { PDFLoader } from "@langchain/community/document_loaders/fs/pdf";
 import { DocxLoader } from "@langchain/community/document_loaders/fs/docx";
+import { readTextFile } from "./readers/text.js";
+import { readHtml } from "./readers/html.js";
+import { readDocx } from "./readers/docx.js";
+import { readPptx } from "./readers/pptx.js";
+import { readCsv } from "./readers/csv.js";
+import { readXlsx } from "./readers/xlsx.js";
 
 /**
  * The file formats RAGStation reads: one entry per extension. Everything else derives from this list: the upload
@@ -59,7 +64,7 @@ export const FILE_FORMATS: readonly FileFormat[] = [
     label: "Text file",
     locations: [],
     chunking: "text",
-    read: viaLoader((filePath) => new TextLoader(filePath)),
+    read: readTextFile,
   },
   {
     extension: ".md",
@@ -67,7 +72,7 @@ export const FILE_FORMATS: readonly FileFormat[] = [
     label: "Markdown document",
     locations: ["section"],
     chunking: "markdown",
-    read: viaLoader((filePath) => new TextLoader(filePath)),
+    read: readTextFile,
   },
   {
     extension: ".pdf",
@@ -91,9 +96,49 @@ export const FILE_FORMATS: readonly FileFormat[] = [
     extension: ".docx",
     sourceType: "docx",
     label: "Word document",
-    locations: [],
-    chunking: "text",
-    read: viaLoader((filePath) => new DocxLoader(filePath, { type: "docx" })),
+    locations: ["section"],
+    chunking: "markdown",
+    read: readDocx,
+  },
+  {
+    extension: ".pptx",
+    sourceType: "pptx",
+    label: "PowerPoint presentation",
+    locations: ["slideNumber", "section"],
+    chunking: "markdown",
+    read: readPptx,
+  },
+  {
+    extension: ".html",
+    sourceType: "html",
+    label: "Web page",
+    locations: ["section"],
+    chunking: "markdown",
+    read: readHtml,
+  },
+  {
+    extension: ".htm",
+    sourceType: "html",
+    label: "Web page",
+    locations: ["section"],
+    chunking: "markdown",
+    read: readHtml,
+  },
+  {
+    extension: ".csv",
+    sourceType: "csv",
+    label: "CSV table",
+    locations: ["rowStart", "rowEnd"],
+    chunking: "rows",
+    read: readCsv,
+  },
+  {
+    extension: ".xlsx",
+    sourceType: "xlsx",
+    label: "Excel workbook",
+    locations: ["sheet", "rowStart", "rowEnd"],
+    chunking: "rows",
+    read: readXlsx,
   },
 ];
 

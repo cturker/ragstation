@@ -504,7 +504,8 @@ describe("buildPhysicalCollection", () => {
               embedGroups.push(texts);
               clock.t += options.msPerEmbed ?? 0;
               options.onEmbed?.(embedGroups.length);
-              return texts.map((text) => [Number(text.replace("chunk ", ""))]);
+              // Each text is embedded with its title (the file name) on its first line.
+              return texts.map((text) => [Number(text.split("chunk ").at(-1))]);
             },
           }) as any,
           createVectorStore: () => ({
@@ -534,7 +535,8 @@ describe("buildPhysicalCollection", () => {
       assert.equal(result.chunkCount, 20);
       assert.deepEqual(embedGroups.map((group) => group.length), [4, 4, 4, 4, 4]);
       // The same texts addDocuments would embed: the chunk contents, in order.
-      assert.deepEqual(embedGroups.flat(), Array.from({ length: 20 }, (_, n) => `chunk ${n}`));
+      // Embedded with the chunk's title (here the words of its file name) as the first line; the stored text has no title.
+      assert.deepEqual(embedGroups.flat(), Array.from({ length: 20 }, (_, n) => `file ${n % 3}\n\nchunk ${n}`));
 
       // 5% of 20 is 1, so every group reports; none for the final chunk.
       const embedded = events.filter((event) => event.code === "CHUNKS_EMBEDDED");

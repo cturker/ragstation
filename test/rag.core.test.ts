@@ -141,27 +141,14 @@ describe("retrieveSources", () => {
   });
 });
 
-describe("near-copies in search results", () => {
-  const text = (n: number) => Array.from({ length: 12 }, (_, i) => `Sentence ${n}.${i} about leave.`).join(" ");
-  it("leaves out a neighbouring chunk that repeats the better one through overlap, and identical texts", () => {
-    const a = text(1);
-    const overlapping = `${a.slice(-150)} ${text(2)}`.slice(0, a.length);
+describe("repeated passages in search results", () => {
+  it("leaves out a passage whose text repeats a better-ranked one, keeping neighbours that only share overlap", () => {
     const sources: RagSource[] = [
-      { sourcePath: "f.md", chunkIndex: 4, content: a, distanceScore: 0.1 },
-      { sourcePath: "f.md", chunkIndex: 5, content: overlapping, distanceScore: 0.2 },
-      { sourcePath: "g.md", chunkIndex: 9, content: a, distanceScore: 0.3 },
-      { sourcePath: "f.md", chunkIndex: 7, content: text(3), distanceScore: 0.4 },
-      { sourcePath: "h.md", chunkIndex: 5, content: overlapping, distanceScore: 0.5 },
+      { sourcePath: "f.md", chunkIndex: 4, content: "Parental leave is 16 weeks.", distanceScore: 0.1 },
+      { sourcePath: "f.md", chunkIndex: 5, content: "16 weeks. It can be split.", distanceScore: 0.2 },
+      { sourcePath: "copy.md", chunkIndex: 9, content: "Parental leave  is 16 weeks.\n", distanceScore: 0.3 },
     ];
-    assert.deepEqual(removeOverlappingSources(sources).map((source) => source.distanceScore), [0.1, 0.4, 0.5]);
-  });
-
-  it("keeps neighbouring chunks that share little text", () => {
-    const sources: RagSource[] = [
-      { sourcePath: "f.md", chunkIndex: 1, content: text(1) },
-      { sourcePath: "f.md", chunkIndex: 2, content: text(2) },
-    ];
-    assert.equal(removeOverlappingSources(sources).length, 2);
+    assert.deepEqual(removeOverlappingSources(sources).map((source) => source.distanceScore), [0.1, 0.2]);
   });
 
   it("asks for three times k, at most 150, never less than k", () => {

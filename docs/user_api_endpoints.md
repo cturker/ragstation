@@ -517,7 +517,7 @@ Notes:
 - `timings` says where the time went; with `Accept: text/event-stream` the request reports its stages while it runs. See [Request stages and timings](#request-stages-and-timings).
 - `k` is optional (1-50) and defaults to the collection's configured `retrievalK` (also at most 50). A larger value is `400 INVALID_REQUEST_BODY`.
 - `sourceCount` equals `sources.length`.
-- `retrieve.sources` is the threshold-filtered retrieval result set returned by the backend for evidence browsing. Passages of the same file that overlap a better-ranked one are left out, so the `k` results are not near-copies of one passage.
+- `retrieve.sources` is the threshold-filtered retrieval result set returned by the backend for evidence browsing. A passage whose text repeats a better-ranked one (for example the same document uploaded twice) is left out, and the next one takes its place, so the `k` results are not copies of each other.
 - **Where a passage is in its file.** A source carries the location fields its format has, and no others:
 
   | Format | Fields |

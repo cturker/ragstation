@@ -92,9 +92,9 @@ describe("chunking by mode", () => {
 });
 
 describe("embedded titles", () => {
-  it("are the file name, sheet and section", () => {
-    assert.equal(chunkTitle({ sourcePath: "/data/c/benefits.docx", section: "Benefits > Leave" }), "benefits.docx — Benefits > Leave");
-    assert.equal(chunkTitle({ sourcePath: "/data/c/o.xlsx", sheet: "Offices" }), "o.xlsx — Offices");
+  it("are the words of the file name, then sheet and section", () => {
+    assert.equal(chunkTitle({ sourcePath: "/data/c/employee-handbook_2026.docx", section: "Benefits > Leave" }), "employee handbook 2026 — Benefits > Leave");
+    assert.equal(chunkTitle({ sourcePath: "/data/c/o.xlsx", sheet: "Offices" }), "o — Offices");
     assert.equal(chunkTitle({}), undefined);
   });
 

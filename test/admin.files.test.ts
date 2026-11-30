@@ -239,7 +239,7 @@ describe("collection files API", () => {
       [".hidden.md", "INVALID_FILE_NAME"],
     ]);
 
-    const onlyBad = await upload(id, [{ name: "notes.xlsx", content: "x" }]);
+    const onlyBad = await upload(id, [{ name: "notes.rtf", content: "x" }]);
     assert.equal(onlyBad.status, 400);
     assert.equal((await onlyBad.json() as any).code, "UNSUPPORTED_FILE");
 

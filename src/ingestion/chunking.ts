@@ -23,6 +23,13 @@ export const CHUNK_SHAPING_PACKAGES = [
   "pdf-parse",
   "mammoth",
   "word-extractor",
+  "turndown",
+  "turndown-plugin-gfm",
+  "@mixmark-io/domino",
+  "d3-dsv",
+  "read-excel-file",
+  "jszip",
+  "@xmldom/xmldom",
 ] as const;
 
 const requireFromHere = createRequire(import.meta.url);
@@ -83,12 +90,10 @@ export async function splitDocumentsInProcess(documents: Document[], options: Ch
     let parts: Document[];
     if (mode === "rows") {
       parts = await splitRows(document, options);
+    } else if (mode === "markdown") {
+      parts = await splitMarkdown(document, options);
     } else {
-      const splitter = mode === "markdown"
-        ? RecursiveCharacterTextSplitter.fromLanguage("markdown", options)
-        : new RecursiveCharacterTextSplitter(options);
-      parts = await splitter.splitDocuments([document]);
-      if (mode === "markdown") addSections(document.pageContent, parts);
+      parts = await new RecursiveCharacterTextSplitter(options).splitDocuments([document]);
       if (typeof document.metadata.pageStartLines === "string") addPages(document.metadata.pageStartLines, parts);
     }
     for (const part of parts) {
@@ -137,13 +142,16 @@ function plainHeading(text: string): string {
   return text.replace(/\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/[*_`]+/g, "").replace(/\s+/g, " ").trim();
 }
 
-/** Each chunk's `section`: the headings in effect at its first line, outermost first, joined with " > ". */
-function addSections(text: string, chunks: Document[]): void {
-  const lines = text.split("\n");
-  const sectionAtLine: Array<string | undefined> = [undefined];
+/**
+ * Markdown split at its headings first (outside code fences), then each section on its own with the Markdown
+ * splitter, so a chunk never spans two sections and its `section` (the heading path, outermost first, joined with
+ * " > ") is the one its text is really under. A section's chunks start with its heading line.
+ */
+async function splitMarkdown(document: Document, options: ChunkingOptions): Promise<Document[]> {
+  const sections: Array<{ path: string | undefined; lines: string[] }> = [{ path: undefined, lines: [] }];
   const stack: Array<{ level: number; title: string }> = [];
   let inFence = false;
-  for (const line of lines) {
+  for (const line of document.pageContent.split("\n")) {
     if (FENCE.test(line)) inFence = !inFence;
     const heading = inFence ? null : HEADING.exec(line);
     if (heading) {
@@ -151,15 +159,25 @@ function addSections(text: string, chunks: Document[]): void {
       while (stack.length > 0 && stack[stack.length - 1].level >= level) stack.pop();
       const title = plainHeading(heading[2]);
       if (title) stack.push({ level, title });
+      sections.push({ path: stack.length > 0 ? stack.map((entry) => entry.title).join(" > ") : undefined, lines: [] });
     }
-    sectionAtLine.push(stack.length > 0 ? stack.map((entry) => entry.title).join(" > ") : undefined);
+    sections[sections.length - 1].lines.push(line);
   }
-  for (const chunk of chunks) {
-    const lines = chunkLines(chunk);
-    const section = lines ? sectionAtLine[Math.min(lines.from, sectionAtLine.length - 1)] : undefined;
-    if (section) chunk.metadata.section = section;
-    else delete chunk.metadata.section;
+
+  const splitter = RecursiveCharacterTextSplitter.fromLanguage("markdown", options);
+  const chunks: Document[] = [];
+  for (const section of sections) {
+    const text = section.lines.join("\n").trim();
+    // A heading with nothing under it is not a passage; its title still reaches the sections below it.
+    if (!text || (section.lines.filter((line) => line.trim()).length === 1 && HEADING.test(text))) continue;
+    const { section: _previous, ...metadata } = document.metadata;
+    const parts = await splitter.splitDocuments([new Document({
+      pageContent: text,
+      metadata: section.path ? { ...metadata, section: section.path } : metadata,
+    })]);
+    chunks.push(...parts);
   }
+  return chunks;
 }
 
 /**
@@ -211,9 +229,15 @@ async function splitRows(document: Document, options: ChunkingOptions): Promise<
 export function chunkTitle(metadata: Record<string, unknown>): string | undefined {
   const sourcePath = typeof metadata.sourcePath === "string" ? metadata.sourcePath : undefined;
   const parts = [
-    sourcePath ? path.basename(sourcePath) : undefined,
+    sourcePath ? readableFileName(sourcePath) : undefined,
     typeof metadata.sheet === "string" && metadata.sheet ? metadata.sheet : undefined,
     typeof metadata.section === "string" && metadata.section ? metadata.section : undefined,
   ].filter((part): part is string => Boolean(part));
   return parts.length > 0 ? parts.join(" — ") : undefined;
+}
+
+/** "employee-handbook.pdf" → "employee handbook": the words of a file name, without its extension. */
+function readableFileName(sourcePath: string): string {
+  const name = path.basename(sourcePath, path.extname(sourcePath)).replace(/[-_.]+/g, " ").replace(/\s+/g, " ").trim();
+  return name || path.basename(sourcePath);
 }

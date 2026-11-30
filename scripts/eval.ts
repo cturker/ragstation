@@ -11,6 +11,7 @@
  * phrase (case-insensitive, whitespace-normalised), however the chunks happen to be cut.
  *
  * Usage: npm run eval -- [--chunk-size N] [--chunk-overlap N] [--k N] [--threshold X] [--corpus DIR] [--questions FILE]
+ *        [--no-titles] [--no-dedupe]
  * Writes the full per-question result to .local/eval/<ISO timestamp>.json.
  */
 import fs from "node:fs";
@@ -93,7 +94,7 @@ function mean(values: number[]): number | null {
 
 /** A location field of a chunk: top-level metadata first, then LangChain's `loc` object. */
 function locationValue(metadata: Record<string, unknown>, key: "page" | "slide" | "sheet" | "section"): unknown {
-  const aliases = key === "page" ? ["pageNumber", "page"] : [key];
+  const aliases = key === "page" ? ["pageNumber", "page"] : key === "slide" ? ["slideNumber", "slide"] : [key];
   const loc = typeof metadata.loc === "object" && metadata.loc !== null ? (metadata.loc as Record<string, unknown>) : {};
   for (const alias of aliases) {
     if (metadata[alias] !== undefined && metadata[alias] !== null) return metadata[alias];
@@ -121,7 +122,12 @@ function checkLocation(expect: Expectation, metadata: Record<string, unknown>): 
     const actual = locationValue(metadata, key);
     if (actual === undefined) continue;
     known += 1;
-    if (normalise(String(actual)) === normalise(String(wanted))) correct += 1;
+    // A section is a heading path ("Policy > Remote access"); the question names the heading it is under.
+    const value = key === "section" ? String(actual).split(" > ").at(-1)! : String(actual);
+    // A passage that runs across a page break is on every page from pageNumber to pageEnd.
+    const pageEnd = key === "page" && typeof metadata.pageEnd === "number" ? metadata.pageEnd : undefined;
+    if (pageEnd !== undefined && Number(wanted) >= Number(actual) && Number(wanted) <= pageEnd) correct += 1;
+    else if (normalise(value) === normalise(String(wanted))) correct += 1;
   }
   return known === 0 ? null : correct === known;
 }
@@ -144,6 +150,8 @@ async function main(): Promise<void> {
       threshold: { type: "string" },
       corpus: { type: "string" },
       questions: { type: "string" },
+      "no-titles": { type: "boolean" },
+      "no-dedupe": { type: "boolean" },
     },
   });
   const number = (name: string, fallback: number): number => {
@@ -222,7 +230,7 @@ async function main(): Promise<void> {
   const results: QuestionResult[] = [];
   for (const item of questions) {
     const queryVector = await embeddings.embedQuery(item.question);
-    // As retrieveSources does: over-fetch, leave out near-copies of a better passage, keep k (--no-dedupe: plain top k).
+    // As retrieveSources does: over-fetch, leave out repeats of a better passage, keep k (--no-dedupe: plain top k).
     const sorted = chunks
       .map((chunk, index) => ({ chunk, index, distance: squaredL2(queryVector, chunk.vector) }))
       .sort((a, b) => a.distance - b.distance);
