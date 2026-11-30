@@ -57,7 +57,7 @@ function commandBlock(heading, commands) {
         if (await copyToClipboard(text)) showToast(`${heading} commands copied.`, "success");
         else showToast("Could not copy: select the text and copy it by hand.", "error");
     }));
-    block.append(header, createEl("pre", "mt-1 overflow-auto rounded-xl bg-slate-900 p-3 font-mono text-xs leading-relaxed text-slate-100 whitespace-pre", text));
+    block.append(header, createEl("pre", "mt-1 overflow-auto rounded-xl bg-slate-900 p-3 font-mono text-xs leading-relaxed text-slate-100 whitespace-pre-wrap break-all", text));
     return block;
 }
 
