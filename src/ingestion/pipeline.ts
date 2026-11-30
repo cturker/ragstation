@@ -2,10 +2,8 @@ import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { Document } from "@langchain/core/documents";
-import { TextLoader } from "@langchain/classic/document_loaders/fs/text";
-import { PDFLoader } from "@langchain/community/document_loaders/fs/pdf";
-import { DocxLoader } from "@langchain/community/document_loaders/fs/docx";
 import { normalizeText } from "./transformers/normalizeText.js";
+import { FILE_FORMATS, fileFormatFor, type FileFormat, type FileWarning } from "./formats.js";
 import { emitOperationalLog, type OperationalLogSink } from "../observability/logger.js";
 
 export type UnsupportedSourceFile = {
@@ -21,6 +19,9 @@ export type SourceFileSummary = {
   loadedDocumentCount: number;
 };
 
+/** A warning about one indexed file (a FILE_WARNING job event). */
+export type SourceFileWarning = FileWarning & { path: string };
+
 export type IndexingSourceAnalysis = {
   sourcePath: string;
   sourceFiles: SourceFileSummary[];
@@ -28,7 +29,11 @@ export type IndexingSourceAnalysis = {
   loadedDocumentCount: number;
   documents: Document[];
   unsupportedFiles: UnsupportedSourceFile[];
+  fileWarnings: SourceFileWarning[];
 };
+
+/** One file read: its documents (normalized, with ids and hash) and what may need attention about it. */
+export type LoadedFile = { documents: Document[]; warnings: FileWarning[] };
 
 export type AnalyzeIndexingSourceOptions = {
   sourcePath: string;
@@ -37,7 +42,7 @@ export type AnalyzeIndexingSourceOptions = {
    * Reads, hashes and normalizes one file (default: in this thread). The index build passes the parsing worker's
    * loader, so a large PDF never stops the HTTP thread.
    */
-  loadFile?: (file: SourceFileToLoad) => Promise<Document[]>;
+  loadFile?: (file: SourceFileToLoad) => Promise<LoadedFile>;
   /** Checked before each file: an aborted analysis stops with "Build aborted". */
   signal?: AbortSignal;
 };
@@ -48,8 +53,8 @@ export type SourceFileToLoad = {
   sourceType: string;
 };
 
-/** File extensions the ingestion pipeline can index. */
-export const SUPPORTED_EXTENSIONS = [".txt", ".md", ".pdf", ".doc", ".docx"] as const;
+/** File extensions the ingestion pipeline can index (see formats.ts). */
+export const SUPPORTED_EXTENSIONS: readonly string[] = FILE_FORMATS.map((format) => format.extension);
 
 export async function analyzeIndexingSource(
   options: AnalyzeIndexingSourceOptions,
@@ -58,6 +63,7 @@ export async function analyzeIndexingSource(
   const sourceFilePaths = await listSourceFilePaths(sourcePath);
   const sourceFiles: SourceFileSummary[] = [];
   const unsupportedFiles: UnsupportedSourceFile[] = [];
+  const fileWarnings: SourceFileWarning[] = [];
   const loadedDocuments: Document[] = [];
   const loadFile = options.loadFile ?? loadFileDocuments;
 
@@ -76,8 +82,9 @@ export async function analyzeIndexingSource(
     }
 
     try {
-      const documents = await loadFile({ filePath, extension, sourceType });
+      const { documents, warnings } = await loadFile({ filePath, extension, sourceType });
       loadedDocuments.push(...documents);
+      for (const warning of warnings) fileWarnings.push({ path: filePath, ...warning });
       sourceFiles.push({
         path: filePath,
         extension,
@@ -110,6 +117,7 @@ export async function analyzeIndexingSource(
     loadedDocumentCount: loadedDocuments.length,
     documents: loadedDocuments,
     unsupportedFiles,
+    fileWarnings,
   };
 }
 
@@ -162,20 +170,7 @@ async function walkDirectory(dir: string): Promise<string[]> {
 }
 
 export function sourceTypeForExtension(extension: string): string | null {
-  switch (extension) {
-    case ".txt":
-      return "text";
-    case ".md":
-      return "markdown";
-    case ".pdf":
-      return "pdf";
-    case ".doc":
-      return "doc";
-    case ".docx":
-      return "docx";
-    default:
-      return null;
-  }
+  return fileFormatFor(extension)?.sourceType ?? null;
 }
 
 /** SHA-256 (hex) of a file's bytes: the `sourceHash` its chunks carry. */
@@ -183,63 +178,72 @@ export async function hashSourceFile(filePath: string): Promise<string> {
   return createHash("sha256").update(await fs.readFile(filePath)).digest("hex");
 }
 
-/** Reads one file: its text parts as documents (metadata, document ids and the SHA-256 of the file included). */
-export async function loadFileDocuments({ filePath, extension, sourceType }: SourceFileToLoad): Promise<Document[]> {
+/**
+ * Reads one file: its text parts as documents (normalized; metadata, document ids and the SHA-256 of the file
+ * included), and warnings about it. A file without any text gives FILE_HAS_NO_TEXT and no documents.
+ */
+export async function loadFileDocuments({ filePath, extension, sourceType }: SourceFileToLoad): Promise<LoadedFile> {
+  const format = fileFormatFor(extension);
+  if (!format) throw new Error(`Unsupported file extension: ${extension}`);
   const hash = await hashSourceFile(filePath);
-  const loader = createLoader(filePath, extension);
-  const rawDocuments = await loader.load();
+  const read = await format.read(filePath);
+  const warnings = [...(read.warnings ?? [])];
 
-  return rawDocuments
-    .map((document, loaderDocumentIndex) => normalizeLoadedDocument(
-      document,
-      filePath,
-      sourceType,
-      loaderDocumentIndex,
-      hash,
-    ))
+  let parts = read.documents
+    .map((document) => normalizeDocument(document, format))
     .filter((document): document is Document => document !== null);
+  if (format.joinPages && parts.length > 1) parts = [joinPages(parts)];
+
+  const documents = parts.map((document, index) => new Document({
+    pageContent: document.pageContent,
+    metadata: {
+      ...document.metadata,
+      chunking: format.chunking,
+      documentId: `file:${hashPath(filePath)}:${index}`,
+      sourcePath: filePath,
+      sourceType,
+      sourceHash: hash,
+    },
+  }));
+  if (documents.length === 0) {
+    warnings.push({
+      code: "FILE_HAS_NO_TEXT",
+      message: format.joinPages
+        ? "No text could be read from this file. It may be scanned (an image of text without a text layer); nothing of it is searchable."
+        : "No text could be read from this file; nothing of it is searchable.",
+    });
+  }
+  return { documents, warnings };
 }
 
-function createLoader(filePath: string, extension: string) {
-  switch (extension) {
-    case ".txt":
-    case ".md":
-      return new TextLoader(filePath);
-    case ".pdf":
-      return new PDFLoader(filePath);
-    case ".doc":
-      return new DocxLoader(filePath, { type: "doc" });
-    case ".docx":
-      return new DocxLoader(filePath, { type: "docx" });
-    default:
-      throw new Error(`Unsupported file extension: ${extension}`);
-  }
-}
-
-function normalizeLoadedDocument(
-  document: Document,
-  sourcePath: string,
-  sourceType: string,
-  loaderDocumentIndex: number,
-  sourceHash: string,
-): Document | null {
-  const pageContent = normalizeText(document.pageContent);
-  if (pageContent.length === 0) {
-    return null;
-  }
-  const metadata = sanitizeMetadata(document.metadata);
+/** Normalized text and primitive metadata (a PDF page number lifted from `loc.pageNumber`), or null without text. */
+function normalizeDocument(document: Document, format: FileFormat): Document | null {
+  const pageContent = normalizeText(document.pageContent, { joinHyphenatedLineBreaks: format.joinHyphenatedLineBreaks === true });
+  if (pageContent.length === 0) return null;
   const pageNumber = extractPageNumber(document.metadata);
-
   return new Document({
     pageContent,
-    metadata: {
-      ...metadata,
-      ...(pageNumber === undefined ? {} : { pageNumber }),
-      documentId: `file:${hashPath(sourcePath)}:${loaderDocumentIndex}`,
-      sourcePath,
-      sourceType,
-      sourceHash,
-    },
+    metadata: { ...sanitizeMetadata(document.metadata), ...(pageNumber === undefined ? {} : { pageNumber }) },
+  });
+}
+
+/**
+ * The pages of a file as one document, so a chunk can run across a page break. `pageStartLines` records the line
+ * (1-based) each page starts on, comma-separated; chunking turns it into the chunk's pageNumber / pageEnd.
+ */
+function joinPages(pages: Document[]): Document {
+  const starts: string[] = [];
+  let line = 1;
+  for (const page of pages) {
+    starts.push(`${line}:${page.metadata.pageNumber ?? starts.length + 1}`);
+    line += page.pageContent.split("\n").length;
+  }
+  const { pageNumber: _first, ...metadata } = pages[0].metadata;
+  return new Document({
+    // A single line break, not a blank line: the splitter cuts at blank lines first, and a page break usually falls
+    // inside a paragraph, often inside a sentence. Paragraph breaks within pages stay blank lines.
+    pageContent: pages.map((page) => page.pageContent).join("\n"),
+    metadata: { ...metadata, pageStartLines: starts.join(",") },
   });
 }
 

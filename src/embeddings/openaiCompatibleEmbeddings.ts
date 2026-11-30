@@ -186,6 +186,11 @@ export class OpenAICompatibleEmbeddings extends Embeddings {
     return this.scheduler.embedDocuments(texts, options);
   }
 
+  /** One document batch with titles: a model without a title field gets the title as the text's first line. */
+  embedTitledDocumentBatch(documents: Array<{ text: string; title?: string }>, options: DocumentRequestOptions = {}): Promise<number[][]> {
+    return this.embedDocumentBatch(documents.map(({ text, title }) => (title ? `${title}\n\n${text}` : text)), options);
+  }
+
   /** `hooks` report the query's stage (retrieve/query); `hooks.signal` takes it out of the queue. */
   embedQuery(text: string, hooks: QueryEmbeddingHooks = {}): Promise<number[]> {
     return this.scheduler.embedQuery(text, {

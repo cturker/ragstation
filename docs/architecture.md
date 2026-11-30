@@ -548,8 +548,10 @@ Implementation in the repo:
 
 - The indexing flow is split between [src/index.ts](../src/index.ts), [src/indexing/jobs.ts](../src/indexing/jobs.ts) and [src/indexing/buildPhysicalCollection.ts](../src/indexing/buildPhysicalCollection.ts).
 - The job is first written to the registry and the worker moves it to the `running` state.
-- The collection's own folder (with its subfolders) is scanned; the supported files (pdf, doc, docx, txt, md) are read in the parsing worker, hashed with SHA-256 and turned into `Document` objects ([src/ingestion/pipeline.ts](../src/ingestion/pipeline.ts), [src/ingestion/parsingWorkerHost.ts](../src/ingestion/parsingWorkerHost.ts)); a file that cannot be read is skipped on its own.
-- The documents are split into chunks with `RecursiveCharacterTextSplitter`.
+- The collection's own folder (with its subfolders) is scanned; the supported files are read in the parsing worker, hashed with SHA-256 and turned into `Document` objects ([src/ingestion/pipeline.ts](../src/ingestion/pipeline.ts), [src/ingestion/parsingWorkerHost.ts](../src/ingestion/parsingWorkerHost.ts)); a file that cannot be read is skipped on its own (job event `FILE_SKIPPED`), and a file without text only gives a warning (`FILE_WARNING`).
+- One registry lists the formats ([src/ingestion/formats.ts](../src/ingestion/formats.ts): extension, label, reader, chunking mode, location fields); the upload check, `uploads.formats` in `GET /v1/admin/server-info` and the source type of a chunk all derive from it. PDF and DOC use LangChain loaders; the other readers are in [src/ingestion/readers/](../src/ingestion/readers/) (TXT and MD decode UTF-8 and UTF-16 by their BOM; DOCX and HTML are converted to Markdown; PPTX gives one text per slide; CSV and XLSX give one `Header: value; ...` line per row). PDF pages are joined into one text so a passage can run across a page break.
+- The documents are split into chunks ([src/ingestion/chunking.ts](../src/ingestion/chunking.ts)) in one of three modes: `text` (`RecursiveCharacterTextSplitter`), `markdown` (split at headings first, each chunk keeps its `section`) and `rows` (rows are grouped without cutting a row; `rowStart`/`rowEnd`). Chunks carry their location fields (the list is in [user_api_endpoints.md](./user_api_endpoints.md)).
+- Each chunk is embedded together with a title (the words of the file name, then sheet and section); the stored text has no title.
 - The chunks are embedded with the job's target embedding pair (`targetEmbeddingProvider` / `targetEmbeddingModel`). If the `builtin` model is not yet in the cache, the first job downloads it once before embedding (~346 MB); if it cannot be downloaded, the job fails and the old active snapshot is kept.
 - Metadata, `chunkIndex`, `collectionVersion` and `physicalCollection` are added to each chunk.
 - The active physical Chroma collection is not reset; instead a new versioned physical collection is created and the pointer swap is done after a successful build.
@@ -860,7 +862,7 @@ So readiness is implemented; but if smoke tests closer to a real RAG call are ad
 
 ### 11.5 Full-data indexing
 
-Every re-index indexes all supported files (`txt`, `md`, `pdf`, `doc`, `docx`) in the collection's folder (including subfolders); there is no sample limit. If the folder does not exist or there is no indexable document, the job ends with a clear message that says "upload documents".
+Every re-index indexes all supported files (the list is `uploads.extensions` in `GET /v1/admin/server-info`) in the collection's folder (including subfolders); there is no sample limit. If the folder does not exist or there is no indexable document, the job ends with a clear message that says "upload documents".
 
 ### 11.6 Incremental re-index
 

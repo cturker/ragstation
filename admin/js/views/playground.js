@@ -65,11 +65,24 @@ function appendTimings(meta, data) {
     if (text) meta.appendChild(createMetaItem("Timings", text, "sm:col-span-2"));
 }
 
+/** "page 3-4", "slide 7", "sheet Offices, rows 2-21", "section A > B": the location fields the API returned for a source. */
+export function describeSourceLocation(source) {
+    const parts = [];
+    if (source.pageNumber) parts.push(source.pageEnd ? `pages ${source.pageNumber}-${source.pageEnd}` : `page ${source.pageNumber}`);
+    if (source.slideNumber) parts.push(`slide ${source.slideNumber}`);
+    if (source.sheet) parts.push(`sheet ${source.sheet}`);
+    if (source.rowStart) parts.push(source.rowEnd && source.rowEnd !== source.rowStart ? `rows ${source.rowStart}-${source.rowEnd}` : `row ${source.rowStart}`);
+    if (source.section) parts.push(`section ${source.section}`);
+    return parts.join(", ");
+}
+
 export function renderSourceFields(source, index) {
     const details = createEl("details", "rounded-lg border border-slate-200 bg-white p-3");
     if (index === 0) details.open = true;
+    const location = describeSourceLocation(source);
     const summaryParts = [
         source.sourcePath || source.documentId || `Source ${index + 1}`,
+        location,
     ].filter(Boolean);
     const summary = createEl("summary", "cursor-pointer break-all-words text-sm font-semibold text-slate-700", summaryParts.join(" / "));
     details.appendChild(summary);
@@ -78,6 +91,7 @@ export function renderSourceFields(source, index) {
     [
         ["Source path", source.sourcePath],
         ["Source type", source.sourceType],
+        ["Location", location],
         ["Chunk", source.chunkIndex],
         ["Distance", formatMetric(source.distanceScore)],
     ].forEach(([label, value]) => {

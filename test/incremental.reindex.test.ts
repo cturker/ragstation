@@ -282,6 +282,7 @@ function indexedCollection(collection: RagCollection, version: string): RagColle
       desiredSnapshot: snapshot,
       changedFields: [],
       documentsChanged: true,
+      reasons: ["documents_changed"],
       note: "",
     },
   };
@@ -542,7 +543,7 @@ describe("incremental re-index: more cases", () => {
     return { first, active, incremental, full };
   }
 
-  it("copies a multi-page PDF page by page, in order", async () => {
+  it("copies a multi-page PDF (its pages read as one document) like a full rebuild would", async () => {
     const source = path.join(dir, "pdf");
     await fs.mkdir(source);
     await fs.writeFile(path.join(source, "book.pdf"), multiPagePdf(["First page text", "Second page text", "Third page text"]));
@@ -550,7 +551,8 @@ describe("incremental re-index: more cases", () => {
     const { first, incremental, full } = await incrementalAndFull(source, async () => {
       await fs.writeFile(path.join(source, "notes.txt"), paragraph("notes-changed", 4));
     });
-    assert.equal(first.result.parsedSourceDocumentCount, 4, "three PDF pages and one text file");
+    // The pages of a PDF are joined into one document, so a passage can run across a page break.
+    assert.equal(first.result.parsedSourceDocumentCount, 2, "the PDF (three pages joined) and one text file");
     assert.equal(incremental.result.mode, "incremental");
     assert.equal(incremental.result.reusedFileCount, 1);
     assert.equal(incremental.result.parsedSourceDocumentCount, full.result.parsedSourceDocumentCount);

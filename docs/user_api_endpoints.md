@@ -59,7 +59,7 @@ Example response:
 ```json
 {
   "name": "RAGStation",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "status": "ok",
   "message": "Use the versioned multi-collection API under /v1/rag/collections.",
   "endpoints": {
@@ -84,7 +84,7 @@ Example response:
 {
   "status": "ok",
   "alive": true,
-  "version": "0.1.0",
+  "version": "0.2.0",
   "port": 3010,
   "uptimeSec": 123.45,
   "timestamp": "2026-06-27T20:00:00.000Z"
@@ -260,7 +260,7 @@ Public collection list and detail responses use a sanitized DTO:
 Notes:
 
 - Public DTOs do not expose top-level `tenantId`, `embeddingProvider`, `embeddingModel`, `activePhysicalCollection`, `activeEmbeddingProvider`, or `activeEmbeddingModel`.
-- `indexState` snapshots include `embeddingProvider`, `embeddingModel` and `embeddingServiceId` (`null` for the built-in model): changing any of them in the admin configuration makes `indexState.status` `reindex_required` until a reindex completes. `indexState.documentsChanged` is `true` when documents were uploaded since the last successful index (this also makes the status `reindex_required`).
+- `indexState` snapshots include `embeddingProvider`, `embeddingModel` and `embeddingServiceId` (`null` for the built-in model): changing any of them in the admin configuration makes `indexState.status` `reindex_required` until a reindex completes. `indexState.documentsChanged` is `true` when documents were uploaded since the last successful index (this also makes the status `reindex_required`). `indexState.reasons` says why in machine-readable form: `no_active_index`, `settings_changed`, `documents_changed`, and `reading_improved` (this server version reads or splits documents better than the one that built the active index; re-index to use it, searches keep using the active index until then). It is empty when the collection is in sync.
 - Collections have no chat model of their own: the optional chat LLM used by `/query` is chosen per tenant (see `GET /ready` and the admin chat settings).
 - `description`, `indexedFileCount`, `chunkCount`, `activeVersion`, and `indexState` may be `null`.
 - `indexedFileCount` is the number of files whose content is searchable (unsupported or unreadable files are not counted); it is `null` before the first index and for indexes built before the field existed, until the next reindex.
@@ -491,6 +491,16 @@ Response body:
       "chunkIndex": 0,
       "distanceScore": 0.18,
       "content": "Retrieved chunk text..."
+    },
+    {
+      "documentId": "file:5c1d0e9a77b2:0",
+      "sourcePath": "data/collections/history-1a2b3c4d5e/handbook.pdf",
+      "sourceType": "pdf",
+      "chunkIndex": 14,
+      "distanceScore": 0.31,
+      "content": "Retrieved chunk text...",
+      "pageNumber": 2,
+      "pageEnd": 3
     }
   ],
   "embeddingProvider": "builtin",
@@ -507,7 +517,18 @@ Notes:
 - `timings` says where the time went; with `Accept: text/event-stream` the request reports its stages while it runs. See [Request stages and timings](#request-stages-and-timings).
 - `k` is optional (1-50) and defaults to the collection's configured `retrievalK` (also at most 50). A larger value is `400 INVALID_REQUEST_BODY`.
 - `sourceCount` equals `sources.length`.
-- `retrieve.sources` is the threshold-filtered retrieval result set returned by the backend for evidence browsing.
+- `retrieve.sources` is the threshold-filtered retrieval result set returned by the backend for evidence browsing. A passage whose text repeats a better-ranked one (for example the same document uploaded twice) is left out, and the next one takes its place, so the `k` results are not copies of each other.
+- **Where a passage is in its file.** A source carries the location fields its format has, and no others:
+
+  | Format | Fields |
+  |---|---|
+  | PDF | `pageNumber`, and `pageEnd` when the passage runs onto a later page |
+  | PPTX | `slideNumber` (slide text and speaker notes), and `section`: the slide's title |
+  | Markdown, DOCX, HTML | `section`: the headings above the passage, outermost first, joined with ` > ` (left out under no heading) |
+  | CSV, XLSX | `rowStart`, `rowEnd` (1 = the first row after the header row); XLSX also `sheet` |
+  | TXT, DOC | none |
+
+  `GET /v1/admin/server-info` lists the formats and their location fields (`uploads.formats`). An index built by an earlier version has no location fields until the collection is re-indexed (its `indexState.reasons` then contains `reading_improved`).
 - `retrieve.embeddingProvider` / `retrieve.embeddingModel` are the effective embedding used for the retrieval request: always the pair the collection's active index was built with, never a default of the server.
 
 ### `POST /v1/rag/collections/:collectionId/query`
@@ -554,7 +575,7 @@ Response body:
 Notes:
 
 - `query` internally performs retrieval first.
-- `query.sources` may be a subset of the broader retrieval result set because the backend trims context to fit generation limits.
+- `query.sources` may be a subset of the broader retrieval result set because the backend trims context to fit generation limits. They carry the same location fields as retrieve sources, and the chat model sees each passage labelled with its file and location (page, slide, section, sheet and rows), so an answer can cite them.
 - `query.embeddingProvider` / `query.embeddingModel` are the effective embedding (the collection's active pair) used to retrieve the grounding context.
 - `query.chatModel` / `query.chatServiceId` are the chat LLM that generated the answer.
 - The answer is written in the language of the question and grounded only in the retrieved context.

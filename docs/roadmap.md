@@ -5,13 +5,14 @@ What we plan to build next, roughly in order of priority. There are no dates: a 
 ## Next
 
 - **MCP server.** Use your collections from AI assistants such as Claude Desktop, Claude Code and Cursor: list collections and search them as MCP tools, signed in with a collection access key.
-- **More document formats.** HTML (text only, without scripts and styles), CSV and JSON Lines (one record per document), and JSON with a mapping that says which field is the text, which is the id and which become metadata. Today a collection reads TXT, MD, PDF, DOC and DOCX.
+- **JSON and JSON Lines.** One record per document, with a mapping that says which field is the text, which is the id and which become metadata. Today a collection reads the formats in [README, Level 2](../README.md#level-2--search-your-own-documents).
+- **Scanned documents (OCR).** Text recognition for PDFs and images without a text layer. Today such a PDF gives a `FILE_HAS_NO_TEXT` warning and nothing of it is searchable.
 - **Better search results.** Filter by metadata (for example by file or document type), rerank the top passages with a second model, combine keyword and vector search (hybrid search), and return more varied passages. Each change will be measured with the evaluation tool below before it becomes a default.
-- **Evaluation tool.** `npm run eval` with a file of questions (and the file or answer you expect for each): it runs them against a collection and reports how often the right passage was found and how often "no answer" was right, as JSON and a readable table.
+- **Evaluation on your own documents.** `npm run eval` exists today for the built-in test corpus (a fictional handbook in every format, 50 questions in `test/eval/questions.json`, the built-in model). Planned: run it on your own file of questions and your own collection, and report how often the right passage was found and how often "no answer" was right.
 
 ## Later
 
-- **Help with the distance threshold.** The default threshold suits the built-in model; other embedding models need another value, and a threshold that is too strict returns nothing. Planned: a default per model or a filter relative to the best match, and a note in the response when the threshold removed results.
+- **Help with the distance threshold.** The default threshold (1.2) is loose: in `npm run eval` the right passages are at most 0.7 away, but questions with no answer in the documents also get results (0.4 to 0.9 away), so the threshold rejects nothing; other embedding models need another value, and a threshold that is too strict returns nothing. Planned: a default per model or a filter relative to the best match, and a note in the response when the threshold removed results.
 - **Embedding models only.** Ollama lists chat models next to embedding models, and a chat model fails only when indexing starts. Where a service says what a model is, the panel will show embedding models first and refuse a chat model when the collection is created.
 - **A real end-to-end readiness check.** An optional test search (and answer) through the whole pipeline, beyond today's cheap checks of each part.
 - **Metrics.** A `GET /metrics` endpoint (Prometheus format), and the OpenAPI description served by the server and checked against its routes.

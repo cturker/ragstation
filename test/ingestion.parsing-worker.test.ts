@@ -95,7 +95,7 @@ describe("document parsing worker", () => {
     assert.ok(logged.some((event) => event.operation === "load_file" && event.status === "failed" && String(event.details?.path).endsWith("broken.docx")));
     assert.ok(analysis.sourceFiles.some((file) => file.path.endsWith("a.txt")));
     // The worker is still alive after a failing file.
-    assert.equal((await client.loadFile({ filePath: path.join(dir, "a.txt"), extension: ".txt", sourceType: "text" })).length, 1);
+    assert.equal((await client.loadFile({ filePath: path.join(dir, "a.txt"), extension: ".txt", sourceType: "text" })).documents.length, 1);
   });
 
   it("stops between files when the signal aborts", async () => {
@@ -177,12 +177,12 @@ describe("document parsing worker", () => {
     const crashing = createParsingWorkerClient();
     try {
       const file = { filePath: path.join(dir, "a.txt"), extension: ".txt", sourceType: "text" };
-      assert.equal((await crashing.loadFile(file)).length, 1);
+      assert.equal((await crashing.loadFile(file)).documents.length, 1);
       // A request the worker cannot answer with a message: terminate it from outside while one is waiting.
       const pending = crashing.loadFile({ ...file, filePath: path.join(dir, "c.pdf"), extension: ".pdf", sourceType: "pdf" });
       await crashing.close();
       await assert.rejects(pending, /parsing worker was stopped/);
-      assert.equal((await crashing.loadFile(file)).length, 1);
+      assert.equal((await crashing.loadFile(file)).documents.length, 1);
     } finally {
       await crashing.close();
     }
@@ -206,7 +206,7 @@ describe("document parsing worker", () => {
       await assert.rejects(fake.loadFile(file("crash.txt")), /parsing worker stopped while reading this file/);
       // Started right after the "error" event, before the old worker's "exit": goes to a new worker.
       const next = fake.loadFile(file("next.txt"));
-      const documents = await next;
+      const { documents } = await next;
       assert.equal(documents.length, 1);
       assert.equal(documents[0].pageContent, "ok");
       assert.equal(fake.pending(), 0);
@@ -234,7 +234,7 @@ describe("document parsing worker", () => {
       assert.equal(a.status, "rejected");
       assert.match(String((a as PromiseRejectedResult).reason), /parsing worker stopped while reading this file/);
       assert.equal(b.status, "fulfilled");
-      assert.equal((b as PromiseFulfilledResult<unknown[]>).value.length, 1);
+      assert.equal((b as PromiseFulfilledResult<{ documents: unknown[] }>).value.documents.length, 1);
       assert.equal(fake.pending(), 0);
     } finally {
       await fake.close();
@@ -249,7 +249,7 @@ describe("document parsing worker", () => {
       await assert.rejects(client.splitDocuments(documents, { chunkSize: 100, chunkOverlap: 10 }));
       assert.equal(client.pending(), 0);
       const file = { filePath: path.join(dir, "a.txt"), extension: ".txt", sourceType: "text" };
-      assert.equal((await client.loadFile(file)).length, 1);
+      assert.equal((await client.loadFile(file)).documents.length, 1);
     } finally {
       await client.close();
     }

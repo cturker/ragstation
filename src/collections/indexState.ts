@@ -1,6 +1,7 @@
 import type { DistanceMetric } from "../config.js";
 import { isEmbeddingProvider, type EmbeddingProvider } from "../embeddings/models.js";
-import type { CollectionIndexSnapshot, CollectionIndexState, RagCollection } from "./types.js";
+import { INDEX_FORMAT_VERSION } from "../ingestion/chunking.js";
+import type { CollectionIndexReason, CollectionIndexSnapshot, CollectionIndexState, RagCollection } from "./types.js";
 
 const INDEX_SNAPSHOT_FIELDS = [
   "distanceMetric",
@@ -76,70 +77,60 @@ export function buildCollectionIndexState(
     "distanceMetric" | "chunkSize" | "chunkOverlap" | "embeddingProvider" | "embeddingModel" | "activePhysicalCollection"
   > & { documentsChanged?: boolean; embeddingServiceId?: string | null },
   activeSnapshot: CollectionIndexSnapshot | null,
+  currentFormatVersion: number = INDEX_FORMAT_VERSION,
 ): CollectionIndexState {
   const desiredSnapshot = buildCollectionIndexSnapshot(collection);
-  const hasActiveIndex = Boolean(collection.activePhysicalCollection);
   const documentsChanged = collection.documentsChanged === true;
-
-  if (!hasActiveIndex) {
-    return {
-      status: "no_active_index",
-      reindexRequired: true,
-      activeSnapshot,
-      desiredSnapshot,
-      changedFields: [...INDEX_SNAPSHOT_FIELDS],
-      documentsChanged,
-      note: "Not indexed yet. Add documents, then re-index to make the collection searchable.",
-    };
-  }
-
-  if (!activeSnapshot) {
-    return {
-      status: "reindex_required",
-      reindexRequired: true,
-      activeSnapshot: null,
-      desiredSnapshot,
-      changedFields: [...INDEX_SNAPSHOT_FIELDS],
-      documentsChanged,
-      note: "The settings of the current index are not known. Re-index to apply the saved settings.",
-    };
-  }
-
-  const changedFields = INDEX_SNAPSHOT_FIELDS.filter((field) => activeSnapshot[field] !== desiredSnapshot[field]);
-  if (changedFields.length > 0) {
-    return {
-      status: "reindex_required",
-      reindexRequired: true,
-      activeSnapshot,
-      desiredSnapshot,
-      changedFields,
-      documentsChanged,
-      note: "Some saved settings differ from the ones the current index was built with. Re-index to apply them; until then searches use the current index.",
-    };
-  }
-
-  if (documentsChanged) {
-    return {
-      status: "reindex_required",
-      reindexRequired: true,
-      activeSnapshot,
-      desiredSnapshot,
-      changedFields: [],
-      documentsChanged,
-      note: "Documents changed since the last index. Re-index to search the current documents.",
-    };
-  }
-
-  return {
-    status: "synced",
-    reindexRequired: false,
+  const state = (
+    status: CollectionIndexState["status"],
+    reasons: CollectionIndexReason[],
+    changedFields: CollectionIndexState["changedFields"],
+    note: string,
+  ): CollectionIndexState => ({
+    status,
+    reindexRequired: status !== "synced",
     activeSnapshot,
     desiredSnapshot,
-    changedFields: [],
+    changedFields,
     documentsChanged,
-    note: "The index matches the saved settings.",
-  };
+    reasons,
+    note,
+  });
+
+  if (!collection.activePhysicalCollection) {
+    return state("no_active_index", ["no_active_index"], [...INDEX_SNAPSHOT_FIELDS],
+      "Not indexed yet. Add documents, then re-index to make the collection searchable.");
+  }
+  if (!activeSnapshot) {
+    return state("reindex_required", ["settings_changed"], [...INDEX_SNAPSHOT_FIELDS],
+      "The settings of the current index are not known. Re-index to apply the saved settings.");
+  }
+
+  // Every reason is listed; the note explains the first one.
+  const changedFields = INDEX_SNAPSHOT_FIELDS.filter((field) => activeSnapshot[field] !== desiredSnapshot[field]);
+  const reasons: CollectionIndexReason[] = [];
+  if (changedFields.length > 0) reasons.push("settings_changed");
+  if (documentsChanged) reasons.push("documents_changed");
+  // Built by a version that read or split documents less well. Every index since 0.1.0 records its format version;
+  // one without it is left alone here (its next re-index is a full rebuild anyway).
+  if (typeof activeSnapshot.formatVersion === "number" && activeSnapshot.formatVersion < currentFormatVersion) {
+    reasons.push("reading_improved");
+  }
+
+  if (reasons.length === 0) {
+    return state("synced", [], [], "The index matches the saved settings.");
+  }
+  return state("reindex_required", reasons, changedFields, REASON_NOTES[reasons[0]]);
 }
+
+const REASON_NOTES: Record<CollectionIndexReason, string> = {
+  no_active_index: "Not indexed yet. Add documents, then re-index to make the collection searchable.",
+  settings_changed:
+    "Some saved settings differ from the ones the current index was built with. Re-index to apply them; until then searches use the current index.",
+  documents_changed: "Documents changed since the last index. Re-index to search the current documents.",
+  reading_improved:
+    "An improved way of reading documents is available. Re-index to use it; until then searches use the current index.",
+};
 
 export function isCollectionIndexState(value: unknown): value is CollectionIndexState {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value)

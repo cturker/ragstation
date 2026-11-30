@@ -546,7 +546,7 @@ export function renderJobDetail() {
     const list = createEl("ol", "space-y-1 text-xs");
     if (detail.events.length === 0) list.appendChild(createEl("li", "text-slate-500 italic", "No events yet."));
     detail.events.forEach((event) => {
-        const item = createEl("li", `flex gap-3 rounded border border-slate-100 px-2 py-1 ${event.level === "error" ? "bg-rose-50 text-rose-800" : event.level === "warn" ? "bg-amber-50 text-amber-800" : "bg-slate-50 text-slate-700"}`);
+        const item = createEl("li", `flex gap-3 rounded border border-slate-100 px-2 py-1 ${event.level === "error" ? "bg-rose-50 text-rose-800" : event.level === "warning" ? "bg-amber-50 text-amber-800" : "bg-slate-50 text-slate-700"}`);
         item.appendChild(createEl("span", "shrink-0 font-mono text-slate-500", formatDateTime(event.createdAt)));
         const step = event.progress?.phase && event.progress?.phaseCount ? `Step ${event.progress.phase} of ${event.progress.phaseCount}: ` : "";
         item.appendChild(createEl("span", "break-all-words", `${step}${event.message}`));

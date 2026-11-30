@@ -63,6 +63,7 @@ import {
   type RejectedUpload,
 } from "../documents/collectionFiles.js";
 import { SUPPORTED_EXTENSIONS } from "../ingestion/pipeline.js";
+import { describeFileFormats } from "../ingestion/formats.js";
 import { concurrencyLimitStates } from "../rag.js";
 import { forgetEmbeddingService, setServiceDocumentLimit } from "../embeddings/scheduler.js";
 import { builtinModelRuntimeStates } from "../embeddings/builtin.js";
@@ -685,6 +686,7 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
         version: appVersion,
         uploads: {
           extensions: [...SUPPORTED_EXTENSIONS],
+          formats: describeFileFormats(),
           maxFileSizeBytes: runtimeConfig.uploadMaxFileSizeBytes,
           maxFilesPerRequest: MAX_FILES_PER_UPLOAD,
         },

@@ -2477,12 +2477,32 @@ components:
           type: string
         uploads:
           type: object
-          required: [extensions, maxFileSizeBytes, maxFilesPerRequest]
+          required: [extensions, formats, maxFileSizeBytes, maxFilesPerRequest]
           properties:
             extensions:
               type: array
               items:
                 type: string
+            formats:
+              type: array
+              description: >-
+                One entry per supported extension, so a client can label files and results without keeping its own
+                list. locations names the source fields (RagSource) that passages of this format carry.
+              items:
+                type: object
+                required: [extension, label, locations]
+                properties:
+                  extension:
+                    type: string
+                    examples: [".pdf"]
+                  label:
+                    type: string
+                    examples: ["PDF document"]
+                  locations:
+                    type: array
+                    items:
+                      type: string
+                      enum: [pageNumber, pageEnd, slideNumber, section, sheet, rowStart, rowEnd]
             maxFileSizeBytes:
               type: integer
             maxFilesPerRequest:
@@ -3137,7 +3157,7 @@ components:
             everything (fullReason embedding_changed). Only compared by the incremental re-index check.
     CollectionIndexState:
       type: object
-      required: [status, reindexRequired, activeSnapshot, desiredSnapshot, changedFields, note]
+      required: [status, reindexRequired, activeSnapshot, desiredSnapshot, changedFields, documentsChanged, reasons, note]
       properties:
         status:
           type: string
@@ -3157,6 +3177,17 @@ components:
         documentsChanged:
           type: boolean
           description: Documents were uploaded (added or replaced) through the files API since the last successful reindex, or the collection read a server folder before collections only held uploaded documents. Deletes are applied to the index at once and do not set it.
+        reasons:
+          type: array
+          description: >-
+            Why a re-index is required (empty when it is not). settings_changed: a saved setting differs from the
+            one the active index was built with (see changedFields). documents_changed: documents were uploaded
+            since the last index. reading_improved: this server version reads or splits documents better than the
+            version that built the active index; re-index to use it (searches keep using the active index until then).
+            no_active_index: nothing is indexed yet.
+          items:
+            type: string
+            enum: [no_active_index, settings_changed, documents_changed, reading_improved]
         note:
           type: string
     PublicCollection:
@@ -3390,6 +3421,34 @@ components:
           type: number
         content:
           type: string
+        pageNumber:
+          type: integer
+          minimum: 1
+          description: PDF only. The page the passage starts on.
+        pageEnd:
+          type: integer
+          minimum: 1
+          description: PDF only, when the passage runs onto a later page. The page it ends on.
+        slideNumber:
+          type: integer
+          minimum: 1
+          description: PPTX only. The slide the passage comes from (its text or speaker notes).
+        section:
+          type: string
+          description: >-
+            Markdown, DOCX, HTML and PPTX (the slide title). The headings the passage is under, outermost first, joined with " > "
+            (for example "Benefits > Leave"). Left out when the passage is under no heading.
+        sheet:
+          type: string
+          description: XLSX only. The name of the sheet.
+        rowStart:
+          type: integer
+          minimum: 1
+          description: CSV and XLSX. The first data row of the passage (1 = the first row after the header row).
+        rowEnd:
+          type: integer
+          minimum: 1
+          description: CSV and XLSX. The last data row of the passage.
     RetrieveRequest:
       type: object
       required: [question]
@@ -5104,9 +5163,17 @@ components:
             - JOB_SUCCEEDED
             - JOB_FAILED
             - JOB_CANCELLED
+            - FILE_SKIPPED
+            - FILE_WARNING
+          description: >-
+            FILE_SKIPPED: a file could not be read and is not in the index (details: file, reason). FILE_WARNING: a
+            file was indexed, but something about it may need attention (details: file, code, message; code is
+            FILE_HAS_NO_TEXT for a file without a text layer, such as a scanned PDF, or FILE_NOT_UTF8 for a text
+            file that is not valid UTF-8). At most 50 of these events per job; SOURCE_ANALYSIS_COMPLETED still
+            counts every unsupported or skipped file.
         level:
           type: string
-          enum: [info, error]
+          enum: [info, warning, error]
         message:
           type: string
         details:

@@ -9,9 +9,13 @@ import path from "node:path";
 import {
   answerQuestion,
   buildSystemPrompt,
+  describeSourceLocation,
+  overFetchCount,
+  removeOverlappingSources,
   RagQueryError,
   retrieveSources,
   selectSourcesForGeneration,
+  sourceLocation,
   stripNoAnswerSignal,
   type RagSource,
 } from "../src/rag.js";
@@ -45,7 +49,7 @@ describe("rag core", () => {
     }) as any);
 
     t.mock.method(Chroma.prototype, "similaritySearchVectorWithScore", async (_vector: number[], k: number) => {
-      assert.equal(k, 2);
+      assert.equal(k, overFetchCount(2), "more than k, so near-copies can be replaced");
 
       return [[
         {
@@ -111,6 +115,74 @@ describe("retrieveSources", () => {
       "data/docs/a.txt",
       path.resolve("elsewhere", "b.txt"),
     ]);
+  });
+
+  it("returns the location fields a chunk carries, only when valid, and labels them for the LLM", async (t) => {
+    const runtimeConfig = { ...config, retrievalDistanceThreshold: 1 };
+    t.mock.method(ChromaClient.prototype, "getCollection", async () => ({ count: async () => 3 }) as any);
+    t.mock.method(Chroma.prototype, "similaritySearchVectorWithScore", async () => [
+      [{ metadata: { documentId: "p", sourcePath: "data/h.pdf", sourceType: "pdf", pageNumber: 2, pageEnd: 3 }, pageContent: "pdf" }, 0.1],
+      [{ metadata: { documentId: "x", sourcePath: "data/o.xlsx", sourceType: "xlsx", sheet: "Offices", rowStart: 2, rowEnd: 21, section: "  " }, pageContent: "xlsx" }, 0.2],
+      // Invalid values (a page 0, an end page before the start, text pages) are dropped, not passed through.
+      [{ metadata: { documentId: "t", sourcePath: "data/n.txt", sourceType: "text", pageNumber: 0, pageEnd: "4", slideNumber: 1.5 }, pageContent: "txt" }, 0.3],
+    ] as any);
+
+    const result = await retrieveSources("question", { collectionName: "c", ...EMBEDDING, runtimeConfig });
+    const [pdf, xlsx, txt] = result.sources;
+    assert.equal(pdf.pageNumber, 2);
+    assert.equal(pdf.pageEnd, 3);
+    assert.deepEqual([xlsx.sheet, xlsx.rowStart, xlsx.rowEnd, "section" in xlsx], ["Offices", 2, 21, false]);
+    assert.equal("pageNumber" in txt || "pageEnd" in txt || "slideNumber" in txt, false);
+
+    const prompt = buildSystemPrompt(result.sources);
+    assert.match(prompt, /Source 1 \| file=data\/h\.pdf \| location=pages 2-3 \| type=pdf/);
+    assert.match(prompt, /Source 2 \| file=data\/o\.xlsx \| location=sheet Offices, rows 2-21 \| type=xlsx/);
+    assert.match(prompt, /Source 3 \| file=data\/n\.txt \| type=text\n/);
+  });
+});
+
+describe("repeated passages in search results", () => {
+  it("leaves out a passage whose text repeats a better-ranked one, keeping neighbours that only share overlap", () => {
+    const sources: RagSource[] = [
+      { sourcePath: "f.md", chunkIndex: 4, content: "Parental leave is 16 weeks.", distanceScore: 0.1 },
+      { sourcePath: "f.md", chunkIndex: 5, content: "16 weeks. It can be split.", distanceScore: 0.2 },
+      { sourcePath: "copy.md", chunkIndex: 9, content: "Parental leave  is 16 weeks.\n", distanceScore: 0.3 },
+    ];
+    assert.deepEqual(removeOverlappingSources(sources).map((source) => source.distanceScore), [0.1, 0.2]);
+  });
+
+  it("retrieve: over-fetches, drops repeats and passages beyond the threshold, then returns exactly k, best first", async (t) => {
+    const runtimeConfig = { ...config, retrievalDistanceThreshold: 0.5 };
+    let asked = 0;
+    t.mock.method(ChromaClient.prototype, "getCollection", async () => ({ count: async () => 8 }) as any);
+    t.mock.method(Chroma.prototype, "similaritySearchVectorWithScore", async (_vector: number[], k: number) => {
+      asked = k;
+      const doc = (id: string, text: string) => ({ metadata: { documentId: id, sourcePath: `data/${id}.md` }, pageContent: text });
+      // Unsorted on purpose; "a" and "a-copy" have the same text; "far" is beyond the threshold.
+      return [
+        [doc("c", "C"), 0.3], [doc("a", "A"), 0.1], [doc("a-copy", "A"), 0.15], [doc("far", "F"), 0.9],
+        [doc("b", "B"), 0.2], [doc("d", "D"), 0.4], [doc("e", "E"), 0.45],
+      ] as any;
+    });
+    const result = await retrieveSources("q", { collectionName: "c", ...EMBEDDING, runtimeConfig, k: 3 });
+    assert.equal(asked, overFetchCount(3));
+    assert.deepEqual(result.sources.map((source) => source.documentId), ["a", "b", "c"]);
+  });
+
+  it("asks for three times k, at most 150, never less than k", () => {
+    assert.deepEqual([overFetchCount(5), overFetchCount(50), overFetchCount(60)], [15, 150, 150]);
+  });
+});
+
+describe("source locations", () => {
+  it("keeps valid fields and describes them", () => {
+    assert.deepEqual(sourceLocation({ pageNumber: 4, pageEnd: 4, slideNumber: 2, section: " A > B ", sheet: "", rowStart: 5, rowEnd: 5 }), {
+      pageNumber: 4, slideNumber: 2, section: "A > B", rowStart: 5, rowEnd: 5,
+    });
+    assert.equal(describeSourceLocation({ pageNumber: 4 }), "page 4");
+    assert.equal(describeSourceLocation({ slideNumber: 7, section: "Intro" }), "slide 7, section Intro");
+    assert.equal(describeSourceLocation({ rowStart: 5, rowEnd: 5 }), "row 5");
+    assert.equal(describeSourceLocation({}), undefined);
   });
 });
 

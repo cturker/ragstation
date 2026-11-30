@@ -1,0 +1,41 @@
+product_code,name,price_eur,warranty_months
+LB-100,Beacon Mini,59.00,12
+LB-200,Beacon Standard,89.00,24
+LB-300,Beacon Plus,119.00,24
+LB-310,"Beacon Pro, outdoor kit",249.00,36
+LB-400,Beacon Max,329.00,36
+LN-110,Lantern Dock,45.50,12
+LN-120,Lantern Dock XL,64.90,12
+LN-210,Lantern Mount,19.90,6
+LN-220,Lantern Mount Heavy,27.50,6
+LN-310,Lantern Solar Panel,79.00,18
+LN-320,Lantern Solar Panel XL,139.00,18
+PX-1010,Prism Hub,199.00,24
+PX-2020,Prism Hub Max,389.00,36
+PX-3030,Prism Gateway,459.00,30
+PX-3040,Prism Gateway Rugged,549.00,30
+PX-4010,Prism Antenna,34.90,12
+PX-4020,Prism Antenna Long Range,74.90,12
+RL-01,Relay Mini,29.00,12
+RL-02,Relay Standard,49.00,12
+RL-03,Relay Industrial,129.00,48
+RL-04,Relay Cold Chain,149.00,42
+AC-001,Power Cable 2 m,7.50,6
+AC-002,Power Cable 5 m,11.90,6
+AC-003,CAN Bus Adapter,22.00,12
+AC-004,OBD-II Adapter,18.50,12
+AC-005,SIM Card Pack (10),39.00,0
+AC-006,Mounting Kit Universal,14.90,6
+AC-007,Magnetic Mount,12.90,6
+AC-008,Tamper Seal Set,9.90,0
+SN-101,Temperature Probe,24.00,24
+SN-102,Humidity Probe,26.00,24
+SN-103,Door Sensor,19.00,24
+SN-104,Fuel Level Sensor,84.00,33
+SN-105,Tyre Pressure Sensor,31.50,18
+SN-106,Vibration Sensor,41.00,21
+SV-100,Installation Visit,120.00,3
+SV-200,Remote Setup,45.00,1
+SV-300,Training Day,480.00,0
+SV-400,Extended Warranty 1 Year,99.00,12
+SV-500,Spare Parts Pack,149.00,15
