@@ -59,7 +59,7 @@ Example response:
 ```json
 {
   "name": "RAGStation",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "status": "ok",
   "message": "Use the versioned multi-collection API under /v1/rag/collections.",
   "endpoints": {
@@ -84,7 +84,7 @@ Example response:
 {
   "status": "ok",
   "alive": true,
-  "version": "0.1.0",
+  "version": "0.2.0",
   "port": 3010,
   "uptimeSec": 123.45,
   "timestamp": "2026-06-27T20:00:00.000Z"

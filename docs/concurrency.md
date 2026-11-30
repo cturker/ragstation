@@ -15,7 +15,7 @@ RAGStation serves many collections, tenants and users from one backend process, 
 - Reads of the same collection do not lock each other.
 
 **The server stays responsive.**
-- Embedding with the built-in model and document parsing (PDF, DOCX, …) run in worker threads, not in the thread that answers HTTP requests.
+- Embedding with the built-in model and document parsing (PDF, Office files, spreadsheets, …) run in worker threads, not in the thread that answers HTTP requests.
 - `/health`, the admin panel and searches keep answering while large documents are read and embedded (the measured main-thread lag is below). The HTTP thread still does the folder scan and the Chroma calls; both are asynchronous I/O.
 
 **Search goes first, and indexing still finishes.**
@@ -48,7 +48,7 @@ RAGStation serves many collections, tenants and users from one backend process, 
 
 ## How the workers behave
 
-- **Document parsing in a worker thread.** Reading files (PDF, DOC, DOCX, TXT, MD), their SHA-256 and the chunking of an index job run in one shared worker thread. The CPU-bound parts run one after another on the worker's single thread, while waiting for the disk interleaves between requests, so jobs share the worker request by request. A file that cannot be read fails alone, with the same message as before, and a cancelled job stops before the next file. A single file that is being parsed is not interrupted.
+- **Document parsing in a worker thread.** Reading files (every supported format), their SHA-256 and the chunking of an index job run in one shared worker thread. The CPU-bound parts run one after another on the worker's single thread, while waiting for the disk interleaves between requests, so jobs share the worker request by request. A file that cannot be read fails alone, with the same message as before, and a cancelled job stops before the next file. A single file that is being parsed is not interrupted.
 - **If the parsing worker dies** (for example one job's huge file runs it out of memory), every request that was waiting on it is sent once more to a new worker, one at a time: files of other jobs that were merely in flight are read normally, and only a request that kills the worker a second time fails ("the parsing worker stopped while reading this file"). If that happens while a job is chunking, the whole index job fails with that error. Nothing is half-indexed: the new version is never swapped in and the active index stays. Per-file failures while reading are different: they only skip that file, which is listed among the unsupported files with its reason ("Failed to load: ...").
 - **If the built-in model's worker stops** (for example out of memory), the requests waiting for it fail with a clear error and the next request starts it again.
 - **Built-in model threads** (`RAG_EMBEDDING_BUILTIN_THREADS`, rules in [configuration.md](./configuration.md#the-machine-env)): onnxruntime otherwise uses every core and competes with the HTTP thread, the parsing worker and Chroma. In a one-off micro-benchmark on a 12-thread development machine, 6 threads were the fastest for a search (about 240 ms; 10-12 threads gave 230-440 ms and were noisier) and for a document batch. Searches got markedly slower when other programs loaded the CPU; that was observed during the load test, not measured on its own.

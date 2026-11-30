@@ -4,6 +4,21 @@ What each release changed. The Docker image `ghcr.io/kmkarakaya/ragstation:lates
 
 Before 1.0, a release may change the API or settings in ways that need action; its notes then say what to do (for example re-index a collection).
 
+## 0.2.0 (2026-11-30)
+
+Four more file formats, and documents that are read better.
+
+- **New formats.** PPTX (one passage per slide, with its speaker notes), HTML (without scripts, styles, menus, headers and footers), CSV and XLSX (every sheet; each row becomes one line `Header: value; ...`, and rows are grouped without cutting one). `GET /v1/admin/server-info` lists the formats.
+- **Better reading.** PDF pages are joined, so a passage can run across a page break. DOCX keeps its headings, lists and tables. Markdown, DOCX, HTML and PPTX are split at headings first. TXT and MD files in UTF-16 are read, and indentation is kept.
+- **Locations in results.** Each source says where its passage is: `pageNumber`/`pageEnd`, `slideNumber`, `section`, `sheet`, `rowStart`/`rowEnd`. The chat model sees each passage with its file and location, and the Playground shows it.
+- **Titles.** Each passage is embedded together with a title (the file name, then sheet and section). The stored text has no title.
+- **No repeated passages.** Search asks for more than `k` results and leaves out passages whose text repeats a better one.
+- **File warnings.** Job events `FILE_SKIPPED` (a file that cannot be read) and `FILE_WARNING` (`FILE_HAS_NO_TEXT`, for example a scanned PDF; `FILE_NOT_UTF8`).
+- **Re-index reasons.** `indexState.reasons` says why a collection needs a re-index, including the new `reading_improved`.
+- **Retrieval evaluation.** `npm run eval` measures search on a test corpus in all formats: hit@1 96%, hit@5 100%, MRR 0.97, location correct in 37 of 37 (MRR for PDF was 0.79, DOCX 0.80, MD 0.94 before; all 1.00 now).
+
+**After updating:** re-index each collection (it shows "re-index recommended") to get the new reading; until then searches use the old index. The re-index is a full rebuild.
+
 ## 0.1.0 (2026-11-30)
 
 The first release.

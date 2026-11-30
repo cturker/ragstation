@@ -52,7 +52,7 @@ export function recommendedActionFor(code: string, runtimeConfig: ResolvedConfig
     case "INDEXING_SOURCE_UNREADABLE":
       return "Check that the server can read its data folder (with Docker: the ./data volume and its permissions), then try again.";
     case "NO_INDEXABLE_DOCUMENTS":
-      return "Upload documents with text in them (.txt, .md, .pdf, .doc, .docx) to the collection, then re-index.";
+      return "Upload documents with text in them (.txt, .md, .pdf, .doc, .docx, .pptx, .html, .htm, .csv, .xlsx) to the collection, then re-index.";
     case "COLLECTION_CHUNK_OVERLAP_INVALID":
       return "Reduce chunkOverlap so it stays smaller than chunkSize before saving or re-indexing.";
     case "COLLECTION_NO_ACTIVE_PHYSICAL_COLLECTION":

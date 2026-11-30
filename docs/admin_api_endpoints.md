@@ -71,7 +71,7 @@ Server facts a client needs to build its UI, so it never keeps its own copy of t
 
 ```json
 {
-  "version": "0.1.0",
+  "version": "0.2.0",
   "uploads": {
     "extensions": [".txt", ".md", ".pdf", ".doc", ".docx", ".pptx", ".html", ".htm", ".csv", ".xlsx"],
     "formats": [
@@ -796,7 +796,7 @@ Notes:
 - Before queueing, the backend runs the same cheap embedding preflight as create on the collection's saved `embeddingProvider` / `embeddingModel` (the job builds with that pair). It never downloads or embeds: a built-in model only has to be in the catalog (if it is not downloaded yet, the job downloads it once before embedding), and an `openai-compatible` model is checked with a free `GET /models` on the collection's embedding service. On failure no job starts: `422 UNAVAILABLE_MODEL`, `422 EMBEDDING_PROVIDER_NOT_CONFIGURED`, or `503 EMBEDDING_PROVIDER_UNREACHABLE`. The chat LLM is never involved in indexing, so a retrieve-only deployment can still index.
 - When the job succeeds, the collection's `activeEmbeddingProvider` / `activeEmbeddingModel` become the job's `targetEmbeddingProvider` / `targetEmbeddingModel`.
 - Reindex is one of the rate-limited operations ([operations.md](./operations.md#limits)).
-- A job of a collection without documents fails with "This collection has no indexable documents. Upload documents (.txt, .md, .pdf, .doc, .docx), then re-index."
+- A job of a collection without documents fails with "This collection has no indexable documents. Upload documents (.txt, .md, .pdf, .doc, .docx, .pptx, .html, .htm, .csv, .xlsx), then re-index."
 
 ## Embedding services
 
@@ -974,7 +974,7 @@ Example response (`201 Created`):
     { "name": "notes.md", "sizeBytes": 1520, "replaced": true }
   ],
   "rejected": [
-    { "name": "budget.xlsx", "code": "UNSUPPORTED_FILE", "reason": "Unsupported file type. Supported: .txt, .md, .pdf, .doc, .docx." }
+    { "name": "photo.png", "code": "UNSUPPORTED_FILE", "reason": "Unsupported file type. Supported: .txt, .md, .pdf, .doc, .docx, .pptx, .html, .htm, .csv, .xlsx." }
   ],
   "indexState": { "status": "reindex_required", "reindexRequired": true, "documentsChanged": true }
 }
