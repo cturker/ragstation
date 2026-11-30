@@ -76,7 +76,7 @@ Server facts a client needs to build its UI, so it never keeps its own copy of t
     "extensions": [".txt", ".md", ".pdf", ".doc", ".docx", ".pptx", ".html", ".htm", ".csv", ".xlsx"],
     "formats": [
       { "extension": ".pdf", "label": "PDF document", "locations": ["pageNumber", "pageEnd"] },
-      { "extension": ".pptx", "label": "PowerPoint presentation", "locations": ["slideNumber"] },
+      { "extension": ".pptx", "label": "PowerPoint presentation", "locations": ["slideNumber", "section"] },
       { "extension": ".xlsx", "label": "Excel workbook", "locations": ["sheet", "rowStart", "rowEnd"] }
     ],
     "maxFileSizeBytes": 52428800,
@@ -976,7 +976,7 @@ Example response (`201 Created`):
   "rejected": [
     { "name": "photo.png", "code": "UNSUPPORTED_FILE", "reason": "Unsupported file type. Supported: .txt, .md, .pdf, .doc, .docx, .pptx, .html, .htm, .csv, .xlsx." }
   ],
-  "indexState": { "status": "reindex_required", "reindexRequired": true, "documentsChanged": true }
+  "indexState": { "status": "reindex_required", "reindexRequired": true, "documentsChanged": true, "reasons": ["documents_changed"] }
 }
 ```
 
@@ -1242,7 +1242,7 @@ Notes:
 - **Files that need attention** get their own events during `loading_source`, at most 50 per job (`SOURCE_ANALYSIS_COMPLETED` still counts all of them):
   - `FILE_SKIPPED` (`level: "error"`, `details: { file, reason }`): the file could not be read and is not in the index; the job goes on with the other files.
   - `FILE_WARNING` (`level: "warning"`, `details: { file, code, message }`): the file is indexed, but `code` says what to check: `FILE_HAS_NO_TEXT` (no text layer, for example a scanned PDF; nothing of it is searchable) or `FILE_NOT_UTF8` (a text file that is not valid UTF-8; some characters may be wrong).
-  - `level` is `info`, `warning` or `error`.
+  - `level` is `info`, `warning` or `error`. `SOURCE_ANALYSIS_COMPLETED` has `details.fileWarningCount` (all warnings, also those beyond 50).
 - Response includes `Cache-Control: no-store`.
 
 ### `DELETE /v1/admin/jobs/:jobId`

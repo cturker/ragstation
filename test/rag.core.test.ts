@@ -151,6 +151,24 @@ describe("repeated passages in search results", () => {
     assert.deepEqual(removeOverlappingSources(sources).map((source) => source.distanceScore), [0.1, 0.2]);
   });
 
+  it("retrieve: over-fetches, drops repeats and passages beyond the threshold, then returns exactly k, best first", async (t) => {
+    const runtimeConfig = { ...config, retrievalDistanceThreshold: 0.5 };
+    let asked = 0;
+    t.mock.method(ChromaClient.prototype, "getCollection", async () => ({ count: async () => 8 }) as any);
+    t.mock.method(Chroma.prototype, "similaritySearchVectorWithScore", async (_vector: number[], k: number) => {
+      asked = k;
+      const doc = (id: string, text: string) => ({ metadata: { documentId: id, sourcePath: `data/${id}.md` }, pageContent: text });
+      // Unsorted on purpose; "a" and "a-copy" have the same text; "far" is beyond the threshold.
+      return [
+        [doc("c", "C"), 0.3], [doc("a", "A"), 0.1], [doc("a-copy", "A"), 0.15], [doc("far", "F"), 0.9],
+        [doc("b", "B"), 0.2], [doc("d", "D"), 0.4], [doc("e", "E"), 0.45],
+      ] as any;
+    });
+    const result = await retrieveSources("q", { collectionName: "c", ...EMBEDDING, runtimeConfig, k: 3 });
+    assert.equal(asked, overFetchCount(3));
+    assert.deepEqual(result.sources.map((source) => source.documentId), ["a", "b", "c"]);
+  });
+
   it("asks for three times k, at most 150, never less than k", () => {
     assert.deepEqual([overFetchCount(5), overFetchCount(50), overFetchCount(60)], [15, 150, 150]);
   });

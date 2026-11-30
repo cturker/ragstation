@@ -3157,7 +3157,7 @@ components:
             everything (fullReason embedding_changed). Only compared by the incremental re-index check.
     CollectionIndexState:
       type: object
-      required: [status, reindexRequired, activeSnapshot, desiredSnapshot, changedFields, note]
+      required: [status, reindexRequired, activeSnapshot, desiredSnapshot, changedFields, documentsChanged, reasons, note]
       properties:
         status:
           type: string
@@ -3436,7 +3436,7 @@ components:
         section:
           type: string
           description: >-
-            Markdown, DOCX and HTML. The headings the passage is under, outermost first, joined with " > "
+            Markdown, DOCX, HTML and PPTX (the slide title). The headings the passage is under, outermost first, joined with " > "
             (for example "Benefits > Leave"). Left out when the passage is under no heading.
         sheet:
           type: string

@@ -12,7 +12,7 @@ What we plan to build next, roughly in order of priority. There are no dates: a 
 
 ## Later
 
-- **Help with the distance threshold.** The default threshold suits the built-in model; other embedding models need another value, and a threshold that is too strict returns nothing. Planned: a default per model or a filter relative to the best match, and a note in the response when the threshold removed results.
+- **Help with the distance threshold.** The default threshold (1.2) is loose: in `npm run eval` the right passages are at most 0.7 away, but questions with no answer in the documents also get results (0.4 to 0.9 away), so the threshold rejects nothing; other embedding models need another value, and a threshold that is too strict returns nothing. Planned: a default per model or a filter relative to the best match, and a note in the response when the threshold removed results.
 - **Embedding models only.** Ollama lists chat models next to embedding models, and a chat model fails only when indexing starts. Where a service says what a model is, the panel will show embedding models first and refuse a chat model when the collection is created.
 - **A real end-to-end readiness check.** An optional test search (and answer) through the whole pipeline, beyond today's cheap checks of each part.
 - **Metrics.** A `GET /metrics` endpoint (Prometheus format), and the OpenAPI description served by the server and checked against its routes.

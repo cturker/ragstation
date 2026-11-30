@@ -5,6 +5,7 @@ import path from "node:path";
 import { buildPhysicalCollection, NO_DOCUMENTS_MESSAGE } from "../src/indexing/buildPhysicalCollection.js";
 import { summarizeJobProgress } from "../src/indexing/jobProgress.js";
 import { config } from "../src/config.js";
+import { collectionFolder } from "../src/documents/collectionFiles.js";
 import { documentEmbeddingBatchSize } from "../src/embeddings/index.js";
 import type { IndexJobEvent } from "../src/collections/types.js";
 import type { OperationalLogEvent } from "../src/observability/logger.js";
@@ -184,6 +185,63 @@ describe("buildPhysicalCollection", () => {
       file: "scan.pdf", code: "FILE_HAS_NO_TEXT", message: "No text could be read from this file.",
     });
     assert.equal(events.find((event) => event.code === "SOURCE_ANALYSIS_COMPLETED")?.details?.fileWarningCount, 1);
+  });
+
+  it("reports at most 50 file events, skipped files first, with names in the collection and no server path", async () => {
+    const events: Array<{ code: string; level?: string; message: string; details?: Record<string, unknown> }> = [];
+    const folder = collectionFolder(config, "collection-cap");
+    const skipped = Array.from({ length: 45 }, (_, n) => {
+      const filePath = path.join(folder, "sub", `bad-${n}.docx`);
+      return { path: filePath, extension: ".docx", reason: `Failed to load: cannot open ${filePath}` };
+    });
+    const warned = Array.from({ length: 10 }, (_, n) => ({
+      path: path.join(folder, `scan-${n}.pdf`), code: "FILE_HAS_NO_TEXT" as const, message: "No text could be read from this file.",
+    }));
+    await buildPhysicalCollection({
+      collection: {
+        id: "collection-cap", tenantId: "default", displayName: "Cap", status: "indexing", documentsChanged: false,
+        embeddingProvider: "builtin" as const, embeddingModel: "m", distanceMetric: "l2", chromaCollectionConfiguration: {},
+        chunkSize: 100, chunkOverlap: 0, retrievalK: 5, retrievalDistanceThreshold: 0.5, createdBy: "system",
+        createdAt: "2026-06-04T00:00:00.000Z", updatedAt: "2026-06-04T00:00:00.000Z",
+      },
+      targetPhysicalCollection: "rag_default_collection-cap_v1",
+      targetVersion: "v1",
+      runtimeConfig: config,
+      log: () => {},
+      onEvent: (event) => {
+        events.push({ code: event.code, level: event.level, message: event.message, details: event.details });
+      },
+      deps: {
+        analyzeIndexingSource: async () => ({
+          sourcePath: folder,
+          sourceFiles: [{ path: path.join(folder, "ok.txt"), extension: ".txt", sourceType: "text", loadedDocumentCount: 1 }],
+          fileCount: 56,
+          loadedDocumentCount: 1,
+          unsupportedFiles: skipped,
+          fileWarnings: warned,
+          documents: [new Document({ pageContent: "ok", metadata: { documentId: "d", sourcePath: path.join(folder, "ok.txt") } })],
+        }),
+        splitDocuments: async (documents) => documents,
+        createPhysicalChromaCollection: async () => {},
+        createVectorStore: () => ({ addVectors: async () => [] }) as any,
+        getEmbeddings: () => fakeEmbeddings,
+        assertChromaCollectionReadable: async () => ({ count: 1 }),
+        deletePhysicalChromaCollection: async () => {},
+      },
+    });
+
+    const fileEvents = events.filter((event) => event.code === "FILE_SKIPPED" || event.code === "FILE_WARNING");
+    assert.equal(fileEvents.length, 50);
+    assert.deepEqual([...new Set(fileEvents.slice(0, 45).map((event) => `${event.code}/${event.level}`))], ["FILE_SKIPPED/error"]);
+    assert.deepEqual([...new Set(fileEvents.slice(45).map((event) => `${event.code}/${event.level}`))], ["FILE_WARNING/warning"]);
+    assert.deepEqual(fileEvents[0].details, { file: "sub/bad-0.docx", reason: "Failed to load: cannot open sub/bad-0.docx" });
+    for (const event of fileEvents) {
+      const texts = [event.message, ...Object.values(event.details ?? {}).map(String)];
+      assert.equal(texts.some((text) => text.includes(folder)), false, "no server path");
+    }
+    const summary = events.find((event) => event.code === "SOURCE_ANALYSIS_COMPLETED")?.details;
+    assert.equal(summary?.unsupportedFileCount, 45);
+    assert.equal(summary?.fileWarningCount, 10);
   });
 
   it("propagates abort signal and timeout to assertChromaCollectionReadable", async () => {

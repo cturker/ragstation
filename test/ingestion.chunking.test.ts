@@ -4,6 +4,8 @@ import { Document } from "@langchain/core/documents";
 import { chunkTitle, splitDocumentsInProcess } from "../src/ingestion/chunking.js";
 import { normalizeText } from "../src/ingestion/transformers/normalizeText.js";
 import { builtinDocumentInput } from "../src/embeddings/builtin.js";
+import { loadFileDocuments } from "../src/ingestion/pipeline.js";
+import path from "node:path";
 
 const lines = (count: number, prefix: string) => Array.from({ length: count }, (_, i) => `${prefix} line ${i + 1} with some words.`);
 
@@ -115,5 +117,21 @@ describe("normalizeText", () => {
   it("joins hyphenated line breaks only when asked (PDF)", () => {
     assert.equal(normalizeText("infor-\nmation"), "infor-\nmation");
     assert.equal(normalizeText("infor-\nmation", { joinHyphenatedLineBreaks: true }), "information");
+  });
+});
+
+describe("a real PDF through the pipeline", () => {
+  it("joins its pages so the sentence across the page 2-3 break is in one chunk, with pageNumber 2 and pageEnd 3", async () => {
+    const filePath = path.resolve("test/eval/corpus/employee-handbook.pdf");
+    const { documents, warnings } = await loadFileDocuments({ filePath, extension: ".pdf", sourceType: "pdf" });
+    assert.deepEqual(warnings, []);
+    assert.equal(documents.length, 1, "the pages are one document");
+    const chunks = await splitDocumentsInProcess(documents, { chunkSize: 500, chunkOverlap: 200 });
+    const crossing = chunks.find((chunk) => chunk.pageContent.replace(/\s+/g, " ").includes("rejected unless the finance director has granted"));
+    assert.ok(crossing, "the sentence is not cut at the page break");
+    assert.equal(crossing.metadata.pageNumber, 2);
+    assert.equal(crossing.metadata.pageEnd, 3);
+    assert.deepEqual(chunks.map((chunk) => chunk.metadata.pageNumber).filter((page) => typeof page !== "number"), []);
+    assert.equal(chunks.at(-1)!.metadata.pageNumber, 4);
   });
 });

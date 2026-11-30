@@ -523,7 +523,7 @@ Notes:
   | Format | Fields |
   |---|---|
   | PDF | `pageNumber`, and `pageEnd` when the passage runs onto a later page |
-  | PPTX | `slideNumber` (slide text and speaker notes) |
+  | PPTX | `slideNumber` (slide text and speaker notes), and `section`: the slide's title |
   | Markdown, DOCX, HTML | `section`: the headings above the passage, outermost first, joined with ` > ` (left out under no heading) |
   | CSV, XLSX | `rowStart`, `rowEnd` (1 = the first row after the header row); XLSX also `sheet` |
   | TXT, DOC | none |

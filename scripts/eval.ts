@@ -21,14 +21,14 @@ import type { Document } from "@langchain/core/documents";
 import { loadConfig, SETTING_DEFAULTS } from "../src/config.js";
 import { BuiltinEmbeddings, closeBuiltinModels } from "../src/embeddings/builtin.js";
 import { DEFAULT_BUILTIN_EMBEDDING_MODEL } from "../src/embeddings/models.js";
+import { documentEmbeddingBatchSize } from "../src/embeddings/index.js";
 import { chunkTitle, splitDocumentsInProcess } from "../src/ingestion/chunking.js";
 import { overFetchCount, removeOverlappingSources } from "../src/rag.js";
 import { loadFileDocuments, sourceTypeForExtension } from "../src/ingestion/pipeline.js";
 
 // ---------------------------------------------------------------------------------------------------------------
-// The one place that decides what text is embedded for a chunk. Today: the chunk text itself. A later ingestion
-// change (for example a document title or a heading path in front of the text) belongs here, so the evaluation
-// embeds the same text the indexer will.
+// What is embedded for a chunk, exactly as the indexer does it (buildPhysicalCollection.ts): the chunk text, and
+// its title (chunkTitle: the words of the file name, sheet, section) in the model's title slot.
 // ---------------------------------------------------------------------------------------------------------------
 export function embeddedTextForChunk(chunk: Document): string {
   return chunk.pageContent;
@@ -218,8 +218,9 @@ async function main(): Promise<void> {
   const started = Date.now();
   // The same call the indexer makes (titles in the model's title slot), in batches like embedDocuments.
   const vectors: number[][] = [];
-  for (let start = 0; start < chunkRecords.length; start += 8) {
-    const batch = chunkRecords.slice(start, start + 8).map((c) => ({ text: c.embedText, title: c.embedTitle }));
+  const batchSize = documentEmbeddingBatchSize("builtin"); // the indexer's batch size (padding can shift vectors)
+  for (let start = 0; start < chunkRecords.length; start += batchSize) {
+    const batch = chunkRecords.slice(start, start + batchSize).map((c) => ({ text: c.embedText, title: c.embedTitle }));
     vectors.push(...await embeddings.embedTitledDocumentBatch(batch));
   }
   const chunks: Chunk[] = chunkRecords.map((c, i) => ({ file: c.file, sourcePath: c.sourcePath, text: c.text, metadata: c.metadata, vector: vectors[i] }));

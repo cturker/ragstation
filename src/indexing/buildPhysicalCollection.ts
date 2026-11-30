@@ -347,13 +347,16 @@ export async function buildPhysicalCollection(input: {
     let fileEvents = 0;
     for (const skipped of analysis.unsupportedFiles ?? []) {
       if (fileEvents++ >= MAX_FILE_EVENTS) break;
+      const file = portableFilePath(skipped.path, sourceFolder);
+      // A parser's error may name the file by its server path: events show the name in the collection only.
+      const reason = skipped.reason.split(skipped.path).join(file).split(sourceFolder).join(".");
       await onEvent?.({
         status: "running",
         stage: "loading_source",
         code: "FILE_SKIPPED",
         level: "error",
-        message: `${path.basename(skipped.path)} is not in the index: ${skipped.reason}`,
-        details: { file: portableFilePath(skipped.path, sourceFolder), reason: skipped.reason },
+        message: `${path.basename(skipped.path)} is not in the index: ${reason}`,
+        details: { file, reason },
       });
     }
     for (const warning of analysis.fileWarnings ?? []) {

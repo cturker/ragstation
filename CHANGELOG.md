@@ -15,7 +15,7 @@ Four more file formats, and documents that are read better.
 - **No repeated passages.** Search asks for more than `k` results and leaves out passages whose text repeats a better one.
 - **File warnings.** Job events `FILE_SKIPPED` (a file that cannot be read) and `FILE_WARNING` (`FILE_HAS_NO_TEXT`, for example a scanned PDF; `FILE_NOT_UTF8`).
 - **Re-index reasons.** `indexState.reasons` says why a collection needs a re-index, including the new `reading_improved`.
-- **Retrieval evaluation.** `npm run eval` measures search on a test corpus in all formats: hit@1 96%, hit@5 100%, MRR 0.97, location correct in 37 of 37 (MRR for PDF was 0.79, DOCX 0.80, MD 0.94 before; all 1.00 now).
+- **Retrieval evaluation.** `npm run eval` measures search on a test corpus in all formats: hit@1 96%, hit@5 100%, MRR 0.97, location correct in 37 of 37. Per format, MRR before → now: PDF 0.79 → 1.00, DOCX 0.80 → 1.00, MD 0.94 → 1.00, TXT 1.00 → 0.87 (one answer now ranks third, behind passages of other files); the new formats 0.90 (XLSX) to 1.00. The default distance threshold (1.2) still lets every result through, even for questions with no answer in the documents: see the roadmap.
 
 **After updating:** re-index each collection (it shows "re-index recommended") to get the new reading; until then searches use the old index. The re-index is a full rebuild.
 

@@ -87,6 +87,15 @@ describe("server facts for API clients", () => {
       maxFileSizeBytes: runtimeConfig.uploadMaxFileSizeBytes,
       maxFilesPerRequest: MAX_FILES_PER_UPLOAD,
     });
+    // Pinned to the contract (docs/user_api_endpoints.md, "where a passage is in its file"), not to the code.
+    const locations = Object.fromEntries(body.uploads.formats.map((format: any) => [format.extension, format.locations]));
+    assert.deepEqual(locations, {
+      ".txt": [], ".md": ["section"], ".pdf": ["pageNumber", "pageEnd"], ".doc": [], ".docx": ["section"],
+      ".pptx": ["slideNumber", "section"], ".html": ["section"], ".htm": ["section"],
+      ".csv": ["rowStart", "rowEnd"], ".xlsx": ["sheet", "rowStart", "rowEnd"],
+    });
+    assert.deepEqual(body.uploads.formats.map((format: any) => format.extension), body.uploads.extensions);
+    assert.ok(body.uploads.formats.every((format: any) => typeof format.label === "string" && format.label.length > 0));
     assert.deepEqual(body.jobStatuses, ["queued", "running", "succeeded", "failed", "cancelled"]);
     assert.deepEqual(body.embeddingProviders, ["builtin", "openai-compatible"]);
     assert.deepEqual(body.distanceMetrics, ["l2", "cosine", "ip"]);
