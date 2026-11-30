@@ -173,7 +173,8 @@ async function main(): Promise<void> {
     }
     try {
       const filePath = path.join(corpusDir, file);
-      const documents = await loadFileDocuments({ filePath, extension, sourceType });
+      const { documents, warnings } = await loadFileDocuments({ filePath, extension, sourceType });
+      for (const warning of warnings) console.log(`  warning ${file}: ${warning.code} ${warning.message}`);
       const chunks = await splitDocumentsInProcess(documents, { chunkSize, chunkOverlap });
       loadedTextByFile.set(file, documents.map((d) => normalise(d.pageContent)));
       for (const chunk of chunks) {

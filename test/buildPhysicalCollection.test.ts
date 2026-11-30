@@ -58,6 +58,7 @@ describe("buildPhysicalCollection", () => {
           fileCount: 1,
           loadedDocumentCount: 1,
           unsupportedFiles: [],
+          fileWarnings: [],
           documents: [
             new Document({
               pageContent: "content",
@@ -157,6 +158,7 @@ describe("buildPhysicalCollection", () => {
           fileCount: 3,
           loadedDocumentCount: 3,
           unsupportedFiles: [{ path: "data/notes.xyz", extension: ".xyz", reason: "Unsupported file extension." }],
+          fileWarnings: [{ path: "data/scan.pdf", code: "FILE_HAS_NO_TEXT", message: "No text could be read from this file." }],
           documents: [page("data/cv.pdf", 1), page("data/cv.pdf", 2), page("data/bio.docx", 1)],
         }),
         splitDocuments: async (documents) => documents,
@@ -174,6 +176,14 @@ describe("buildPhysicalCollection", () => {
     for (const code of ["SOURCE_ANALYSIS_COMPLETED", "CHUNKING_STARTED", "CHUNKING_COMPLETED"]) {
       assert.equal(events.find((event) => event.code === code)?.details?.indexedFileCount, 2, code);
     }
+    // Each file that needs attention is its own event, before the analysis summary, with no server path.
+    const codes = events.map((event) => event.code);
+    assert.ok(codes.indexOf("FILE_SKIPPED") < codes.indexOf("SOURCE_ANALYSIS_COMPLETED"));
+    assert.deepEqual(events.find((event) => event.code === "FILE_SKIPPED")?.details, { file: "notes.xyz", reason: "Unsupported file extension." });
+    assert.deepEqual(events.find((event) => event.code === "FILE_WARNING")?.details, {
+      file: "scan.pdf", code: "FILE_HAS_NO_TEXT", message: "No text could be read from this file.",
+    });
+    assert.equal(events.find((event) => event.code === "SOURCE_ANALYSIS_COMPLETED")?.details?.fileWarningCount, 1);
   });
 
   it("propagates abort signal and timeout to assertChromaCollectionReadable", async () => {
@@ -211,6 +221,7 @@ describe("buildPhysicalCollection", () => {
           fileCount: 1,
           loadedDocumentCount: 1,
           unsupportedFiles: [],
+          fileWarnings: [],
           documents: [
             new Document({
               pageContent: "content",

@@ -1,5 +1,5 @@
 import path from "node:path";
-import { analyzeIndexingSource, SUPPORTED_EXTENSIONS } from "../ingestion/pipeline.js";
+import { analyzeIndexingSource, SUPPORTED_EXTENSIONS, type LoadedFile } from "../ingestion/pipeline.js";
 import { collectionFolder } from "../documents/collectionFiles.js";
 import { getSharedParser, type SourceParser } from "../ingestion/parsingWorkerHost.js";
 import {
@@ -29,6 +29,15 @@ import type { ResolvedConfig } from "../config.js";
 import { connectionForTarget, documentCallsAtOnce, documentEmbeddingBatchSize, embedDocumentBatch, getEmbeddings, type EmbeddingTarget } from "../embeddings/index.js";
 import { emitOperationalLog, type OperationalLogSink } from "../observability/logger.js";
 import { Document } from "@langchain/core/documents";
+
+/** FILE_SKIPPED and FILE_WARNING events per job; a folder of broken files must not flood the job's events. */
+const MAX_FILE_EVENTS = 50;
+
+/** A file's name relative to the collection's folder, as the documents API shows it (no server paths in events). */
+function portableFilePath(filePath: string, folder: string): string {
+  const relative = path.relative(folder, filePath);
+  return relative && !relative.startsWith("..") && !path.isAbsolute(relative) ? relative.split(path.sep).join("/") : path.basename(filePath);
+}
 
 const JOB_PHASE_COUNT = 6;
 /** A build of a collection without documents (none uploaded yet, or none of a supported type) stops with this. */
@@ -286,19 +295,21 @@ export async function buildPhysicalCollection(input: {
     const reusedFiles = new Map<string, { file: Parameters<typeof parser.loadFile>[0]; sourceHash: string }>();
     let reusedFileCount = 0;
     let reusedChunkCount = 0;
-    const loadFile = async (file: Parameters<typeof parser.loadFile>[0]): Promise<Document[]> => {
+    const loadFile = async (file: Parameters<typeof parser.loadFile>[0]): Promise<LoadedFile> => {
       const reusable = reusableFiles.get(file.filePath);
       if (reusable && await hashFile(file.filePath) === reusable.sourceHash) {
         reusedFileCount += 1;
         reusedChunkCount += reusable.chunkCount;
         reusedFiles.set(file.filePath, { file, sourceHash: reusable.sourceHash });
-        return reusable.documents.map(({ documentId, chunks }) => {
+        const documents = reusable.documents.map(({ documentId, chunks }) => {
           reusedByDocumentId.set(documentId, chunks);
           return new Document({
             pageContent: "",
             metadata: { documentId, sourcePath: file.filePath, [REUSED_DOCUMENT_MARKER]: true },
           });
         });
+        // A copied file was read before; its warnings were reported by the job that read it.
+        return { documents, warnings: [] };
       }
       return parser.loadFile(file);
     };
@@ -332,6 +343,31 @@ export async function buildPhysicalCollection(input: {
       }
       throw error;
     });
+    // Files that need attention, each its own event (at most MAX_FILE_EVENTS; the counts below include all).
+    let fileEvents = 0;
+    for (const skipped of analysis.unsupportedFiles ?? []) {
+      if (fileEvents++ >= MAX_FILE_EVENTS) break;
+      await onEvent?.({
+        status: "running",
+        stage: "loading_source",
+        code: "FILE_SKIPPED",
+        level: "error",
+        message: `${path.basename(skipped.path)} is not in the index: ${skipped.reason}`,
+        details: { file: portableFilePath(skipped.path, sourceFolder), reason: skipped.reason },
+      });
+    }
+    for (const warning of analysis.fileWarnings ?? []) {
+      if (fileEvents++ >= MAX_FILE_EVENTS) break;
+      await onEvent?.({
+        status: "running",
+        stage: "loading_source",
+        code: "FILE_WARNING",
+        level: "warning",
+        message: `${path.basename(warning.path)}: ${warning.message}`,
+        details: { file: portableFilePath(warning.path, sourceFolder), code: warning.code, message: warning.message },
+      });
+    }
+
     await onEvent?.({
       status: "running",
       stage: "loading_source",
@@ -342,6 +378,7 @@ export async function buildPhysicalCollection(input: {
         indexedFileCount: analysis.sourceFiles.length,
         parsedSourceDocumentCount: analysis.loadedDocumentCount,
         unsupportedFileCount: analysis.unsupportedFiles.length,
+        fileWarningCount: analysis.fileWarnings?.length ?? 0,
       },
       progress: {
         phase: 3,
@@ -506,7 +543,7 @@ export async function buildPhysicalCollection(input: {
         texts = (async () => {
           const byDocument = new Map<string, string[]>();
           if (!reused) return byDocument;
-          const loaded = await parser.loadFile(reused.file);
+          const { documents: loaded } = await parser.loadFile(reused.file);
           // The file must still be the one whose vectors are copied; edited since it was hashed, its text would be
           // paired with vectors of the old content.
           if (loaded.some((document) => document.metadata.sourceHash !== reused.sourceHash)) {

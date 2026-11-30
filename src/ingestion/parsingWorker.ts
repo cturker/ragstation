@@ -21,14 +21,13 @@ port.on("message", async (request: ParsingRequest) => {
       port.postMessage({ type: "hash", id: request.id, hash: await hashSourceFile(request.filePath) } satisfies ParsingResponse);
       return;
     }
-    let documents: PlainDocument[];
     if (request.type === "load-file") {
-      documents = (await loadFileDocuments(request.file)).map(toPlain);
-    } else {
-      const chunks = await splitDocumentsInProcess(request.documents.map((document) => new Document(document)), request.options);
-      documents = chunks.map(toPlain);
+      const loaded = await loadFileDocuments(request.file);
+      port.postMessage({ type: "documents", id: request.id, documents: loaded.documents.map(toPlain), warnings: loaded.warnings } satisfies ParsingResponse);
+      return;
     }
-    port.postMessage({ type: "documents", id: request.id, documents } satisfies ParsingResponse);
+    const chunks = await splitDocumentsInProcess(request.documents.map((document) => new Document(document)), request.options);
+    port.postMessage({ type: "documents", id: request.id, documents: chunks.map(toPlain) } satisfies ParsingResponse);
   } catch (error) {
     port.postMessage({ type: "error", id: request.id, message: error instanceof Error ? error.message : String(error) } satisfies ParsingResponse);
   }

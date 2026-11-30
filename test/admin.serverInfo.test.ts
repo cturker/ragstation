@@ -11,6 +11,7 @@ import { capabilitiesForRole, createAdminAuthService } from "../src/http/adminAu
 import { openTestAdminAuth } from "./helpers/testAdminAuth.js";
 import { seedAdminUsers, TEST_PASSWORD } from "./helpers/authSession.js";
 import { SUPPORTED_EXTENSIONS } from "../src/ingestion/pipeline.js";
+import { describeFileFormats } from "../src/ingestion/formats.js";
 import type { IndexJobRunner } from "../src/indexing/jobRunner.js";
 
 const stubJobRunner = { start: () => {}, abort: () => false, drain: async () => {}, shutdown: async () => {} } as unknown as IndexJobRunner;
@@ -82,6 +83,7 @@ describe("server facts for API clients", () => {
     assert.equal(body.version, packageVersion);
     assert.deepEqual(body.uploads, {
       extensions: [...SUPPORTED_EXTENSIONS],
+      formats: describeFileFormats(),
       maxFileSizeBytes: runtimeConfig.uploadMaxFileSizeBytes,
       maxFilesPerRequest: MAX_FILES_PER_UPLOAD,
     });

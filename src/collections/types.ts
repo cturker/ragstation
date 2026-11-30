@@ -11,7 +11,7 @@ export type RequestContext = {
 export type CollectionStatus = "creating" | "indexing" | "ready" | "failed" | "archived";
 export type IndexJobStatus = "queued" | "running" | "succeeded" | "failed" | "cancelled";
 export type PhysicalCollectionStatus = "building" | "failed_build" | "active" | "retired" | "delete_pending" | "deleted" | "cleanup_failed";
-export type IndexJobEventLevel = "info" | "error";
+export type IndexJobEventLevel = "info" | "warning" | "error";
 export type IndexJobEventStage =
   | "queued"
   | "running"
@@ -44,7 +44,9 @@ export type IndexJobEventCode =
   | "READABILITY_CHECK_COMPLETED"
   | "JOB_SUCCEEDED"
   | "JOB_FAILED"
-  | "JOB_CANCELLED";
+  | "JOB_CANCELLED"
+  | "FILE_SKIPPED"
+  | "FILE_WARNING";
 export type IndexJobEventProgressUnit = "files" | "documents" | "chunks";
 
 export type IndexJobEventProgress = {
