@@ -211,3 +211,33 @@ describe("text encodings", () => {
     assert.match(warnings[0].message, /not valid UTF-8/);
   });
 });
+
+describe("review fixes", () => {
+  it("HTML and DOCX images become their alt text, never a data: URI", async () => {
+    const filePath = await writeTemp("images.html", '<main><h1>Guide</h1><p>Before <img src="data:image/png;base64,AAAAAAAAAAAA" alt="Logo of Lumora"> after <img src="data:image/png;base64,BBBB"></p></main>');
+    const { documents } = await load(filePath);
+    assert.equal(documents.length, 1);
+    assert.match(documents[0].pageContent, /Before Logo of Lumora after/);
+    assert.doesNotMatch(documents[0].pageContent, /data:|base64/);
+  });
+
+  it("keeps an article's <header> (its title) and a page wrapped in a <form>", async () => {
+    const article = await load(await writeTemp("article.html", "<article><header><h1>Release notes</h1></header><p>Body text.</p></article>"));
+    assert.match(article.documents[0].pageContent, /^# Release notes/m);
+    const wrapped = await load(await writeTemp("form.html", "<html><body><form><h2>Contact</h2><p>Call us on weekdays.</p></form></body></html>"));
+    assert.deepEqual(wrapped.warnings, []);
+    assert.match(wrapped.documents[0].pageContent, /Call us on weekdays/);
+  });
+
+  it("keeps one line per CSV row even when a cell holds a form feed or a Unicode line separator", async () => {
+    const lineSeparator = String.fromCharCode(0x2028);
+    const formFeed = String.fromCharCode(0x0c);
+    const filePath = await writeTemp("breaks.csv", `Name,Note\nAda,first${lineSeparator}second\nBo,a${formFeed}b\nCy,plain\n`);
+    const { documents } = await load(filePath);
+    assert.equal(documents.length, 1);
+    const lines = documents[0].pageContent.split("\n");
+    assert.equal(lines.length, 3);
+    assert.equal(documents[0].metadata.rowNumbers, "1,2,3");
+    assert.equal(lines[0], "Name: Ada; Note: first second");
+  });
+});

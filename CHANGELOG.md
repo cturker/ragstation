@@ -8,7 +8,7 @@ Before 1.0, a release may change the API or settings in ways that need action; i
 
 Four more file formats, and documents that are read better.
 
-- **New formats.** PPTX (one passage per slide, with its speaker notes), HTML (without scripts, styles, menus, headers and footers), CSV and XLSX (every sheet; each row becomes one line `Header: value; ...`, and rows are grouped without cutting one). `GET /v1/admin/server-info` lists the formats.
+- **New formats.** PPTX (one passage per slide, with its speaker notes), HTML (without scripts, styles, menus and footers; images as their alt text), CSV and XLSX (every sheet; each row becomes one line `Header: value; ...`, and rows are grouped without cutting one). `GET /v1/admin/server-info` lists the formats.
 - **Better reading.** PDF pages are joined, so a passage can run across a page break. DOCX keeps its headings, lists and tables. Markdown, DOCX, HTML and PPTX are split at headings first. TXT and MD files in UTF-16 are read, and indentation is kept.
 - **Locations in results.** Each source says where its passage is: `pageNumber`/`pageEnd`, `slideNumber`, `section`, `sheet`, `rowStart`/`rowEnd`. The chat model sees each passage with its file and location, and the Playground shows it.
 - **Titles.** Each passage is embedded together with a title (the file name, then sheet and section). The stored text has no title.

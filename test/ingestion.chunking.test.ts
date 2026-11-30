@@ -135,3 +135,9 @@ describe("a real PDF through the pipeline", () => {
     assert.equal(chunks.at(-1)!.metadata.pageNumber, 4);
   });
 });
+
+describe("embedded titles from a document title", () => {
+  it("use a web page's <title> instead of its file name", () => {
+    assert.equal(chunkTitle({ sourcePath: "/d/faq-2.html", title: " Support FAQ ", section: "Hours" }), "Support FAQ — Hours");
+  });
+});

@@ -9,7 +9,7 @@ RAGStation indexes these file types:
 - PDF (.pdf) with a text layer; a passage can run across a page break, and scanned images without text are not read
 - Word documents (.doc and .docx); .docx keeps its headings, lists and tables
 - PowerPoint presentations (.pptx); each slide is one passage, with its speaker notes
-- Web pages (.html and .htm); the text is kept, scripts, styles, menus, headers and footers are left out
+- Web pages (.html and .htm); the text is kept, scripts, styles, menus and footers are left out
 - Tables as CSV (.csv, separated by a comma or a semicolon) and Excel (.xlsx, every sheet); each row becomes one line such as "Name: Ada; City: Ankara"
 
 Files of other types are refused when you upload them, and the upload reports which ones and why.

@@ -145,7 +145,7 @@ function plainHeading(text: string): string {
 /**
  * Markdown split at its headings first (outside code fences), then each section on its own with the Markdown
  * splitter, so a chunk never spans two sections and its `section` (the heading path, outermost first, joined with
- * " > ") is the one its text is really under. A section's chunks start with its heading line.
+ * " > ") is the one its text is really under. Its first chunk starts with the heading line.
  */
 async function splitMarkdown(document: Document, options: ChunkingOptions): Promise<Document[]> {
   const sections: Array<{ path: string | undefined; lines: string[] }> = [{ path: undefined, lines: [] }];
@@ -222,14 +222,15 @@ async function splitRows(document: Document, options: ChunkingOptions): Promise<
 }
 
 /**
- * The title a chunk is embedded with (EmbeddingGemma's `title:` slot, a first line for other models): the file's
- * name, then its sheet and section when it has them. Search then also matches what a passage is about, not only
+ * The title a chunk is embedded with (EmbeddingGemma's `title:` slot, a first line for other models): the
+ * document's own title when it has one (a web page's `<title>`), else the words of its file name; then its sheet
+ * and section when it has them. Search then also matches what a passage is about, not only
  * its words; the stored chunk text stays as it is.
  */
 export function chunkTitle(metadata: Record<string, unknown>): string | undefined {
   const sourcePath = typeof metadata.sourcePath === "string" ? metadata.sourcePath : undefined;
   const parts = [
-    sourcePath ? readableFileName(sourcePath) : undefined,
+    typeof metadata.title === "string" && metadata.title.trim() ? metadata.title.trim() : sourcePath ? readableFileName(sourcePath) : undefined,
     typeof metadata.sheet === "string" && metadata.sheet ? metadata.sheet : undefined,
     typeof metadata.section === "string" && metadata.section ? metadata.section : undefined,
   ].filter((part): part is string => Boolean(part));

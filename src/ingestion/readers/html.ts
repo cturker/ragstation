@@ -9,12 +9,24 @@ import { BaseDocumentLoader } from "@langchain/core/document_loaders/base";
 import { decodeTextFile } from "./text.js";
 import type { FileReadResult, FileWarning } from "../formats.js";
 
-const REMOVED_ELEMENTS = ["script", "style", "noscript", "template", "svg", "nav", "header", "footer", "aside", "form", "iframe"];
+/**
+ * Elements without readable text (code, styles, graphics, embeds) and the site navigation. `header`, `aside` and
+ * `form` stay: an article's `<header>` holds its title, and some sites wrap the whole page in one `<form>`.
+ */
+const REMOVED_ELEMENTS = ["script", "style", "noscript", "template", "svg", "nav", "footer", "iframe"];
 
 function createTurndown(): TurndownService {
   const service = new TurndownService({ headingStyle: "atx", bulletListMarker: "-", codeBlockStyle: "fenced", fence: "```" });
   service.use(gfm);
   service.remove(REMOVED_ELEMENTS as unknown as TurndownService.Filter);
+  // An image is its alt text, never its address: a DOCX's images arrive as data: URIs (megabytes of base64).
+  service.addRule("imageAltText", {
+    filter: "img",
+    replacement: (_content, node) => {
+      const alt = ((node as { getAttribute?: (name: string) => string | null }).getAttribute?.("alt") ?? "").replace(/\s+/g, " ").trim();
+      return alt ? ` ${alt} ` : "";
+    },
+  });
   return service;
 }
 
