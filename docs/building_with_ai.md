@@ -1,0 +1,186 @@
+# Building an App With an AI Coding Agent
+
+This guide is for people who want a search box, a chatbot or an admin tool on top of RAGStation, and who plan to let an AI coding agent write most of the code. It tells you the fastest path, what to give the agent, the rules the agent must follow, and how to check the result.
+
+The API itself is described elsewhere. This guide links to it instead of repeating it:
+
+- [openapi.yaml](./openapi.yaml): the machine-readable contract (fields, shapes, error codes, statuses).
+- [user_api_endpoints.md](./user_api_endpoints.md): the public `/v1/rag` API for people.
+- [admin_api_endpoints.md](./admin_api_endpoints.md): the admin `/v1/admin` API.
+- [http_workflows.md](./http_workflows.md): step-by-step curl and PowerShell examples.
+
+## The fastest path: no agent needed
+
+If you only want to put one collection into a web page or an app, skip the coding agent. Open the collection in the admin panel and choose **Use in your app**. The tab does two things:
+
+1. It creates an **access key** (`rsk_...`) for the collection. You name it, list the websites whose pages may use it, and set its requests per minute.
+2. It gives you ready-made code with the server address, the collection and the key already filled in: a chat widget to paste into any web page, JavaScript, curl, PowerShell and Python.
+
+You choose what the app shows: written answers (needs a chat LLM) or only the matching passages. The same code comes from `GET /v1/admin/collections/:collectionId/snippets`. Details: [project README](../README.md#put-a-collection-into-an-app-or-a-website) and [Access keys](./user_api_endpoints.md#access-keys-websites-and-cors).
+
+Use a coding agent when you need more than that: your own UI, your own LLM on top of the retrieved passages, or an admin tool for collections, documents and jobs.
+
+## What to give the coding agent
+
+Give the agent these files:
+
+| File | When |
+| --- | --- |
+| `docs/openapi.yaml` | Always. |
+| `docs/user_api_endpoints.md` | Always. |
+| `docs/building_with_ai.md` (this file) | Always. It holds the integration rules and the prompt. |
+| `docs/http_workflows.md` | Helpful: working request sequences. |
+| `docs/admin_api_endpoints.md` | Only if the app manages collections, documents or jobs. |
+| `test_frontend/index.html` | Helpful: a small working browser client of `/v1/rag` (see [test_frontend/README.md](../test_frontend/README.md)). The docs explain the contract; this file shows one way to respect it. |
+
+The agent still needs product decisions that the docs cannot give. Tell it:
+
+- the framework or stack, and the page structure;
+- whether the app is public, internal or signed-in, and where its access key lives;
+- whether it is answer-first, search-first or admin-first;
+- how sources are shown, and whether mobile support is needed;
+- branding and design.
+
+### Prompt template
+
+Copy it, replace the placeholders in angle brackets, and delete the optional lines you do not need.
+
+```text
+You are building a frontend for the RAGStation backend described in the docs of this repository.
+
+Read, in this order:
+1. docs/building_with_ai.md (integration rules)
+2. docs/user_api_endpoints.md
+3. docs/http_workflows.md
+4. docs/openapi.yaml
+5. (admin features only) docs/admin_api_endpoints.md
+
+The backend already exists. Do not invent endpoints or response fields. Use only the versioned /v1 endpoints.
+
+Frontend requirements:
+- Frontend type: <React / Vue / Next.js / plain HTML / ...>
+- Visual style: <chat UI / search-first / minimal dashboard / ...>
+- Main flows: <list collections; select one; ask a question and show the answer; show the retrieved passages; ...>
+- Access key: <where the app gets its collection access key>
+- Deployment target: <static hosting / SPA / SSR / internal tool / ...>
+- (optional) Admin flows: <create a collection; upload, list and delete documents; validate before save; patch settings; reindex; watch jobs; cancel or delete jobs>
+
+Rules:
+- On /v1/rag requests send the collection access key as Authorization: Bearer <key>, and always send x-request-id. The server requires a key by default.
+- Call GET /v1/rag/collections/:collectionId/ready before enabling search or answer actions. Use ready.capabilities.retrieve and ready.capabilities.query, not status.
+- Answer generation is optional. If query returns 503 CHAT_NOT_CONFIGURED, do not retry: keep retrieve working and say why answers are unavailable.
+- Show blockers, warnings and recommendedActions from the server instead of guessed text. Keep requestId in every error message.
+- Handle 202, 204 (no JSON body), 409, 413, 422, 429, 502 and 503 correctly. Honor Retry-After.
+- query.sources may be a subset of what retrieve returns. Do not treat it as the full evidence set.
+- (optional) Admin: use session-derived tenant/user context (sign-in is always on), fetch a fresh action token just before each mutating admin request, and show job progress from GET /v1/admin/jobs/:jobId and its /events, not from client-side guesses.
+
+Deliverables: the frontend code, one small shared API client, error handling by error code, empty, loading, blocked and rate-limited states, and a short README for running it.
+```
+
+For a search-first evidence browser, change the flows to: "Use retrieve as the main action and show documentId, sourcePath, sourceType, chunkIndex and distanceScore for each passage. Make query optional." Keep every rule above.
+
+## Integration rules that matter
+
+The agent should follow these. Each one links to the document that holds the details.
+
+**Versioned routes only.** Use `/v1/rag` and `/v1/admin`. The old `/rag/query` and `/rag/retrieve` return `404` on purpose.
+
+**Access key.** An app or website sends `Authorization: Bearer rsk_...` and `x-request-id` on every public request. The key decides the tenant and allows exactly one collection (other ids give `404`). Pages of other websites work only when the key lists their address. Web pages show their key to visitors; that is expected, and deleting the key stops it at once. `x-tenant-id` and `x-user-id` count only when an admin has turned off the setting *Public API needs an access key*; plan for a key. See [Access keys](./user_api_endpoints.md#access-keys-websites-and-cors).
+
+**Check readiness first.** `GET /v1/rag/collections/:collectionId/ready` answers "what can this client do now?". It returns `200` even when something is blocked, so read `capabilities`. A collection in the list may not be searchable yet, and `status: indexing` does not mean search is blocked, because the old index stays readable during a rebuild. With an access key the answer is short (`id`, `status`, `activeVersion`, `capabilities`): enough to enable buttons, but without `blockers` and `warnings`. Show those only when they are present.
+
+**Search versus answer.**
+
+| Call | Use it when | Notes |
+| --- | --- | --- |
+| `POST .../retrieve` | The app wants the matching passages, or does its own LLM step | Never needs a chat LLM. |
+| `POST .../query` | The app wants a written answer grounded in the passages | Needs a chat LLM chosen for the tenant. `sources` holds only the passages given to the LLM. |
+
+**`CHAT_NOT_CONFIGURED`.** A server without a chat LLM is retrieve-only: `capabilities.query` is `false` and `query` returns `503 CHAT_NOT_CONFIGURED`. This is a configuration state, not a failure. It has no `Retry-After`. Do not retry; fall back to `retrieve`, or disable the answer button and explain why. The chat LLM runs outside RAGStation, so do not promise answer speed.
+
+**Stages and timings.** Every retrieve and query response has `timings`; show it instead of measuring in the browser. For a "what is it doing" indicator, send `Accept: text/event-stream`. The response then streams `stage` events and ends with exactly one `result` (the normal body) or `error` (the normal error body, with `status`). Read it with `fetch` and the response reader, not `EventSource`, because the request is a POST. Errors found before the work starts stay plain HTTP errors. See [Request stages and timings](./user_api_endpoints.md#request-stages-and-timings).
+
+**Errors.** Branch on `code`, not on `message`. Show the `requestId`. The classes that need different handling:
+
+- `422 NO_RELEVANT_CONTEXT` and `422 ANSWER_NOT_IN_RETRIEVED_CONTEXT` are normal outcomes. Show "nothing found" (and the sources, if any). Never invent an answer.
+- `429 RATE_LIMIT_EXCEEDED` and `503 MODEL_BACKPRESSURE` carry `Retry-After`. Wait that long. A key's limit is shared by everyone who uses the key.
+- `503 COLLECTION_INDEXING`, `404 COLLECTION_NOT_READY`: show a "not ready" state; poll `ready`.
+- `EMBEDDING_*` errors block search too. `409 EMBEDDING_DIMENSION_MISMATCH` means the collection needs a reindex. `CHAT_PROVIDER_*` errors affect `query` only; `retrieve` may still work.
+- `204` (delete, cancel) has no body; `202` (reindex) starts a job. Do not call `response.json()` on a `204`.
+
+The full list with statuses is in [User API errors](./user_api_endpoints.md) and [openapi.yaml](./openapi.yaml).
+
+**Public data is trimmed.** Do not expect `activePhysicalCollection` or admin-only fields from `/v1/rag`. With an access key, `retrieve` and `query` also leave out the provider, model and service fields. Without a key, `embeddingProvider`, `embeddingModel` and `chatModel` are present; show them in any raw JSON or diagnostics view.
+
+**Pending embedding change.** If `ready.modelAvailability.desiredEmbeddingProvider` or `desiredEmbeddingModel` is present, it is a change that takes effect after the next reindex. Reads keep using the active pair until then.
+
+### Rules for admin tools
+
+Only if the app uses `/v1/admin`:
+
+- Sign-in is always on and cookie-based. On boot call `GET /v1/admin/setup` (`required: true` means no user exists yet: show the first-admin form), then `GET /v1/admin/auth/session`. Use session-derived values for `/v1/admin/**`; never trust user-editable `x-tenant-id` / `x-user-id` there. Sessions, roles and action tokens: [admin_auth.md](./admin_auth.md).
+- Fetch `POST /v1/admin/auth/action-token` just before each mutating request (not for validation-only calls). A token is single-use.
+- Roles: `viewer` reads, `operator` changes collections and documents, `admin` also deletes, and manages services, access keys, users and settings. Hide actions the role cannot use.
+- Create forms: load `GET /v1/admin/config/defaults` and `GET /v1/admin/models`; do not hard-code defaults. Collections have no `chatModel` and no source path. Documents are uploaded (`.../files`); an upload leaves `indexState.documentsChanged` true and needs a reindex, a delete does not.
+- Validate before an expensive save. If validation says `impact.reindexRequired`, offer a reindex.
+- Progress comes from the server: `job.progress` and `queuePosition` from `GET /v1/admin/jobs/:jobId`, the stage timeline from `.../events`. Poll every 2 to 5 seconds, and stop when the job is terminal.
+- Cancel only queued or running jobs; delete only finished ones. Treat `nextCursor` as opaque.
+- Audit log filters (`collectionId`, `operation`) can be repeated.
+
+Fields and endpoints: [admin_api_endpoints.md](./admin_api_endpoints.md).
+
+### A minimal client
+
+```ts
+async function api<T>(path: string, init: RequestInit = {}): Promise<T | void> {
+  const res = await fetch(path, {
+    ...init,
+    headers: {
+      "content-type": "application/json",
+      authorization: `Bearer ${accessKey}`,
+      "x-request-id": crypto.randomUUID(),
+      ...init.headers,
+    },
+  });
+  if (res.status === 204) return;
+  const body = await res.json();
+  if (!res.ok) throw body; // { error, code, message, status, requestId?, details? }
+  return body as T;
+}
+```
+
+One shared client like this beats `fetch` calls spread over the code. An admin tool does not send the key: it relies on the session cookie (`credentials: "same-origin"`) and adds the action token header.
+
+## Acceptance checklist
+
+Use this to review what the agent built.
+
+Contract:
+
+- Only `/v1/rag` and `/v1/admin` are called.
+- `Authorization: Bearer <key>` and `x-request-id` go on every public request.
+- Search and answer buttons follow `ready.capabilities`, not `status`.
+- A server without a chat LLM works: answers are explained as unavailable and `retrieve` still works.
+- `query.sources` is not shown as the full evidence set.
+- Nothing is invented: no endpoints, no fields, no `activePhysicalCollection`.
+
+States and errors:
+
+- Empty, loading, blocked, in-progress and rate-limited states exist.
+- `blockers`, `warnings` and `recommendedActions` from the server are shown as given.
+- `NO_RELEVANT_CONTEXT`, `ANSWER_NOT_IN_RETRIEVED_CONTEXT`, `CHAT_NOT_CONFIGURED`, `COLLECTION_INDEXING`, `EMBEDDING_*`, `429` and `MODEL_BACKPRESSURE` each give their own message.
+- `Retry-After` is honored, and `requestId` is shown.
+- `204` responses are not parsed as JSON.
+- The `X-RateLimit-*` headers are read if the UI shows limits.
+
+Admin tools only:
+
+- Auth bootstraps from `/setup` and `/auth/session`; unauthenticated users go to a login view; tenant and user come from the session.
+- The action token is fetched just in time and only on mutating routes.
+- The UI follows the role.
+- Create forms use the server's defaults and model lists; the upload flow shows `rejected` files and offers a reindex after an upload.
+- Job progress, `queuePosition`, the event timeline, the physical collection list and the audit log come from their endpoints; polling stops when the job ends.
+
+Quality:
+
+- A small shared API client, clear user-facing messages for degraded states, and a README for running the app.

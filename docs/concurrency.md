@@ -1,6 +1,6 @@
 # Many collections, many users, one server
 
-RAGStation serves many collections, tenants and users from one backend process, and it keeps indexing from getting in the way of search. This page describes what that means for an application built on it. The detailed rules are in [operations.md → Concurrency model](./operations.md#concurrency-model).
+RAGStation serves many collections, tenants and users from one backend process, and it keeps indexing from getting in the way of search. This page is the home for how that works: the scheduler, the queues, backpressure, fairness and the measured numbers. The settings that tune it are in [configuration.md](./configuration.md#concurrency-settings-who-sets-what).
 
 ## What you can rely on
 
@@ -12,22 +12,25 @@ RAGStation serves many collections, tenants and users from one backend process, 
 - A re-index builds a new version next to the active one (blue/green).
 - Searches use the active version until the new one is complete, then switch over.
 - A failed re-index leaves the active version untouched.
+- Reads of the same collection do not lock each other.
 
 **The server stays responsive.**
 - Embedding with the built-in model and document parsing (PDF, DOCX, …) run in worker threads, not in the thread that answers HTTP requests.
-- `/health`, the admin panel and searches keep answering while large documents are read and embedded (the measured main-thread lag is below).
+- `/health`, the admin panel and searches keep answering while large documents are read and embedded (the measured main-thread lag is below). The HTTP thread still does the folder scan and the Chroma calls; both are asynchronous I/O.
 
 **Search goes first, and indexing still finishes.**
 - Every embedding model or service has one scheduler, shared by all collections that use it.
-- Searches go ahead of indexing work, and searches that wait together are embedded in one call (up to 16). Searches that arrive while the model is busy cost one more model round together, not one round each.
+- Searches go ahead of indexing work, and searches that wait together are embedded in one call (up to 16 texts). Searches that arrive while the model is busy cost one more model round together, not one round each. There is no separate limit on searches: the queue, the queue wait and the rate limit bound them.
+- Index jobs take turns batch by batch (round-robin by job), so a small job is not stuck behind every batch of a big one.
+- A starvation guard keeps indexing moving under constant search load: while document batches wait, searches may keep a built-in model busy for at most 1 s in a row (counted from the end of the last document batch); then the next document batch goes first. How much slower indexing gets depends on how long a batch takes; this was not measured separately.
+- A built-in model runs one call at a time (one worker thread). A search waits for the call that is running (a document batch of 4 texts, or a merged search call), plus the merged search calls ahead of it if more than 16 searches wait, plus at most one document batch that the starvation guard lets go first. Never behind a whole index job.
 - On an external embedding service the search call goes beside the indexing calls, so searches do not wait behind indexing there. The service gets at most its `maxParallelRequests` indexing calls at once, from one job or shared by several; a single job sends that many at once, so raising the value speeds up even one big re-index on a service that really works in parallel.
-- Index jobs take turns batch by batch, so a small job is not stuck behind a big one.
-- A starvation guard keeps indexing moving under constant search load.
+- A request whose client disconnects, or a search that times out, leaves the queue and is never embedded. In a merged call the other searches still get their result; the HTTP request to an external service is cancelled only when every search in it gave up.
 
 **Index jobs are queued, not piled up.**
 - At most *Index jobs at once* (Settings > Load, default 2) jobs run at once.
-- Further jobs wait with a `queuePosition` and a live "Waiting for N other index jobs" progress message (computed by the server; the `JOB_WAITING_FOR_SLOT` event message is the static "Waiting for a free index slot.").
-- Queued jobs survive a restart and start in their order.
+- Further jobs wait with a `queuePosition` and a live "Waiting for N other index jobs" progress message (computed by the server; the `JOB_WAITING_FOR_SLOT` event message is the static "Waiting for a free index slot."). They start in order, and cancelling a queued job takes it out of the queue.
+- Queued jobs survive a restart and start in their order; running jobs are marked interrupted. The sample collection's first job uses the same queue.
 
 **Users and tenants share fairly.**
 - Every embedding model or service has its own queue and every chat service its own slots, so a slow service never takes capacity from another one.
@@ -35,13 +38,21 @@ RAGStation serves many collections, tenants and users from one backend process, 
 - The rate limit (*Requests per minute* in Settings > Load, default 60, per tenant, user, collection and operation) keeps one client from flooding the others.
 
 **Overload gets a clear answer.**
-- A request never waits without bound. If it waits longer than *Longest wait in a queue* (Settings > Load, default 30 s) in the embedding model's queue or for its chat service, it gets `503 MODEL_BACKPRESSURE` with `Retry-After` and how long it waited. Only the very first load (or download) of the built-in model does not count.
-- A client that disconnects, or a search that times out, leaves the queue, and its search is never sent to the model or service.
+- A request never waits without bound. If it waits longer than *Longest wait in a queue* (Settings > Load, default 30 s) in the embedding model's queue or for its chat service, it gets `503 MODEL_BACKPRESSURE` with `Retry-After` and how long it waited, and it leaves the queue. The status, header and `details` are in [Public Error Codes](./user_api_endpoints.md#public-error-codes) and [Request stages and timings](./user_api_endpoints.md#request-stages-and-timings).
+- The search wait and, for a query, the chat wait are bounded separately, so a query waits at most twice that in queues in total; `timings.queueMs` and `timings.generationQueueMs` show each wait.
+- Only the very first load (or download) of the built-in model does not count against the wait.
+- The work itself is bounded by *Step timeout* (`stepTimeoutMs`, Settings > Load, default 180 s); a search that hits it also leaves the model's queue.
 
 **Re-indexing only redoes what changed.**
-- A re-index copies the chunks and vectors of unchanged files (same path and SHA-256) from the active version, and embeds only changed and new files.
-- If the embedding model, its service or that service's URL, the chunk settings, the distance metric (`distance_metric_changed`), or the versions of the packages that read and split files changed, or the active index cannot be read, the job rebuilds everything and says why in its `fullReason`.
-- `mode: "full"` forces a full rebuild.
+- A re-index copies the chunks and vectors of unchanged files from the active version and embeds only changed and new files; `mode: "full"` forces a full rebuild. When it has to rebuild everything anyway, the job says why in its `fullReason`. The rules are in [operations.md](./operations.md#index-lifecycle-and-cleanup).
+
+## How the workers behave
+
+- **Document parsing in a worker thread.** Reading files (PDF, DOC, DOCX, TXT, MD), their SHA-256 and the chunking of an index job run in one shared worker thread. The CPU-bound parts run one after another on the worker's single thread, while waiting for the disk interleaves between requests, so jobs share the worker request by request. A file that cannot be read fails alone, with the same message as before, and a cancelled job stops before the next file. A single file that is being parsed is not interrupted.
+- **If the parsing worker dies** (for example one job's huge file runs it out of memory), every request that was waiting on it is sent once more to a new worker, one at a time: files of other jobs that were merely in flight are read normally, and only a request that kills the worker a second time fails ("the parsing worker stopped while reading this file"). If that happens while a job is chunking, the whole index job fails with that error. Nothing is half-indexed: the new version is never swapped in and the active index stays. Per-file failures while reading are different: they only skip that file, which is listed among the unsupported files with its reason ("Failed to load: ...").
+- **If the built-in model's worker stops** (for example out of memory), the requests waiting for it fail with a clear error and the next request starts it again.
+- **Built-in model threads** (`RAG_EMBEDDING_BUILTIN_THREADS`, rules in [configuration.md](./configuration.md#the-machine-env)): onnxruntime otherwise uses every core and competes with the HTTP thread, the parsing worker and Chroma. In a one-off micro-benchmark on a 12-thread development machine, 6 threads were the fastest for a search (about 240 ms; 10-12 threads gave 230-440 ms and were noisier) and for a document batch. Searches got markedly slower when other programs loaded the CPU; that was observed during the load test, not measured on its own.
+- One Chroma readability check per retrieve/query (not two).
 
 ## Query and the LLM
 
@@ -52,17 +63,11 @@ Retrieval is RAGStation's own work and everything above applies to it. Answers (
 - Set each chat service's `maxParallelRequests` to what its LLM server really handles (for Ollama `OLLAMA_NUM_PARALLEL`, for a cloud API its concurrency limit). The default is 1: extra answers wait in RAGStation's queue, where the wait is visible and bounded by *Longest wait in a queue*.
 - A higher value than the LLM server handles does not make answers faster; it only moves the waiting into the LLM server, where RAGStation cannot see it, and the request is then bounded only by *Step timeout* (`stepTimeoutMs`, Settings > Load).
 - How fast answers come depends on the LLM server and its hardware; RAGStation does not promise it.
-- `GET /v1/admin/server-info` returns this statement as `generation.note`; `GET /v1/admin/runtime` → `generation` shows each chat service's answers in progress and waiting.
+- `GET /v1/admin/server-info` returns this statement as `generation.note`, so clients can show it; `GET /v1/admin/runtime` → `generation` shows each chat service's answers in progress and waiting.
 
-## Settings
+## Who sets what
 
-| Setting | Who sets it | Where |
-|---|---|---|
-| *Longest wait in a queue* (30 s), *Index jobs at once* (2), *Requests per minute* (60), *Step timeout* (180 s) | An admin; they apply to every tenant | Admin panel: **Settings** > **Load** (or `PUT /v1/admin/settings`); applies at once |
-| CPU threads of the built-in model (automatic) | Whoever runs the server | `.env`: `RAG_EMBEDDING_BUILTIN_THREADS`, then restart. Shown as `builtinThreads` in `GET /v1/admin/server-info` |
-| `maxParallelRequests` of an embedding or chat service (1) | The admin who adds the service | Admin panel (**Embedding services**, **Chat services**) or the service API; applies at once |
-
-Details: [configuration.md](./configuration.md#concurrency-settings-who-sets-what).
+The three kinds of setting (machine, server-wide, per service) and where each is changed are in [configuration.md](./configuration.md#concurrency-settings-who-sets-what).
 
 ## What you can see
 
@@ -70,39 +75,32 @@ Every part of this is visible through the API. The admin panel only displays it.
 
 | What | Where |
 |---|---|
-| Where a search's time went | `timings` on every retrieve and query response: `queueMs`, `embeddingMs`, `searchMs`, `generationQueueMs`, `generationMs`, `totalMs` |
-| What a request is doing right now | send `Accept: text/event-stream` and read the `stage` events: `queued` (with `waitingFor`: `indexing`, `other_requests` or `model_loading`), `embedding`, `searching`, `generation_queued`, `generating`; then one `result` or `error` event with the normal body |
-| How far an index job is | `GET /v1/admin/jobs/:id`: `progress` with step, `stage` (`copying` / `embedding` / `writing`), `itemsCompleted` of `itemsTotal` (`unit`: chunks) and `updatedAt`; on the job itself `queuePosition` while it waits, and `mode`, `fullReason` and reuse counts for incremental re-index |
-| What the server is busy with | `GET /v1/admin/runtime`: queues per embedding model or service (with each service's `maxParallelRequests` and calls in flight), running and queued jobs, answers in progress and waiting per chat service, and the process's CPU, memory and event loop lag |
-| The settings in force | `GET /v1/admin/settings` (every setting with its value, default and who changed it); the machine's CPU threads in `GET /v1/admin/server-info` → `builtinThreads` |
-
-Example of a streamed retrieve while another collection is being indexed:
-
-```text
-event: stage
-data: {"stage":"queued","waitingFor":"indexing"}
-
-event: stage
-data: {"stage":"embedding"}
-
-event: stage
-data: {"stage":"searching"}
-
-event: result
-data: {"question":"…","sources":[…],"timings":{"queueMs":409,"embeddingMs":251,"searchMs":54,"totalMs":716}, …}
-```
+| Where a search's time went | `timings` on every retrieve and query response ([fields](./user_api_endpoints.md#request-stages-and-timings)) |
+| What a request is doing right now, and why it waits | `Accept: text/event-stream` and the `stage` events with `waitingFor` ([stage stream](./user_api_endpoints.md#request-stages-and-timings)) |
+| How far an index job is, and where it waits | `progress` and `queuePosition` of `GET /v1/admin/jobs/:id` ([job fields](./admin_api_endpoints.md#get-v1adminjobsjobid)); `mode`, `fullReason` and reuse counts for an incremental re-index |
+| What the server is busy with | `GET /v1/admin/runtime` ([fields](./admin_api_endpoints.md#get-v1adminruntime); how the Health view reads it: [operations.md](./operations.md#logs-and-timings)) |
+| The settings in force | `GET /v1/admin/settings`; the machine's CPU threads in `GET /v1/admin/server-info` → `builtinThreads` |
 
 ## Measured
 
-These numbers come from `npm run test:load` on one development machine with 12 logical cores and the built-in model. They show the shape, not a promise for other hardware, and only runs of the same size are compared directly. The built-in model's latencies are from runs of 2026-11-21; the behaviour checks with fake external services are from short runs of 2026-11-24 (below).
+These numbers come from `npm run test:load` on one development machine with 12 logical cores and the built-in model. They show the shape, not a promise for other hardware, and only runs of the same size are compared side by side. The built-in model's latencies are from runs of 2026-11-21. The behaviour checks with fake external services were run again on 2026-11-24 (end of this list); on that day the built-in model itself was several times slower for reasons outside RAGStation, so its latencies from that day are not in the table.
 
-- **Search on another collection while one is indexed** (short run: 4 clients, a 250-chunk re-index): about 0.62-0.67 s at p50 and 0.96-1.05 s at p95 now, against 0.88-0.94 s and 1.9-2.2 s with the same run before the thread and batch-size changes. The heavier baseline from before all of this work (10 clients, 1100 chunks) had about 1 s at p50 and 1.7 s at p95.
-- **Main thread:** the event loop lag peaked at 62 ms in the current short run of the search-while-indexing scenario (text files) and at about 110-185 ms in the other short scenarios; `/health` p95 was 13 ms there and 20-28 ms in the others. Before document parsing moved to a worker thread it reached 0.57-0.69 s when a job started; the 360-page PDF case was measured again only at quick size (60 pages, 2026-11-24, below).
-- **Small re-index next to a big one:** 2-5x slower than alone, against 8-9x before (different run sizes).
-- **Aborted searches that still reached an external embedding service:** 0 of 191 now; 150 of 190 in the same short run before.
-- **Unexpected errors:** none in any run.
+Search on another collection while one collection is indexed (scenario 1 at `--quick` size: 4 reader clients, a 250-chunk re-index):
 
-Short runs of 2026-11-24 (`--quick`, scenarios 2, 4, 5 and 7). These check behaviour that does not depend on the machine's speed, with fake external services:
+| Code | p50 / p95 / max |
+|---|---|
+| Embedding scheduler and job queue, before `builtinThreads` and the 4-text batch | 880-940 / 1900-2160 / 2120-2400 ms |
+| Current (also `builtinThreads`, built-in batch of 4, parsing worker) | 620-670 / 960-1050 / 1030-1080 ms |
+
+- The baseline before any of this work was measured only at full size (10 reader clients, an 1100-chunk re-index): p50 about 1000 ms, p95 about 1650-1680 ms, max about 2330-2410 ms. That is a different, heavier workload, so it is not in the table.
+- Most of a search's time during indexing is waiting for the model (`queueMs`), not the model itself (about 250 ms for a search) or Chroma (about 55 ms).
+- Main thread: the event loop lag peaked at 62 ms in the current quick run of scenario 1 (text documents); in the other quick-size scenarios after the parsing worker it reached about 110 and 185 ms. Before the parsing worker it peaked at 565-587 ms when a text re-index started (full size) and at 690 ms when a 360-page PDF started; the PDF case was measured again only at quick size (60 pages, 2026-11-24, below).
+- Aborted searches on an external embedding service: before the scheduler, 150 of 190 aborted searches still reached the service in a quick run (2 of 183 in a full run on a saturated machine, so the number depends on load); after it, 0 of 191 in a quick run.
+- A small re-index next to a big one: 8-9x slower than alone before the job queue and the round-robin (full size), 2-5x after (quick size, again a different workload).
+- `/health` p95 was about 13 ms in scenario 1 and 20-28 ms in the other scenarios; no request failed unexpectedly in any of these runs.
+- Heavy CPU load from other programs on the same machine slows the built-in model; an external embedding service (Ollama on a GPU, a cloud API) does not compete with the backend for CPU.
+
+Short runs of 2026-11-24 (`--quick`, scenarios 2, 4, 5 and 7), which check behaviour that does not depend on the machine's speed, with fake external services:
 
 - **External embedding service, `maxParallelRequests`:** at 1 the service never had more than 1 indexing call in flight and a 741-chunk re-index took 12.3 s; raised to 2 through the API while the server ran, it had 2 in flight and the same re-index took 7.6 s. Searches on a collection of that service, meanwhile: p50 0.44 s, p95 0.67 s (the fake service answers in 300 ms).
 - **Answer generation, chat service with `maxParallelRequests` 2:** the LLM never got more than 2 answers at once. With 8 clients asking in a loop (fake LLM: 1 s per answer), the others waited in RAGStation's queue (`generationQueueMs` p50 0.85 s, p95 3.8 s; 9 of 12 streamed queries showed `generation_queued`). With 8 queries at once and 12 s per answer, 6 were answered and 2 got `503 MODEL_BACKPRESSURE` (stage `generation_queued`, `Retry-After` 3 s) after their 30 s in the chat queue; those 2 never reached the LLM.
@@ -111,14 +109,15 @@ Short runs of 2026-11-24 (`--quick`, scenarios 2, 4, 5 and 7). These check behav
 - **Unexpected errors:** 0 of about 5,300 requests.
 - **The built-in model was much slower on that day** for reasons outside RAGStation: the model alone, without RAGStation, took 1.5-3.9 s for one search (about 0.24 s on 2026-11-21). Searches with it took 4-7 s at p50 and the main thread lagged up to about 1 s (when a re-index started next to 20 clients), roughly that same factor slower than on 2026-11-21. Those numbers describe the machine's state, so they are not compared with the ones above.
 
-The full table is in [operations.md](./operations.md#concurrency-model). Run `npm run test:load -- --quick` to measure your own machine; it uses its own backend, Chroma and data, and removes them afterwards.
+Run `npm run test:load -- --quick` to measure your own machine; it uses its own backend, Chroma and data, and removes them afterwards (see [Scripts](./operations.md#scripts)).
 
 ## Limits
 
-- **Not zero delay.** The CPU, the built-in model and Chroma are physically shared: a search on a model that is indexing waits for the call that is running (a batch of 4 texts with the built-in model) and the calls ahead of it.
+- **Not zero delay.** The CPU, the built-in model and Chroma are physically shared: a search on a model that is indexing waits for the call that is running (a batch of 4 texts with the built-in model) and the calls ahead of it. The machine's cores are shared by the model, the server and Chroma.
   - For large document sets or many users, use an external embedding service such as Ollama on a GPU or a cloud API.
   - An external service's `maxParallelRequests` lets a service that serves requests in parallel take more indexing work, also from a single job.
-- **Load from outside RAGStation** on the same embedding service, or heavy CPU use by other programs on the same machine, is outside the scheduler's control.
+- **Load from outside RAGStation** on the same embedding or chat service (for example another application using the same Ollama), or heavy CPU use by other programs on the same machine, is outside the scheduler's control: it cannot see or order those requests.
+- **Parsing a very large file** uses one CPU core in the parsing worker and competes with the model and Chroma for cores. Cancelling a job takes effect before the next file.
 - **One backend process.** Rate limits, sessions and queues are kept in memory; horizontal scaling over several processes is not supported yet.
 - **Uploading or deleting documents** of a collection is refused (`409`) while that collection's own index job is queued or running, so a job always reads a stable set of files.
 - **The CLI indexer** (`npm run index`) runs in its own process, outside the job queue.

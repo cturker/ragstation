@@ -61,11 +61,10 @@ describe('docs static contract', () => {
   });
 
   it('keeps admin auth hardening visible across onboarding and integration docs', async () => {
-    const [readme, docsReadme, handoff, promptTemplate, workflows] = await Promise.all([
+    const [readme, docsReadme, aiGuide, workflows] = await Promise.all([
       fs.readFile(path.resolve(process.cwd(), 'README.md'), 'utf8'),
       fs.readFile(path.resolve(process.cwd(), 'docs/README.md'), 'utf8'),
-      fs.readFile(path.resolve(process.cwd(), 'docs/frontend_agent_handoff.md'), 'utf8'),
-      fs.readFile(path.resolve(process.cwd(), 'docs/coding_agent_prompt_template.md'), 'utf8'),
+      fs.readFile(path.resolve(process.cwd(), 'docs/building_with_ai.md'), 'utf8'),
       fs.readFile(path.resolve(process.cwd(), 'docs/http_workflows.md'), 'utf8'),
     ]);
 
@@ -74,8 +73,8 @@ describe('docs static contract', () => {
     assert.ok(readme.includes('npm run admin:reset-password'), 'README should document the lost-password command');
     assert.ok(readme.includes('/admin/login'), 'README should document the admin login redirect');
     assert.ok(docsReadme.includes('derive those values from the active session'), 'docs/README should explain session-derived admin tenant/user headers');
-    assert.ok(handoff.includes('session-derived values for `/v1/admin/**`'), 'Frontend handoff should explain the admin header boundary');
-    assert.ok(promptTemplate.includes('session-derived tenant/user context'), 'Prompt template should explain the admin header boundary');
+    assert.ok(aiGuide.includes('session-derived values for `/v1/admin/**`'), 'The AI building guide should explain the admin header boundary');
+    assert.ok(aiGuide.includes('session-derived tenant/user context'), 'The prompt template in the AI building guide should explain the admin header boundary');
     assert.ok(workflows.includes('ignores caller-supplied tenant/user headers'), 'HTTP workflows should explain ignored admin tenant/user headers');
     assert.ok(workflows.includes('/v1/admin/auth/action-token'), 'HTTP workflows should document the action-token endpoint');
   });

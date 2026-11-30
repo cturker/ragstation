@@ -66,6 +66,19 @@ Implemented in [src/http/adminAuth.ts](src/http/adminAuth.ts), users in [src/adm
 
 ## Docs & knowledge graph
 
+**Every fact has one home; other docs give a sentence and a link.** After a code change, update the home (and `docs/openapi.yaml` for any API change), not every doc that mentions the topic:
+
+| You changed | Update |
+|---|---|
+| A route, field, status or error code | `docs/openapi.yaml` + `docs/user_api_endpoints.md` (`/v1/rag`) or `docs/admin_api_endpoints.md` (`/v1/admin`); `test/openapi.routes.test.ts` fails when a route is missing from OpenAPI or from `ADMIN_ROUTE_PATTERNS` |
+| A setting or `.env` variable | `docs/configuration.md` |
+| Sign-in, users, roles, capabilities, action tokens | `docs/admin_auth.md` |
+| Queues, backpressure, schedulers, limits under load | `docs/concurrency.md` |
+| Readiness, rate limiting, timings, cleanup, logs, CLI scripts | `docs/operations.md` |
+| A step users run by hand | `README.md` (beginner path) and, for HTTP, `docs/http_workflows.md` |
+| How clients/AI agents should integrate | `docs/building_with_ai.md` |
+| A planned feature shipped or agreed | `docs/roadmap.md`; user-visible changes also in `CHANGELOG.md` |
+
 - API: [docs/README.md](docs/README.md), [docs/user_api_endpoints.md](docs/user_api_endpoints.md), [docs/admin_api_endpoints.md](docs/admin_api_endpoints.md), [docs/http_workflows.md](docs/http_workflows.md), [docs/openapi.yaml](docs/openapi.yaml).
 - Architecture rationale: [docs/architecture.md](docs/architecture.md). Planned features: [docs/roadmap.md](docs/roadmap.md) (keep it current when a planned feature ships or a new one is agreed).
 - Releases: [CHANGELOG.md](CHANGELOG.md), license Apache-2.0 ([LICENSE](LICENSE)). CI publishes the image as `edge` on every push to main and as `latest` + the version on a `v*` tag (not a pre-release). To release: bump `package.json`, add the CHANGELOG entry, merge to main, then `git tag vX.Y.Z && git push origin vX.Y.Z`.

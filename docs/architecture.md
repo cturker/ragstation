@@ -241,37 +241,37 @@ Input:
 
 - No request body
 - Optional query parameters:
-    - `details=true`
-    - `strict=true`
+  - `details=true`
+  - `strict=true`
 
 Output:
 
 - The default call returns a short readiness summary:
-    - `status`
-    - `ready`
-    - `systemReadyFor`
-    - `overallSummary`
-    - `retrieveReady`
-    - `queryEnabled`
-    - `queryReady`
-    - `indexReady`
-    - `retrieveSummary`
-    - `querySummary`
-    - `indexSummary`
-    - `blockerCodes`
-    - `warningCodes`
-    - `recommendedActions`
-    - `dependencies.registry.ok`
-    - `dependencies.chroma.ok`
-    - `dependencies.chat.ok` / `dependencies.chat.configured`
-    - `config.chatModel` (`null` if there is no chat LLM), `config.chatServiceId`, `config.chatSource` (`tenant` or `none`)
-    - `diagnostics`
+  - `status`
+  - `ready`
+  - `systemReadyFor`
+  - `overallSummary`
+  - `retrieveReady`
+  - `queryEnabled`
+  - `queryReady`
+  - `indexReady`
+  - `retrieveSummary`
+  - `querySummary`
+  - `indexSummary`
+  - `blockerCodes`
+  - `warningCodes`
+  - `recommendedActions`
+  - `dependencies.registry.ok`
+  - `dependencies.chroma.ok`
+  - `dependencies.chat.ok` / `dependencies.chat.configured`
+  - `config.chatModel` (`null` if there is no chat LLM), `config.chatServiceId`, `config.chatSource` (`tenant` or `none`)
+  - `diagnostics`
 - When `details=true` is given, the detailed payload is opened and these fields also appear:
-    - `checks`
-    - `blockers`
-    - `warnings`
-    - `capabilities.retrieve`, `capabilities.query` (with an `enabled` field), `capabilities.index`
-    - `dependencies` (`dependencies.chat`: `configured`, `baseUrl`, `model`, `reachable`, `authOk`, `modelListed`, `ok`, `latencyMs`, `httpStatus?`, `availableModels?`, `error?`; the API key is never returned)
+  - `checks`
+  - `blockers`
+  - `warnings`
+  - `capabilities.retrieve`, `capabilities.query` (with an `enabled` field), `capabilities.index`
+  - `dependencies` (`dependencies.chat`: `configured`, `baseUrl`, `model`, `reachable`, `authOk`, `modelListed`, `ok`, `latencyMs`, `httpStatus?`, `availableModels?`, `error?`; the API key is never returned)
 
 What it mainly checks:
 
@@ -419,6 +419,7 @@ Successful output:
 Every retrieve response carries the `timings` field (`queueMs`, `embeddingMs`, `searchMs`, `totalMs`).
 
 Example error cases:
+
 - `400`: if the body is invalid, `question` is empty or `k` is invalid
 - `404`: if the collection is not active
 - `429`: if the request rate limiter exceeds the limit for the tenant/user/collection/operation key (`RATE_LIMIT_EXCEEDED`)
@@ -552,7 +553,6 @@ Implementation in the repo:
 - The chunks are embedded with the job's target embedding pair (`targetEmbeddingProvider` / `targetEmbeddingModel`). If the `builtin` model is not yet in the cache, the first job downloads it once before embedding (~346 MB); if it cannot be downloaded, the job fails and the old active snapshot is kept.
 - Metadata, `chunkIndex`, `collectionVersion` and `physicalCollection` are added to each chunk.
 - The active physical Chroma collection is not reset; instead a new versioned physical collection is created and the pointer swap is done after a successful build.
-
 - Re-index is incremental by default ([src/indexing/incremental.ts](../src/indexing/incremental.ts)): the chunks and vectors of files whose path and SHA-256 have not changed are copied from the active index, and only changed and new files are read and embedded. If the embedding (provider, model, service or its address), the chunk settings, the distance metric or the reading/chunking version (`INDEX_FORMAT_VERSION` and the related package versions) changed, or if the active index is read incompletely, the job is fully rebuilt and the reason is written to the `fullReason` field.
 
 This implementation covers the ingestion side of Vanilla RAG. Later, a need for better normalization and richer metadata will come up.
@@ -1003,4 +1003,3 @@ The remaining gaps are more about system maturity than about the core architectu
 The planned features are listed in [roadmap.md](roadmap.md).
 
 This distinction is important: the project is not at the "starting from nothing" level, it is at the "working baseline backend" level.
-

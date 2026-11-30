@@ -37,9 +37,9 @@ API: `GET /v1/admin/settings` and `PUT /v1/admin/settings`, see [admin_api_endpo
 
 | Group | Setting (key) | Default | Range / meaning |
 | ----- | ------------- | ------- | --------------- |
-| Apps & websites | Public address (`publicBaseUrl`) | empty | The address apps and websites reach the server at, e.g. `https://rag.example.com` behind a proxy; http or https, no query. Written into the code samples and used to recognise the server's own pages (CORS). Empty: the address of each request |
-| Apps & websites | Public API needs an access key (`requireAccessKey`) | **on** | On: every `/v1/rag` request needs a collection access key or an admin session. Off: anyone who can reach the server reads every collection with just an `x-tenant-id` header |
-| Load | Longest wait in a queue (`queueTimeoutMs`) | 30000 ms | 1000 to 600000. A search or an answer waits at most this long for its embedding model or chat service, then 503 `MODEL_BACKPRESSURE` with `Retry-After` |
+| Apps & websites | Public address (`publicBaseUrl`) | empty | The address apps and websites reach the server at, e.g. `https://rag.example.com` behind a proxy; http or https, no query. Written into the code samples (`GET /v1/admin/collections/:id/snippets`) and used to recognise the server's own pages (CORS). Empty: the `Host` of each request, which behind a proxy or a domain may be the wrong address |
+| Apps & websites | Public API needs an access key (`requireAccessKey`) | **on** | On: every `/v1/rag` request needs a collection access key or an admin session. Off: anyone who can reach the server reads every collection of any tenant with just an `x-tenant-id` header; fine on your own computer or a closed network, not on the internet. While it is off, the access key list and the code samples warn with `ACCESS_KEY_NOT_REQUIRED`. How keys and CORS work: [Access keys](./user_api_endpoints.md#access-keys-websites-and-cors) |
+| Load | Longest wait in a queue (`queueTimeoutMs`) | 30000 ms | 1000 to 600000. A search or an answer waits at most this long for its embedding model or chat service, then 503 `MODEL_BACKPRESSURE` with `Retry-After` ([details](./concurrency.md#what-you-can-rely-on)) |
 | Load | Index jobs at once (`maxConcurrentIndexJobs`) | 2 | 1 to 32. More jobs wait (`queued`) |
 | Load | Requests per minute (`rateLimitPerMinute`) | 60 | 0 to 100000; 0 turns the limit off. Per user, collection and operation; an access key has its own limit |
 | Load | Step timeout (`stepTimeoutMs`) | 180000 ms | 1000 to 3600000. Each step of a search or an answer (embedding, search, generation) |
@@ -67,33 +67,19 @@ API keys of services are stored in the registry, never returned by the API and r
 
 ## Concurrency settings: who sets what
 
-RAGStation serves many collections, users and jobs from one process. Its concurrency settings are of three kinds:
+RAGStation serves many collections, users and jobs from one process (how: [concurrency.md](./concurrency.md)). Its concurrency settings are of three kinds:
 
 - **Machine**: `RAG_EMBEDDING_BUILTIN_THREADS` (`.env`, restart). `GET /v1/admin/server-info` returns it as `builtinThreads`.
 - **Server-wide, in Settings**: Longest wait in a queue, Index jobs at once, Requests per minute and Step timeout. They apply to every tenant and at once. Admins change them under **Settings** > **Load**.
-- **Per service** (`maxParallelRequests`, 1 to 64, default 1): how many requests an external embedding or chat service really handles at once. The admin who adds the service sets it in the panel (**Embedding services**, **Chat services**) or with `POST` / `PATCH /v1/admin/embedding-services` and `/v1/admin/chat-services`; a change applies to the next request, without a restart. RAGStation cannot check the value: with 1 (the default), extra requests wait in RAGStation's queue, where the wait is visible and bounded by the queue wait setting; a value higher than the service really handles moves the wait into the service, where RAGStation cannot see it. For an embedding service it is the number of indexing calls at once, also within a single index job (the merged search call always goes beside them, so searches never wait behind indexing on an external service); for a chat service, the number of answers generated at once. The built-in model has no such setting: it runs one call at a time with the configured CPU threads.
-
-Searches that wait for the same embedding model are embedded together, up to 16 in one call; there is no separate limit on searches: the queue, the queue wait and the rate limit bound them.
-
-### Answer generation and the LLM
-
-RAGStation manages retrieval for many collections, users and jobs itself. Answer generation (query) runs on the LLM server you connect; that server decides how many answers are generated at once and how fast. RAGStation sends up to the chat service's `maxParallelRequests` requests at once, keeps the rest in its own queue and reports the wait (`generation_queued`, `generationQueueMs`). Waiting inside the LLM server is not visible to RAGStation and counts as `generationMs`. Set the chat service's `maxParallelRequests` to what that LLM server really handles (for Ollama `OLLAMA_NUM_PARALLEL`; for a cloud API, its concurrency limit). `GET /v1/admin/server-info` returns this statement as `generation.note`, so clients can show it.
+- **Per service** (`maxParallelRequests`, 1 to 64, default 1): how many requests an external embedding or chat service really handles at once. The admin who adds the service sets it in the panel (**Embedding services**, **Chat services**) or with `POST` / `PATCH /v1/admin/embedding-services` and `/v1/admin/chat-services`; a change applies to the next request, without a restart. RAGStation cannot check the value: with 1 (the default), extra requests wait in RAGStation's queue, where the wait is visible and bounded by the queue wait setting; a value higher than the service really handles moves the wait into the service, where RAGStation cannot see it. For an embedding service it is the number of indexing calls at once, also within a single index job; for a chat service, the number of answers generated at once. Set a chat service's value to what its LLM server really handles (see [Query and the LLM](./concurrency.md#query-and-the-llm)). The built-in model has no such setting: it runs one call at a time with the configured CPU threads.
 
 ## Embedding and chat services
 
-No embedding or chat service comes from `.env` any more. Add them in the admin panel (**Embedding services**, **Chat services**) or with `/v1/admin/embedding-services` and `/v1/admin/chat-services`.
-
-- A new collection that names no embedding uses the built-in model. A new collection with the `openai-compatible` provider that names no service gets the tenant's only embedding service; with several services it is refused (400), with none 422 `EMBEDDING_PROVIDER_NOT_CONFIGURED`.
-- `/query` answers only with the tenant's chat choice (`PUT /v1/admin/chat-settings`: a chat service and a model). Without a choice it returns 503 `CHAT_NOT_CONFIGURED`; `/retrieve` always works. `DELETE /v1/admin/chat-settings` turns answers off again. A chosen service that is deleted never falls back to another one.
-- The embedding services list also shows a read-only `builtin` entry (models and the number of collections that use them), for visibility only.
+No embedding or chat service comes from `.env` any more. Add them in the admin panel (**Embedding services**, **Chat services**) or with `/v1/admin/embedding-services` and `/v1/admin/chat-services`. Which service a new collection gets, the read-only `builtin` entry and how `/query` picks its chat service (`/v1/admin/chat-settings`) are in [Embedding services](./admin_api_endpoints.md#embedding-services) and [Chat services and the chat choice](./admin_api_endpoints.md#chat-services-and-the-chat-choice). In short: a collection that names no embedding uses the built-in model, and `/query` answers only after an admin has chosen a chat service and a model (otherwise 503 `CHAT_NOT_CONFIGURED`; `/retrieve` always works).
 
 See the README, Level 4 and Level 5.
 
-## Using collections from apps and websites
-
-- **Public API needs an access key** (default on): every request to the public RAG API (`/v1/rag`) needs a **collection access key** (`Authorization: Bearer <key>`) or an admin session; `GET /ready` then shows its tenant details only to admin sessions. Turning it off (Settings > Apps & websites) lets requests without a key use the `x-tenant-id` header, so anyone who can reach the server can read any tenant's collections: fine on your own computer or a closed network, not on the internet. Pages of other websites need a key either way. While it is off, the access key list and the code samples warn with `ACCESS_KEY_NOT_REQUIRED`.
-- **Public address** (default empty): the address clients use, written into the generated code (`GET /v1/admin/collections/:id/snippets`) and used to recognise the server's own pages (CORS). Empty: taken from each request's `Host` header, which behind a proxy or a domain may be the wrong one. Set it under Settings > Apps & websites > Public address.
-- Access keys are created per collection by admins (admin panel: **Use in your app**). See [Access keys](./user_api_endpoints.md#access-keys-websites-and-cors).
+Access keys for apps and websites are created per collection (admin panel: **Use in your app**); see [Access keys](./user_api_endpoints.md#access-keys-websites-and-cors).
 
 ## Settings that moved or were removed
 

@@ -59,11 +59,7 @@ Invoke-RestMethod -WebSession $ADMIN "$BASE_URL/ready?details=true"
 curl.exe -i "$BASE_URL/ready?strict=true"
 ```
 
-Use `/ready` for environment or deployment diagnostics. For collection-specific UI behavior, use `GET /v1/rag/collections/:collectionId/ready`.
-
-Answer generation is optional. Without a chat LLM (the shipped default) the summary reports `queryEnabled: false`, `queryReady: false`, `systemReadyFor: "retrieve-and-index"`, and still `ready: true`; `/retrieve` and indexing work, `/query` returns `503 CHAT_NOT_CONFIGURED`. With a chat LLM chosen (Chat services in the admin panel; `chatSource` is `tenant`, else `none`), `dependencies.chat` in `?details=true` shows the result of a cached `GET {baseUrl}/models` check of its service (never a generation).
-
-`GET /ready` has no check of a default embedding: every collection has its own embedding, checked by its collection `/ready` (`modelAvailability`). With the `builtin` provider, `EMBEDDING_MODEL_NOT_DOWNLOADED` is a non-blocking warning until the first indexing downloads the model (about 346 MB, one time, into the `RAG_EMBEDDING_CACHE_DIR` folder). With an embedding service, it is a cached `GET {baseUrl}/models` check; `EMBEDDING_PROVIDER_UNREACHABLE`, `EMBEDDING_PROVIDER_AUTH_FAILED` and `EMBEDDING_MODEL_MISSING` block `index` for that collection.
+Use `/ready` for environment or deployment diagnostics. For collection-specific UI behavior, use `GET /v1/rag/collections/:collectionId/ready`. The fields, the retrieve-only state without a chat LLM and the readiness codes are in the [public API](./user_api_endpoints.md#get-ready).
 
 ## 1. Public RAG Flow
 
@@ -101,11 +97,7 @@ curl.exe -s `
   "$BASE_URL/v1/rag/collections/$COLLECTION_ID/ready"
 ```
 
-Important:
-
-- A `200` response does not automatically mean query is enabled.
-- Check `capabilities.query`, `capabilities.retrieve`, `blockers`, and `warnings`.
-- Without a chat LLM, `capabilities.query` is `false`, `modelAvailability.chatModel` is `null`, and `warnings` contains `CHAT_NOT_CONFIGURED`; `capabilities.retrieve` is unaffected.
+A `200` response does not mean query is enabled: check `capabilities.query`, `capabilities.retrieve`, `blockers` and `warnings` (see [collection readiness](./user_api_endpoints.md#get-v1ragcollectionscollectionidready)). Without a chat LLM, `capabilities.query` is `false` and `warnings` contains `CHAT_NOT_CONFIGURED`; `capabilities.retrieve` is unaffected.
 
 ### Retrieve evidence only
 
@@ -115,7 +107,7 @@ Send-Json POST "$BASE_URL/v1/rag/collections/$COLLECTION_ID/retrieve" `
   -Headers $PUBLIC_HEADERS
 ```
 
-The response JSON includes the effective `embeddingProvider` and `embeddingModel` used for retrieval (always the pair the collection's active index was built with), and `timings` (where the time went).
+The response is described in the [public API](./user_api_endpoints.md#post-v1ragcollectionscollectionidretrieve).
 
 To follow the request while it runs, ask for the stage stream (`-N` turns off curl's buffering):
 
@@ -143,7 +135,7 @@ event: result
 data: {"question":"What rulings exist on this topic?", ... ,"timings":{"queueMs":812,"embeddingMs":95,"searchMs":14,"totalMs":930}}
 ```
 
-`waitingFor: "indexing"` means the embedding model was busy with an index job's batch. The stream ends with one `result` or one `error` event (the same error envelope as without the stream). `/query` streams the same way, with `generation_queued` and `generating` after `searching`.
+`waitingFor: "indexing"` means the embedding model was busy with an index job's batch. All events and the end of the stream: [Request stages and timings](./user_api_endpoints.md#request-stages-and-timings). `/query` streams the same way.
 
 To see what the server is busy with (embedding queues, index jobs, slots in use):
 
@@ -151,12 +143,7 @@ To see what the server is busy with (embedding queues, index jobs, slots in use)
 Invoke-RestMethod -WebSession $ADMIN "$BASE_URL/v1/admin/runtime"
 ```
 
-Embedding-specific failures (also possible on `/query`):
-
-- `503 EMBEDDING_PROVIDER_NOT_CONFIGURED`: the collection uses the `openai-compatible` provider but its embedding service no longer exists (add one in the admin panel, Embedding services).
-- `503 EMBEDDING_PROVIDER_UNREACHABLE`: the embedding service cannot be reached, or the built-in model could not be downloaded or loaded.
-- `502 EMBEDDING_PROVIDER_ERROR`: the embedding service returned an HTTP error; see `details.upstreamStatus` and `details.providerMessage`.
-- `409 EMBEDDING_DIMENSION_MISMATCH`: the query vector size differs from the index (`details.expectedDimensions`, `details.gotDimensions`); reindex the collection.
+Embedding failures (`EMBEDDING_PROVIDER_*`, `EMBEDDING_DIMENSION_MISMATCH`) are possible here and on `/query`; see the [public error codes](./user_api_endpoints.md#public-error-codes).
 
 ### Ask a grounded question
 
@@ -166,17 +153,13 @@ Send-Json POST "$BASE_URL/v1/rag/collections/$COLLECTION_ID/query" `
   -Headers $PUBLIC_HEADERS
 ```
 
-The response JSON includes the effective `embeddingProvider` / `embeddingModel` used for retrieval and the `chatModel` / `chatServiceId` that generated the answer.
+The response is described in the [public API](./user_api_endpoints.md#post-v1ragcollectionscollectionidquery).
 
-This endpoint needs the optional chat LLM (any OpenAI-compatible chat completions API): the tenant's choice ([Choose the chat LLM for /query](#choose-the-chat-llm-for-query)); without one it returns `503 CHAT_NOT_CONFIGURED`. Chat-specific failures:
-
-- `503 CHAT_NOT_CONFIGURED`: the tenant has no chat LLM (retrieve-only), or the chat service it chose no longer exists. Checked after the body validation and the collection lookup (so `400`, `403` and `404` come first), without `Retry-After`. Use `/retrieve` instead.
-- `503 CHAT_PROVIDER_UNREACHABLE`: the chat API cannot be reached.
-- `502 CHAT_PROVIDER_ERROR`: the chat API returned an HTTP error (bad key, unknown model, 429, 5xx); see `details.upstreamStatus` and `details.providerMessage`.
+This endpoint needs the optional chat LLM: the tenant's choice ([Choose the chat LLM for /query](#choose-the-chat-llm-for-query)); without one it returns `503 CHAT_NOT_CONFIGURED` (use `/retrieve` instead). The other chat failures (`CHAT_PROVIDER_UNREACHABLE`, `CHAT_PROVIDER_ERROR`) are in the [public error codes](./user_api_endpoints.md#public-error-codes).
 
 ## 2. Admin Auth Flow
 
-Sign-in is always on: the admin shell and `/v1/admin/**` routes require a session cookie, and protected mutations also require `x-admin-action-token`. There is no header-based fallback.
+Sign-in is always on ([how it works](./admin_auth.md)): `/v1/admin/**` routes require a session cookie, and protected mutations also require `x-admin-action-token`.
 
 `/v1/admin/**` ignores caller-supplied tenant/user headers and derives both values from the session, so the admin examples send none. The sign-in (setup or login) keeps the session cookie in `$ADMIN`; every admin example sends it with `-WebSession $ADMIN` (through `Send-Json -SignedIn`).
 
@@ -196,7 +179,7 @@ Invoke-RestMethod -Method Post -Uri "$BASE_URL/v1/admin/setup" -SessionVariable 
   -ContentType "application/json; charset=utf-8" -Body ([Text.Encoding]::UTF8.GetBytes($json))
 ```
 
-`201` signs the new admin in (the cookie is kept in `$ADMIN`). `403 SETUP_CODE_INVALID` for a wrong code, `409 SETUP_DONE` once a user exists. Later users are added by admins with `POST /v1/admin/users`, see [admin_api_endpoints.md](./admin_api_endpoints.md#first-admin-and-users).
+`201` signs the new admin in (the cookie is kept in `$ADMIN`). Errors and later users: [admin_api_endpoints.md](./admin_api_endpoints.md#first-admin-and-users).
 
 ### Log in
 
@@ -239,7 +222,7 @@ Send-Json PUT "$BASE_URL/v1/admin/settings" `
   -SignedIn -Token $ACTION_TOKEN
 ```
 
-The change applies at once. `400 INVALID_REQUEST_BODY` with `details.issues` (`{ key, message }`) when a value is out of range or the chunk overlap is not smaller than the chunk size; nothing is saved then.
+The change applies at once. Errors: [Server settings](./admin_api_endpoints.md#server-settings); every setting and its range: [configuration.md](./configuration.md#everything-else-the-admin-panel).
 
 ## 3. Admin Collection Creation Flow
 
@@ -249,7 +232,7 @@ The change applies at once. `400 INVALID_REQUEST_BODY` with `details.issues` (`{
 Invoke-RestMethod -WebSession $ADMIN "$BASE_URL/v1/admin/config/defaults"
 ```
 
-Use this response to show the backend defaults in the create form before the user saves anything. It has no chat block: each tenant chooses its chat LLM with `PUT /v1/admin/chat-settings`, which is not part of the collection form. The values are the *New collections* settings (`GET /v1/admin/settings`).
+Use this response to show the backend defaults in the create form before the user saves anything (fields: [admin API](./admin_api_endpoints.md#get-v1adminconfigdefaults)).
 
 ### Inspect model discovery for the create form
 
@@ -257,7 +240,7 @@ Use this response to show the backend defaults in the create form before the use
 Invoke-RestMethod -WebSession $ADMIN "$BASE_URL/v1/admin/models"
 ```
 
-Use this response to populate the embedding provider select and the embedding model autocomplete or datalist suggestions while still allowing free text input. The shape is `{ default: { provider, model, serviceId? }, providers: { builtin: { models, cacheDir } }, embeddingServices: [{ id, name, reachable, authOk, models, error? }], defaultEmbeddingServiceId, chatServices }`: built-in models come from a fixed catalog, each embedding service's models from its own `GET /models`. Collections have no chat model field.
+Use this response to populate the embedding provider select and the embedding model autocomplete or datalist suggestions while still allowing free text input (shape: [admin API](./admin_api_endpoints.md#get-v1adminmodels)).
 
 ### Create a collection
 
@@ -268,9 +251,9 @@ Send-Json POST "$BASE_URL/v1/admin/collections" `
   -SignedIn -Token $ACTION_TOKEN
 ```
 
-The collection gets its own folder, and you add its documents with the files endpoints (see "Upload documents to a collection" below). A request cannot give a folder: `sourcePath` returns `400 INVALID_REQUEST_BODY`.
+The collection gets its own folder, and you add its documents with the files endpoints (see "Upload documents to a collection" below). Fields, defaults and errors of create: [Create request](./admin_api_endpoints.md#create-request).
 
-Omitted `embeddingProvider` / `embeddingModel` mean the built-in model (`modelDefaults` in `GET /v1/admin/config/defaults`). To use another provider, send for example `"embeddingProvider":"openai-compatible","embeddingServiceId":"<service-id>","embeddingModel":"bge-m3"` (an `openai-compatible` collection needs an explicit model; the service id comes from `GET /v1/admin/embedding-services`). Without `embeddingServiceId` the request only works when the tenant has exactly one embedding service (none: `422 EMBEDDING_PROVIDER_NOT_CONFIGURED`, several: `400`). The create preflight never downloads or embeds; it can fail with `422 UNAVAILABLE_MODEL`, `422 EMBEDDING_PROVIDER_NOT_CONFIGURED`, or `503 EMBEDDING_PROVIDER_UNREACHABLE`, and then creates nothing.
+Omitted `embeddingProvider` / `embeddingModel` mean the built-in model. To use another provider, send for example `"embeddingProvider":"openai-compatible","embeddingServiceId":"<service-id>","embeddingModel":"bge-m3"` (the service id comes from `GET /v1/admin/embedding-services`).
 
 ### Validate before saving or reindexing
 
@@ -283,10 +266,7 @@ Send-Json POST "$BASE_URL/v1/admin/collections/$COLLECTION_ID/validate" `
 
 Validation needs the session but no action token.
 
-Interpretation:
-
-- `impact.immediateFields` take effect without reindex.
-- `impact.reindexFields` require reindex before the active index matches the saved config. `embeddingProvider` and `embeddingModel` are reindex-bound: live reads keep using the active embedding until the reindex succeeds.
+`impact.immediateFields` take effect without reindex; `impact.reindexFields` need one ([Immediate vs Reindex-Bound Fields](./admin_api_endpoints.md#immediate-vs-reindex-bound-fields)).
 
 ### Save a patch
 
@@ -324,11 +304,7 @@ curl.exe -s `
   "$BASE_URL$UPLOAD_PATH"
 ```
 
-Notes:
-
-- Success is `201 Created` with `uploaded`, `rejected` (unsupported type or invalid name, per file) and the collection's `indexState` (`documentsChanged: true`).
-- `409 COLLECTION_INDEX_ALREADY_RUNNING`: wait for the running job. `413 FILE_TOO_LARGE`: the file is above the *Largest file* setting (50 MB by default).
-- Then trigger a reindex (section 4); searches use the new documents once the job succeeds. (Deletes, below, need no reindex.)
+Success is `201 Created`; the response and the errors are in [Documents of a collection](./admin_api_endpoints.md#documents-of-a-collection). Then trigger a reindex (section 4); searches use the new documents once the job succeeds. (Deletes, below, need no reindex.)
 
 ### List documents
 
@@ -347,11 +323,11 @@ $ACTION_TOKEN = New-ActionToken DELETE $DELETE_PATH
 Send-Json DELETE "$BASE_URL$DELETE_PATH" -SignedIn -Token $ACTION_TOKEN
 ```
 
-Success is `204 No Content`; an unknown name returns `404 DOCUMENT_NOT_FOUND`. The document's chunks are removed from the active index at once, so it leaves search results without a reindex. `503 COLLECTION_STORAGE_INCONSISTENT` means Chroma could not be updated and nothing was deleted.
+Success is `204 No Content`; the document leaves search results at once, without a reindex. Errors: [admin API](./admin_api_endpoints.md#delete-v1admincollectionscollectionidfilesfilename).
 
 ### Add an embedding service and use it in a collection
 
-Embedding services are connections to OpenAI-compatible embedding APIs (Ollama, OpenAI, LM Studio...). Adding one takes effect immediately, without a restart. Managing them needs the admin role.
+Embedding services are connections to OpenAI-compatible embedding APIs (Ollama, OpenAI, LM Studio...); see [Embedding services](./admin_api_endpoints.md#embedding-services).
 
 ```powershell
 $ACTION_TOKEN = New-ActionToken POST "/v1/admin/embedding-services"
@@ -363,11 +339,11 @@ Send-Json POST "$BASE_URL/v1/admin/embedding-services" `
 Notes:
 
 - Check a service before using it: `POST /v1/admin/embedding-services/test` with `{"serviceId":"<service-id>"}` (or `{"baseUrl":"...","apiKey":"..."}` before saving) lists its models with a free `GET /models`; it needs no action token.
-- Create a collection with `"embeddingProvider":"openai-compatible","embeddingServiceId":"<service-id>","embeddingModel":"bge-m3"`. Change a service's URL or key with `PATCH /v1/admin/embedding-services/<service-id>`; collections use it at once. `DELETE` refuses a service that collections still use (`409 EMBEDDING_SERVICE_IN_USE`).
+- Create a collection with `"embeddingProvider":"openai-compatible","embeddingServiceId":"<service-id>","embeddingModel":"bge-m3"`. Change a service's URL or key with `PATCH /v1/admin/embedding-services/<service-id>`; `DELETE` refuses a service that collections still use.
 
 ### Choose the chat LLM for /query
 
-`/query` needs a chat LLM. Add a chat service, look at its models, then choose the service and model for the tenant. Every step takes effect at once, without a restart. Every call sends the session; the mutating ones (steps 1 and 3) also send a token minted for their method and path (`POST /v1/admin/chat-services`, `PUT /v1/admin/chat-settings`) as `x-admin-action-token`. Listing the models (step 2) and reading the choice (step 4) need no token. Only the admin role may do this.
+`/query` needs a chat LLM. Add a chat service, look at its models, then choose the service and model for the tenant ([Chat services and the chat choice](./admin_api_endpoints.md#chat-services-and-the-chat-choice)). Every call sends the session; the mutating ones (steps 1 and 3) also send a token minted for their method and path (`POST /v1/admin/chat-services`, `PUT /v1/admin/chat-settings`). Listing the models (step 2) and reading the choice (step 4) need no token.
 
 ```powershell
 # 1. Add the chat service (an Ollama on the Docker host here; add "apiKey" for cloud APIs).
@@ -391,10 +367,8 @@ Invoke-RestMethod -WebSession $ADMIN "$BASE_URL/v1/admin/chat-settings"
 
 Notes:
 
-- `PUT /v1/admin/chat-settings` refuses a model the service does not list (`422 CHAT_MODEL_MISSING`, `details.availableModels`). If the service is down, the choice is still saved and `warnings` says why it cannot be used yet.
-- `DELETE /v1/admin/chat-settings` removes the choice: answers are off again (retrieve-only; `/query` returns `503 CHAT_NOT_CONFIGURED`).
-- `DELETE /v1/admin/chat-services/<id>` refuses the chosen service (`409 CHAT_SERVICE_IN_USE`).
-- Public clients see the result without the admin API. An app with a collection access key reads `capabilities.query` from `GET /v1/rag/collections/<id>/ready` (`Authorization: Bearer $ACCESS_KEY`). Only with *Public API needs an access key* off do `GET /ready` (`queryEnabled`, `config.chatServiceId`) and the full collection readiness answer per tenant (`x-tenant-id`); with it on, an anonymous `GET /ready` returns only `status`, `ready` and `message`.
+- `PUT` refuses a model the service does not list (`422 CHAT_MODEL_MISSING`); `DELETE /v1/admin/chat-settings` turns answers off again (retrieve-only). Other rules and errors: the admin API section above.
+- Public clients see the result without the admin API: an app with a collection access key reads `capabilities.query` from `GET /v1/rag/collections/<id>/ready` (`Authorization: Bearer $ACCESS_KEY`). What an anonymous `GET /ready` shows depends on the access-key setting ([public API](./user_api_endpoints.md#access-keys-websites-and-cors)).
 
 ## 4. Reindex Flow
 
@@ -413,14 +387,9 @@ $ACTION_TOKEN = New-ActionToken POST $REINDEX_PATH
 Send-Json POST "$BASE_URL$REINDEX_PATH" @{ mode = "full" } -SignedIn -Token $ACTION_TOKEN
 ```
 
-Notes:
+Success is `202 Accepted` with a `job.id` and `job.requestedMode`. Without a body the mode is `auto` (incremental when possible); the job detail then shows `mode`, `fullReason` and `reusedFileCount` / `reusedChunkCount`. Modes, preflight errors and `409 COLLECTION_INDEX_ALREADY_RUNNING`: [reindex endpoint](./admin_api_endpoints.md#post-v1admincollectionscollectionidreindex). Rate-limit headers are present on success and on `429`.
 
-- Success is `202 Accepted`.
-- The response includes a `job.id` and `job.requestedMode`. Without a body the mode is `auto`: unchanged files (same path and SHA-256) are copied with their vectors from the active index, unless the embedding, chunk settings, distance metric or index format changed. The job detail then shows `mode` (`incremental` or `full`), `fullReason` and `reusedFileCount` / `reusedChunkCount`.
-- If a reindex is already active, expect `409 COLLECTION_INDEX_ALREADY_RUNNING`.
-- The embedding preflight (no download, no embedding) can reject the request with `422 UNAVAILABLE_MODEL`, `422 EMBEDDING_PROVIDER_NOT_CONFIGURED`, or `503 EMBEDDING_PROVIDER_UNREACHABLE`; no job is started then.
-- With the `builtin` provider, the first job downloads the model once (about 346 MB) before embedding, so it takes longer than later jobs. With less than about 600 MB free in the model folder the job fails with "Not enough free disk space…" before downloading anything.
-- Rate-limit headers are present on success and on `429`.
+With the `builtin` provider, the first job downloads the model once (about 346 MB) before embedding, so it takes longer than later jobs. With less than about 600 MB free in the model folder the job fails with "Not enough free disk space…" before downloading anything.
 
 ### Poll job detail
 
@@ -436,7 +405,7 @@ Invoke-RestMethod -WebSession $ADMIN "$BASE_URL/v1/admin/jobs/$JOB_ID"
 Invoke-RestMethod -WebSession $ADMIN "$BASE_URL/v1/admin/jobs/$JOB_ID/events"
 ```
 
-Use this response for stage-aware progress UIs. `status` stays coarse; `stage`, `code`, and `details` explain what the job is doing now and what it has already completed.
+Use this response for stage-aware progress UIs (fields: [job events](./admin_api_endpoints.md#get-v1adminjobsjobidevents)).
 
 ### Poll job list
 
@@ -444,10 +413,7 @@ Use this response for stage-aware progress UIs. `status` stays coarse; `stage`, 
 Invoke-RestMethod -WebSession $ADMIN "$BASE_URL/v1/admin/jobs?collectionId=$COLLECTION_ID&status=queued,running&limit=10"
 ```
 
-Notes:
-
-- `status` can be repeated or comma-separated.
-- `nextCursor` is opaque; pass it back unchanged if you paginate.
+`status` can be repeated or comma-separated; pass `nextCursor` back unchanged if you paginate.
 
 ### Re-check public readiness after indexing
 
@@ -481,14 +447,7 @@ Invoke-RestMethod -WebSession $ADMIN "$BASE_URL/v1/admin/audit-log?collectionId=
 Invoke-RestMethod -WebSession $ADMIN "$BASE_URL/v1/admin/audit-log?collectionId=$COLLECTION_ID&operation=query&operation=retrieve&limit=25"
 ```
 
-Notes:
-
-- `collectionId` and `operation` are repeatable query params for multi-select filters.
-- Results are newest-first.
-- `nextCursor` is opaque; pass it back unchanged if you paginate.
-- If any selected collection is outside the current tenant, expect `403 COLLECTION_FORBIDDEN`.
-- If any selected collection does not exist, expect `404 COLLECTION_NOT_FOUND`.
-- Use this endpoint for persisted operator history such as collection creation and settings changes (`collection_create`, `collection_update`), reindex, job cancels (`job_cancel`), delete, document uploads and deletes (`document_upload`, `document_delete`), query, retrieve, and related failures.
+`collectionId` and `operation` are repeatable query params for multi-select filters. Results are newest-first; pass `nextCursor` back unchanged if you paginate. Errors and the recorded operations: [audit log](./admin_api_endpoints.md#get-v1adminaudit-log).
 
 ## 6. Job Cancel And Delete Flow
 

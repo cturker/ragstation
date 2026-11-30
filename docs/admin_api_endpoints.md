@@ -6,35 +6,17 @@ If the frontend only needs end-user question answering, this file is optional. F
 
 ## Admin Authentication
 
-Sign-in is always on: the admin shell and every `/v1/admin/**` route use a cookie-backed session instead of trusting user-editable request headers. There is no auth-off mode. Users live in the registry; the first admin is created with the setup code the server prints while it has no user. More in [admin_auth.md](./admin_auth.md).
+Sign-in is always on: the admin shell and every `/v1/admin/**` route use a cookie-backed session instead of trusting user-editable request headers. How sign-in, the setup code, users, roles, sessions and action tokens work is in [admin_auth.md](./admin_auth.md); this file has the routes.
 
 Session flow:
 
 1. `GET /v1/admin/setup` on boot: `{ required: true }` while there is no user (then `POST /v1/admin/setup`, see [below](#first-admin-and-users)).
-2. `POST /v1/admin/auth/login` with `{ username, password }`.
-3. The backend verifies the stored scrypt hash, returns a session summary and sets an `HttpOnly` `SameSite=Lax` cookie.
-4. The frontend calls `GET /v1/admin/auth/session` on boot to hydrate the dashboard.
-5. Mutating admin requests fetch a short-lived token from `POST /v1/admin/auth/action-token` and send it as `x-admin-action-token`.
-6. `POST /v1/admin/auth/logout` clears the cookie and invalidates the in-memory session.
+2. `POST /v1/admin/auth/login` with `{ username, password }`: returns a session summary and sets the session cookie.
+3. The frontend calls `GET /v1/admin/auth/session` on boot to hydrate the dashboard.
+4. Mutating admin requests fetch a short-lived token from `POST /v1/admin/auth/action-token` and send it as `x-admin-action-token`.
+5. `POST /v1/admin/auth/logout` clears the cookie and invalidates the session.
 
-Role matrix:
-
-| Role | Allowed admin surface |
-| --- | --- |
-| `viewer` | Read-only: every `GET /v1/admin/**` (settings included) except users and access keys (admins only; code samples with a key need an admin too), plus the auth session endpoints and the own password |
-| `operator` | Viewer access plus create, validate, update, reindex, job cancel, and document upload/delete (`manageDocuments`) |
-| `admin` | Operator access plus collection delete, job delete, bulk delete, embedding services (`manageEmbeddingServices`), chat services and the chat choice (`manageChatServices`), collection access keys (`manageAccessKeys`), users (`manageUsers`) and server settings (`manageSettings`) |
-
-Operational notes:
-
-- Sessions are in memory and last 8 hours. The session secret is random per process, so a restart signs everyone out.
-- Sessions are checked against the user on every request: a removed user or a changed password is signed out at once; a role change applies at once.
-- `/v1/admin/**` ignores incoming `x-tenant-id` and `x-user-id`; tenant (`default`) and user are derived from the active session.
-- Mutating admin routes reject missing, expired, replayed, wrong-route, wrong-method, or wrong-tenant action tokens (a token lasts 5 minutes).
-- After 10 failed sign-ins for one client and username, that pair gets `429 RATE_LIMIT_EXCEEDED` with `Retry-After` for 15 minutes.
-- A lost password: `npm run admin:reset-password -- <username>` (Docker: `docker compose exec backend node dist/admin/resetPassword.js <username>`) prints a new random password once.
-
-Passwords are never stored in plaintext; they are scrypt hashes in the `admin_users` registry table.
+Roles are `viewer`, `operator` and `admin`; their capabilities are in [admin_auth.md](./admin_auth.md#roles-and-capabilities). A viewer reads every `GET /v1/admin/**` (settings included) except users and access keys (admins only; code samples with a key need an admin too), plus the auth session endpoints and the own password. A request without the needed capability gets `403 FORBIDDEN`; a mutating route with a missing, expired, replayed or mismatched action token is rejected the same way.
 
 ## Request Headers
 
@@ -48,7 +30,7 @@ Passwords are never stored in plaintext; they are scrypt hashes in the `admin_us
 Notes:
 
 - `x-tenant-id` and `x-user-id` matter only on the public `/v1/rag` API, and only when it does not require an access key (Settings > Apps & websites).
-- `/v1/admin/**` derives tenant and user from the authenticated session and ignores incoming `x-tenant-id` and `x-user-id`.
+- `/v1/admin/**` derives tenant (`default`) and user from the authenticated session and ignores incoming `x-tenant-id` and `x-user-id`.
 - Validation endpoints (`POST .../validate`) and the connection tests (`POST /v1/admin/embedding-services/test`, `POST /v1/admin/chat-services/test`) need no action token because they do not change stored state; the tests still need their capability (admins).
 
 ## Collection Configuration Fields
@@ -142,7 +124,7 @@ What the server is busy with right now, read from its live queues, generation sl
 }
 ```
 
-- `embeddingQueues`: one scheduler per embedding target this process has used: every built-in model (`state` `loading`, `ready` or `stopped`) and every external service + model (`state` always `ready`). `busyWith` is what it embeds now (`query` = searches, `document` = an index job's batch, `null` = idle), `queued` what waits and `waitingJobs` how many index jobs have batches waiting. Searches go first and searches that wait together are embedded in one call; document batches take turns by job. A built-in model runs one call at a time, so a search waits for at most the batch that is running (4 texts). Built-in entries also have `threads`: the onnxruntime threads the model runs with (`RAG_EMBEDDING_BUILTIN_THREADS`, resolved; see [configuration](./configuration.md)). External services have no `threads`; they have `maxParallelRequests` (the service's setting: index calls at once; the merged search call goes beside them) and `inFlight` (`{ query, document }` calls sent and not answered yet).
+- `embeddingQueues`: one scheduler per embedding target this process has used: every built-in model (`state` `loading`, `ready` or `stopped`) and every external service + model (`state` always `ready`). `busyWith` is what it embeds now (`query` = searches, `document` = an index job's batch, `null` = idle), `queued` what waits and `waitingJobs` how many index jobs have batches waiting. How searches and document batches are scheduled: [concurrency.md](./concurrency.md#what-you-can-rely-on). Built-in entries also have `threads`: the onnxruntime threads the model runs with (`RAG_EMBEDDING_BUILTIN_THREADS`, resolved; see [configuration](./configuration.md)). External services have no `threads`; they have `maxParallelRequests` (the service's setting: index calls at once; the merged search call goes beside them) and `inFlight` (`{ query, document }` calls sent and not answered yet).
 - `indexJobs`: index jobs this server process runs and the ones waiting for a slot (Settings > Load > *Index jobs at once*). The CLI indexer runs in its own process and is not counted.
 - `generation`: one entry per chat service used since the server started: `inFlight` answers being generated, `waiting` answers in RAGStation's queue, and the service's `maxParallelRequests`. Waiting inside the LLM server itself is not visible to RAGStation (it counts in `generationMs`).
 - `process`: measured inside the server process. `cpuPercent` is the share of one core used (user + system, all threads, so the built-in model's and the parsing worker's threads count and the value can exceed 100); `eventLoopLagMs` is how late the main thread's timers fired (a high `p99` or `max` means the HTTP thread was blocked; document parsing and the built-in model run in worker threads, so they do not show up here). CPU and lag cover the last ~10 seconds, sampled once a second; the first read after the server started has no window yet and shows 0. `rssMb` and `heapUsedMb` are current.
@@ -202,15 +184,7 @@ Returns `{ authenticated, session, capabilities }`:
 - A valid cookie: `200` with `{ "authenticated": true, "session": { "username", "role", "tenantId", "expiresAt" }, "capabilities": [...] }`.
 - No or invalid cookie: `401 UNAUTHORIZED`.
 
-`capabilities` lists what the session may do, so a client can hide or disable actions without its own role table:
-
-| Role | Capabilities |
-|---|---|
-| `viewer` | `read` |
-| `operator` | `viewer` + `createCollection`, `validateCollection`, `updateCollection`, `reindexCollection`, `cancelJob`, `manageDocuments` |
-| `admin` | `operator` + `deleteCollection`, `deleteJob`, `bulkDeleteJobs`, `manageEmbeddingServices`, `manageChatServices`, `manageAccessKeys`, `manageUsers`, `manageSettings` |
-
-The server still checks every request; the list is for display only.
+`capabilities` lists what the session may do, so a client can hide or disable actions without its own role table (which role has which capability: [admin_auth.md](./admin_auth.md#roles-and-capabilities)). The server still checks every request; the list is for display only.
 
 ### `POST /v1/admin/auth/login`
 
@@ -354,8 +328,6 @@ Response `200`: the same body as `GET`, plus `changed: ["rateLimitPerMinute", "m
 
 Errors: `400 INVALID_REQUEST_BODY` with `details.issues: [{ key, message }]` (the message names the settings as the panel labels them); `403 FORBIDDEN` for other roles.
 
-A stored value that is no longer valid (for example after an upgrade changed a range) falls back to its default, with a line in the server's log.
-
 ### Create request
 
 `POST /v1/admin/collections`
@@ -398,8 +370,7 @@ All fields above are optional on update. Limits are the same as on create (`retr
 Special cases:
 
 - `description: null` clears the description.
-- Some changes take effect immediately.
-- Some changes are stored but only become active after reindex.
+- Which changes apply at once and which need a reindex: [below](#immediate-vs-reindex-bound-fields).
 
 ## Immediate vs Reindex-Bound Fields
 
@@ -428,10 +399,8 @@ This classification applies to `PATCH` (update). On **create**, only `displayNam
 ## Live Read Model vs Desired Model
 
 - A collection stores the desired `embeddingProvider` / `embeddingModel` and the `activeEmbeddingProvider` / `activeEmbeddingModel` its active index was built with.
-- Updating `embeddingProvider` or `embeddingModel` does not immediately change the embedding used by public RAG reads.
-- Until the next successful reindex completes, `query` and `retrieve` keep using the collection's snapshotted `activeEmbeddingProvider` / `activeEmbeddingModel`. Reads never fall back to the configured default embedding.
-- This means an admin save can succeed while the public query path still runs on the previous embedding.
-- The public readiness payload reflects this with `modelAvailability.embeddingProvider` / `embeddingModel` for the live read embedding and `modelAvailability.desiredEmbeddingProvider` / `desiredEmbeddingModel` for the future post-reindex embedding when they differ.
+- Updating `embeddingProvider`, `embeddingModel` or `embeddingServiceId` does not immediately change the embedding used by public RAG reads: until the next successful reindex completes, `query` and `retrieve` keep using the collection's snapshotted `activeEmbeddingProvider` / `activeEmbeddingModel`. Reads never fall back to the configured default embedding. So an admin save can succeed while the public query path still runs on the previous embedding.
+- The public readiness payload shows both: `modelAvailability.embeddingProvider` / `embeddingModel` (live reads) and `modelAvailability.desiredEmbeddingProvider` / `desiredEmbeddingModel` when they differ (see [collection readiness](./user_api_endpoints.md#get-v1ragcollectionscollectionidready)).
 
 ## Collection Endpoints
 
@@ -556,7 +525,7 @@ Example response:
 Notes:
 
 - This DTO is richer than the public RAG collection DTO.
-- `embeddingProvider` / `embeddingModel` are the saved (desired) embedding used by the next reindex; `activeEmbeddingProvider` / `activeEmbeddingModel` are what the active index was built with and what reads use. The active pair is absent until the first successful reindex.
+- `embeddingProvider` / `embeddingModel` are the saved (desired) embedding used by the next reindex; `activeEmbeddingProvider` / `activeEmbeddingModel` are what the active index was built with (see [Live Read Model vs Desired Model](#live-read-model-vs-desired-model)). The active pair is absent until the first successful reindex.
 - Collection detail is tenant-scoped; another tenant receives `403 COLLECTION_FORBIDDEN`.
 
 ### `GET /v1/admin/collections/:collectionId/physical-collections`
@@ -770,9 +739,8 @@ Example request:
 
 Notes:
 
-- Unknown body keys are rejected with `400 INVALID_REQUEST_BODY`. This includes `chatModel`: collections have no chat model (the optional chat LLM is chosen per tenant, under Chat services).
-- Patching reindex-bound fields usually changes `collection.indexState` to `reindex_required`.
-- After patching `embeddingProvider` or `embeddingModel`, public RAG reads keep using the snapshotted active embedding (`activeEmbeddingProvider` / `activeEmbeddingModel`) until reindex succeeds.
+- Unknown body keys (including `chatModel`) are rejected with `400 INVALID_REQUEST_BODY`, as on create.
+- Patching reindex-bound fields usually changes `collection.indexState` to `reindex_required`; reads keep using the active embedding until then (see [Live Read Model vs Desired Model](#live-read-model-vs-desired-model)).
 - `PATCH` itself does not run the embedding preflight; use the validate endpoint to check a new embedding first (embedding readiness codes such as `EMBEDDING_MODEL_UNSUPPORTED`, `EMBEDDING_PROVIDER_NOT_CONFIGURED`, `EMBEDDING_PROVIDER_UNREACHABLE`, `EMBEDDING_PROVIDER_AUTH_FAILED`, `EMBEDDING_MODEL_MISSING` appear as blockers, `EMBEDDING_MODEL_NOT_DOWNLOADED` / `EMBEDDING_MODEL_UNVERIFIED` as warnings). The reindex preflight checks it again before a job starts.
 
 ### `DELETE /v1/admin/collections/:collectionId`
@@ -821,7 +789,7 @@ Notes:
 - If a reindex is already active, the backend returns `409 COLLECTION_INDEX_ALREADY_RUNNING` (`details.jobId`, `details.status`). This is checked before the model preflight.
 - Before queueing, the backend runs the same cheap embedding preflight as create on the collection's saved `embeddingProvider` / `embeddingModel` (the job builds with that pair). It never downloads or embeds: a built-in model only has to be in the catalog (if it is not downloaded yet, the job downloads it once before embedding), and an `openai-compatible` model is checked with a free `GET /models` on the collection's embedding service. On failure no job starts: `422 UNAVAILABLE_MODEL`, `422 EMBEDDING_PROVIDER_NOT_CONFIGURED`, or `503 EMBEDDING_PROVIDER_UNREACHABLE`. The chat LLM is never involved in indexing, so a retrieve-only deployment can still index.
 - When the job succeeds, the collection's `activeEmbeddingProvider` / `activeEmbeddingModel` become the job's `targetEmbeddingProvider` / `targetEmbeddingModel`.
-- Reindex is one of the rate-limited operations.
+- Reindex is one of the rate-limited operations ([operations.md](./operations.md#limits)).
 - A job of a collection without documents fails with "This collection has no indexable documents. Upload documents (.txt, .md, .pdf, .doc, .docx), then re-index."
 
 ## Embedding services
@@ -829,7 +797,7 @@ Notes:
 Connections to OpenAI-compatible embedding APIs, per tenant. A collection with the `openai-compatible` provider uses one (`embeddingServiceId`). Changes take effect immediately: clients and checks are cached per service and are rebuilt when its URL or key changes, so no restart is needed. The admin panel's **Embedding services** view uses exactly these endpoints.
 
 - The `builtin` entry is the built-in model that runs inside the backend. It is listed first, read-only, with its `models` and `collectionCount`, so the list shows every embedding the tenant's collections can use. It is not a connection: a collection picks it with `"embeddingProvider": "builtin"` (`embeddingServiceId: "builtin"` returns `400`); `PATCH`/`DELETE` return `409 EMBEDDING_SERVICE_READ_ONLY` and `/test` returns `400`. It is not part of `GET /v1/admin/models` `embeddingServices`.
-- There is no service from `.env`: every service is added here, in the panel or with `POST`. A new `openai-compatible` collection that names no service gets the tenant's only service; with several it must name one (`400`), with none `422 EMBEDDING_PROVIDER_NOT_CONFIGURED`.
+- There is no service from `.env`: every service is added here, in the panel or with `POST`. Which service a new `openai-compatible` collection gets is described under [Create request](#create-request).
 - API keys are stored in plain text in the registry (`data/registry.sqlite`) and never returned: responses only say `apiKeyConfigured`. They are redacted from error messages and job errors.
 - Managing services needs the `manageEmbeddingServices` capability (admin role).
 - Whoever manages a service decides where document text is sent for embedding, and the server makes requests to the URL given (`http`/`https` only; redirects are never followed, neither in checks nor in embedding requests).
@@ -878,7 +846,7 @@ Which chat LLM answers `/query`:
 
 If the chosen service stops existing, `/query` returns `503 CHAT_NOT_CONFIGURED` with the reason; it never falls back to another service. Every change takes effect on the next request; no restart is needed. `temperature`, `maxTokens` and `maxContextTokens` are server settings (Settings > Answers, see [Server settings](#server-settings)) and apply to every chat service.
 
-The choice decides where questions and retrieved document text are sent, so changing services or the choice needs the `manageChatServices` capability (admin role). API keys are stored in plain text in the registry, never returned (`apiKeyConfigured` only), and redacted from errors. Only `http`/`https` URLs are accepted, and redirects are never followed.
+The choice decides where questions and retrieved document text are sent, so changing services or the choice needs the `manageChatServices` capability (admin role). Keys and URLs follow the same rules as for embedding services (plain text in the registry, never returned, `http`/`https` only, no redirects).
 
 ### `GET /v1/admin/chat-services`
 
@@ -893,7 +861,7 @@ The choice decides where questions and retrieved document text are sent, so chan
 
 `inUse` marks the service that answers `/query` for the tenant now (its choice; none is in use while there is no choice). `maxParallelRequests` is how many answers the service generates at once, as its admin set it. There is no read-only server entry: every chat service is added in the panel.
 
-**The LLM is outside RAGStation.** RAGStation manages retrieval for many collections, users and jobs itself. Answer generation (query) runs on the LLM server you connect; that server decides how many answers are generated at once and how fast. RAGStation sends up to the chat service's maxParallelRequests requests at once, keeps the rest in its own queue and reports the wait (generation_queued, generationQueueMs). Waiting inside the LLM server is not visible to RAGStation and counts as generationMs. Set `maxParallelRequests` to what the LLM server really handles (Ollama: `OLLAMA_NUM_PARALLEL`; a cloud API: its concurrency limit). A higher value does not make answers faster: it moves the wait into the LLM server, where RAGStation cannot see it.
+**The LLM is outside RAGStation.** Set `maxParallelRequests` to what the LLM server really handles; why, and what happens with a higher value: [concurrency.md](./concurrency.md#query-and-the-llm). The statement itself is returned as `generation.note` by `GET /v1/admin/server-info`.
 
 ### `POST /v1/admin/chat-services`, `PATCH /v1/admin/chat-services/:serviceId`, `POST /v1/admin/chat-services/test`
 
@@ -1018,7 +986,7 @@ If the collection has an active index, the document's chunks are removed from it
 
 An app or a website reads a collection through the public RAG API with a **collection access key** (`Authorization: Bearer <key>`; rules, CORS and errors in [Access keys](./user_api_endpoints.md#access-keys-websites-and-cors)). Keys and the code that uses them are managed here; the admin panel's **Use in your app** tab is a client of these routes.
 
-A key is **publishable**: a web page that uses it shows it to its visitors, so it is stored in plain text and returned to admins. What protects the collection is its scope: one collection, read only (list, detail, `ready`, `retrieve`, `query`), the websites in `allowedOrigins`, its own `maxRequestsPerMinute` (shared by everyone who uses it), and deleting it stops it at once. Deleting the collection deletes its keys. Every key route needs `manageAccessKeys` (admins); responses that contain a key have `Cache-Control: no-store`. Creating, changing and deleting a key are recorded in the collection's activity log (`access_key_create`, `access_key_update`, `access_key_delete`, with `details.accessKeyId` and `details.accessKeyName`).
+A key is **publishable** (its scope and what protects the collection: [Access keys](./user_api_endpoints.md#access-keys-websites-and-cors)), so it is stored in plain text and returned to admins. Deleting the collection deletes its keys. Every key route needs `manageAccessKeys` (admins); responses that contain a key have `Cache-Control: no-store`. Creating, changing and deleting a key are recorded in the collection's activity log (`access_key_create`, `access_key_update`, `access_key_delete`, with `details.accessKeyId` and `details.accessKeyName`).
 
 Access key object:
 
@@ -1102,7 +1070,7 @@ Ready-to-use code that asks the collection through `/v1/rag`, generated by the s
   - each sample's `description` says what it does and where it works (the key's websites, any website, or "replace YOUR_ACCESS_KEY");
   - each sample's `warnings` say what stops that sample: `ACCESS_KEY_NO_ORIGINS` for the chat widget and the JavaScript when the key allows no website (curl, PowerShell and Python are not bound by websites);
   - `warnings` (`code`, `message`) say what stops every sample: `COLLECTION_NOT_INDEXED`, `CHAT_NOT_CONFIGURED` (worded for the chosen mode), `ACCESS_KEY_NOT_SELECTED` (worded for the caller: admins choose a key, others ask an admin for one), `BASE_URL_LOCALHOST` (the address is `localhost`, so the code works only on the server's computer) or else `BASE_URL_FROM_REQUEST`; both say where the public address is set (Settings > Apps & websites > Public address).
-  - The server-wide key warnings (`ACCESS_KEY_NOT_REQUIRED`) is with the access keys, not repeated here.
+  - The server-wide key warning (`ACCESS_KEY_NOT_REQUIRED`) is described with the access keys and not repeated here.
 - The code: a chat widget (no libraries; no `<html>`/`<body>`, the box drawn in its own shadow root so the page's theme and the box's styles never mix, so it can be pasted into a Blogger HTML/JavaScript gadget, a WordPress Custom HTML block or any page, or saved as `chat-widget.html`; answers shown with safe Markdown built as DOM nodes, never `innerHTML`), a JavaScript `askCollection(question)` (browsers and Node.js 18+), a curl command (bash), a PowerShell script for Windows (Windows PowerShell 5.1 and PowerShell 7, pasted into a PowerShell window) and a Python `ask_collection(question)` (standard library only). Every value in the code is escaped for its language, so a collection name cannot break out of a string, a comment or the page. Each question is answered on its own: the API keeps no conversation history.
 
 ## Job Endpoints
@@ -1198,7 +1166,7 @@ Notes:
 - A queued or running job has `progress`, summarized by the server from its events: `step` and `stepCount` (build step, or `null` before the first one), `percent` (0-100 or `null`), `message` (the last step reported), `indexedFileCount` (files with indexable content, once the source is read) and `chunkCount` (once chunking is done). Clients show it as is; finished jobs have no `progress`. It also has `stage` (inside step 5: `"copying"`, `"embedding"` or `"writing"`, otherwise `null`), `itemsCompleted`, `itemsTotal` and `unit` (taken from the latest event that reports progress) and `updatedAt` (when that event was recorded; shows that a slow job is still alive). All of these are always present and `null` when not known.
 - Every job (here and in the list) carries how it builds (see `POST /v1/admin/collections/:collectionId/reindex`): `requestedMode` (`auto` or `full`, what was asked), `mode` (`incremental` or `full`; `null` until the build decides, right after it starts), `fullReason` (why a `full` job rebuilds everything; `null` for incremental jobs), and `reusedFileCount` / `reusedChunkCount` (files and chunks copied from the active index; `0` for full jobs, `null` until the source was read). They are set while the job runs, so a client can show "Reused N files / M chunks" before it ends. Events: `INDEX_MODE_SELECTED` (`details.mode`, `details.fullReason`) before the source is read; for incremental jobs `CHUNKING_COMPLETED` adds `details.reusedFileCount` and `details.reusedChunkCount`, step 5 reports copying with `CHUNKS_REUSED`, and `CHUNK_COPY_FALLBACK` says when copied chunks had to be embedded instead (they then do not count in `reusedChunkCount`).
 - Every job (here and in the list) has two server-computed booleans: `collectionExists` (the job's collection still exists for the tenant; `false` once it was deleted) and `isLatestForCollection` (no newer job, by `createdAt` and then `id`, exists for the same collection, whatever its status). A client offers "re-index" on a `failed` job only when both are `true`: re-indexing starts a new job from the collection's current settings (`POST /v1/admin/collections/:collectionId/reindex`); it does not repeat the old job.
-- `queuePosition` (server-computed): for a `queued` job that waits for a free slot (Settings > Load > *Index jobs at once*), its place in the queue (`1` = next to start); `null` for every other job. While it waits, its `progress.message` says how many jobs are ahead of it, for example `"Waiting for 2 other index jobs (2 run at a time)."`, and its events include `JOB_WAITING_FOR_SLOT` (a static record, message `"Waiting for a free index slot."`; the live count is only in `progress.message` and `queuePosition`). Jobs start in queue order; cancelling a queued job takes it out of the queue. Queued jobs survive a server restart and are resumed in their order.
+- `queuePosition` (server-computed): for a `queued` job that waits for a free slot (Settings > Load > *Index jobs at once*), its place in the queue (`1` = next to start); `null` for every other job. While it waits, its `progress.message` says how many jobs are ahead of it, for example `"Waiting for 2 other index jobs (2 run at a time)."`, and its events include `JOB_WAITING_FOR_SLOT` (a static record, message `"Waiting for a free index slot."`; the live count is only in `progress.message` and `queuePosition`). How the queue works (order, cancel, restart): [operations.md](./operations.md#concurrency-model).
 - A succeeded job has `indexedFileCount` (files indexed), `documentCount` (loaded document parts: a PDF gives one per page, so this is not the number of files) and `chunkCount`.
 
 ### `GET /v1/admin/jobs/:jobId/events`
