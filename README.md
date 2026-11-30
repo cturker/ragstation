@@ -45,7 +45,7 @@ The guide below goes from the quickest start to the more advanced setups. Stop a
 - [Level 5 — Choose the embedding model](#level-5--choose-the-embedding-model)
 - [Level 6 — Sign-in, users and settings](#level-6--sign-in-users-and-settings)
 - [Level 7 — How it works and developing locally](#level-7--how-it-works-and-developing-locally)
-- [Troubleshooting](#troubleshooting) · [Reference](#reference)
+- [Update to a new version](#update-to-a-new-version) · [Troubleshooting](#troubleshooting) · [Reference](#reference)
 
 ## Level 1 — Try it in 5 minutes
 
