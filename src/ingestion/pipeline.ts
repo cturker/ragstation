@@ -236,11 +236,13 @@ function joinPages(pages: Document[]): Document {
   let line = 1;
   for (const page of pages) {
     starts.push(`${line}:${page.metadata.pageNumber ?? starts.length + 1}`);
-    line += page.pageContent.split("\n").length + 1; // the page's lines and the blank line after it
+    line += page.pageContent.split("\n").length;
   }
   const { pageNumber: _first, ...metadata } = pages[0].metadata;
   return new Document({
-    pageContent: pages.map((page) => page.pageContent).join("\n\n"),
+    // A single line break, not a blank line: the splitter cuts at blank lines first, and a page break usually falls
+    // inside a paragraph, often inside a sentence. Paragraph breaks within pages stay blank lines.
+    pageContent: pages.map((page) => page.pageContent).join("\n"),
     metadata: { ...metadata, pageStartLines: starts.join(",") },
   });
 }

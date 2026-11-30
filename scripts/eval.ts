@@ -20,7 +20,7 @@ import type { Document } from "@langchain/core/documents";
 import { loadConfig, SETTING_DEFAULTS } from "../src/config.js";
 import { BuiltinEmbeddings, closeBuiltinModels } from "../src/embeddings/builtin.js";
 import { DEFAULT_BUILTIN_EMBEDDING_MODEL } from "../src/embeddings/models.js";
-import { splitDocumentsInProcess } from "../src/ingestion/chunking.js";
+import { chunkTitle, splitDocumentsInProcess } from "../src/ingestion/chunking.js";
 import { loadFileDocuments, sourceTypeForExtension } from "../src/ingestion/pipeline.js";
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -30,6 +30,11 @@ import { loadFileDocuments, sourceTypeForExtension } from "../src/ingestion/pipe
 // ---------------------------------------------------------------------------------------------------------------
 export function embeddedTextForChunk(chunk: Document): string {
   return chunk.pageContent;
+}
+
+/** The title the indexer embeds a chunk with (src/ingestion/chunking.ts chunkTitle); `--no-titles` leaves it out. */
+export function embeddedTitleForChunk(chunk: Document): string | undefined {
+  return process.argv.includes("--no-titles") ? undefined : chunkTitle(chunk.metadata);
 }
 
 type Expectation = { file: string; contains: string; page?: number; slide?: number; sheet?: string; section?: string };
@@ -162,7 +167,7 @@ async function main(): Promise<void> {
     .sort();
   const fileStatus: Array<{ file: string; status: "ok" | "unsupported" | "failed"; documents: number; chunks: number; error?: string }> = [];
   const loadedTextByFile = new Map<string, string[]>();
-  const chunkRecords: Array<Omit<Chunk, "vector"> & { embedText: string }> = [];
+  const chunkRecords: Array<Omit<Chunk, "vector"> & { embedText: string; embedTitle?: string }> = [];
 
   for (const file of fileNames) {
     const extension = path.extname(file).toLowerCase();
@@ -184,6 +189,7 @@ async function main(): Promise<void> {
           text: chunk.pageContent,
           metadata: chunk.metadata as Record<string, unknown>,
           embedText: embeddedTextForChunk(chunk),
+          embedTitle: embeddedTitleForChunk(chunk),
         });
       }
       fileStatus.push({ file, status: "ok", documents: documents.length, chunks: chunks.length });
@@ -201,7 +207,12 @@ async function main(): Promise<void> {
   });
   console.log(`Corpus: ${fileNames.length} files, ${chunkRecords.length} chunks (chunkSize ${chunkSize}, overlap ${chunkOverlap}); k ${k}, threshold ${threshold}`);
   const started = Date.now();
-  const vectors = chunkRecords.length === 0 ? [] : await embeddings.embedDocuments(chunkRecords.map((c) => c.embedText));
+  // The same call the indexer makes (titles in the model's title slot), in batches like embedDocuments.
+  const vectors: number[][] = [];
+  for (let start = 0; start < chunkRecords.length; start += 8) {
+    const batch = chunkRecords.slice(start, start + 8).map((c) => ({ text: c.embedText, title: c.embedTitle }));
+    vectors.push(...await embeddings.embedTitledDocumentBatch(batch));
+  }
   const chunks: Chunk[] = chunkRecords.map((c, i) => ({ file: c.file, sourcePath: c.sourcePath, text: c.text, metadata: c.metadata, vector: vectors[i] }));
   console.log(`Embedded ${chunks.length} chunks in ${((Date.now() - started) / 1000).toFixed(1)} s; embedding ${questions.length} questions...`);
 

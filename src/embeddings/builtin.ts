@@ -292,7 +292,8 @@ export class BuiltinEmbeddings extends Embeddings {
       { provider: "builtin", model: spec.id, serviceId: null },
       () => new EmbeddingScheduler(async (texts, kind) => {
         const model = await loadOnce(spec, cacheDir, loader, loadOptions);
-        const prefix = kind === "query" ? spec.queryPrefix : spec.documentPrefix;
+        // Documents arrive with their prompt (embedDocumentBatch adds it, with a title when there is one).
+        const prefix = kind === "query" ? spec.queryPrefix : "";
         const vectors = await model.embed(texts.map((text) => `${prefix}${text}`), { priority: kind });
         return vectors.map(normalizeVector);
       }, { exclusive: true }),
@@ -311,9 +312,17 @@ export class BuiltinEmbeddings extends Embeddings {
 
   /** One document batch, queued by job (round-robin between jobs); `signal` takes it out of the queue. */
   async embedDocumentBatch(texts: string[], options: DocumentRequestOptions = {}): Promise<number[][]> {
+    return this.embedTitledDocumentBatch(texts.map((text) => ({ text })), options);
+  }
+
+  /**
+   * One document batch with titles: the model's document prompt carries each title (EmbeddingGemma:
+   * "title: <title> | text: <text>", "title: none" without one).
+   */
+  async embedTitledDocumentBatch(documents: EmbeddingDocument[], options: DocumentRequestOptions = {}): Promise<number[][]> {
     // A cancelled job stops waiting for a first load or download at once (the load itself goes on for others).
     await abortable(loadOnce(this.spec, this.cacheDir, this.loader, this.loadOptions), options.signal);
-    return this.scheduler().embedDocuments(texts, options);
+    return this.scheduler().embedDocuments(documents.map((document) => builtinDocumentInput(this.spec, document)), options);
   }
 
   /**
@@ -337,4 +346,17 @@ export class BuiltinEmbeddings extends Embeddings {
       queueTimeout,
     });
   }
+}
+
+/** A text to embed as a document, with the title it is about (a file name and section) when there is one. */
+export type EmbeddingDocument = { text: string; title?: string };
+
+/** The model's document prompt with the title in its title slot (when the prompt has one), then the text. */
+export function builtinDocumentInput(spec: Pick<BuiltinEmbeddingModelSpec, "documentPrefix">, document: EmbeddingDocument): string {
+  // A "|" or a line break in a title would end the title slot early.
+  const title = document.title?.replace(/[|\s]+/g, " ").trim();
+  const prefix = title && spec.documentPrefix.includes("title: none")
+    ? spec.documentPrefix.replace("title: none", `title: ${title}`)
+    : spec.documentPrefix;
+  return `${prefix}${document.text}`;
 }

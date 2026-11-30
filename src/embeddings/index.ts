@@ -194,6 +194,21 @@ export async function embedDocumentBatch(
 }
 
 /**
+ * Like embedDocumentBatch, for chunks with a title (file name and section, see chunkTitle): the built-in model puts
+ * it in its prompt's title slot, other models get it as the first line. The stored chunk text has no title.
+ */
+export async function embedTitledDocumentBatch(
+  embeddings: Embeddings,
+  documents: Array<{ text: string; title?: string }>,
+  options: DocumentRequestOptions = {},
+): Promise<number[][]> {
+  if (embeddings instanceof BuiltinEmbeddings || embeddings instanceof OpenAICompatibleEmbeddings) {
+    return embeddings.embedTitledDocumentBatch(documents, options);
+  }
+  return embeddings.embedDocuments(documents.map(({ text, title }) => (title ? `${title}\n\n${text}` : text)));
+}
+
+/**
  * How many document batches one index job may have in flight: an external service's maxParallelRequests (live),
  * 1 for the built-in model (it runs one call at a time anyway). The scheduler still enforces the service's limit
  * across all jobs; this only lets a single job use what the service allows.

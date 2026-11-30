@@ -23,10 +23,10 @@ import type {
 } from "../collections/types.js";
 import type { DistanceMetric } from "../config.js";
 import { hashSourceFile } from "../ingestion/pipeline.js";
-import { INDEX_FORMAT_VERSION, indexFormatFingerprint } from "../ingestion/chunking.js";
+import { chunkTitle, INDEX_FORMAT_VERSION, indexFormatFingerprint } from "../ingestion/chunking.js";
 import { decideIndexMode, groupReusableFiles, normalizeEmbeddingEndpoint, type ReusableFile } from "./incremental.js";
 import type { ResolvedConfig } from "../config.js";
-import { connectionForTarget, documentCallsAtOnce, documentEmbeddingBatchSize, embedDocumentBatch, getEmbeddings, type EmbeddingTarget } from "../embeddings/index.js";
+import { connectionForTarget, documentCallsAtOnce, documentEmbeddingBatchSize, embedTitledDocumentBatch, getEmbeddings, type EmbeddingTarget } from "../embeddings/index.js";
 import { emitOperationalLog, type OperationalLogSink } from "../observability/logger.js";
 import { Document } from "@langchain/core/documents";
 
@@ -669,7 +669,12 @@ export async function buildPhysicalCollection(input: {
         const group = toEmbed.slice(groupStart, groupStart + groupSize);
         // Through the model's scheduler: batches of concurrent jobs take turns, searches go first, and a cancelled
         // job's waiting batch leaves the queue.
-        const embedded = await embedDocumentBatch(embeddings, group.map((index) => slice[index]!.pageContent), { jobId: input.jobId, signal: sliceSignal });
+        // Each chunk is embedded with its title (file name, sheet, section); the stored text stays without it.
+        const embedded = await embedTitledDocumentBatch(
+          embeddings,
+          group.map((index) => ({ text: slice[index]!.pageContent, title: chunkTitle(slice[index]!.metadata) })),
+          { jobId: input.jobId, signal: sliceSignal },
+        );
         group.forEach((index, position) => {
           vectors[index] = embedded[position];
         });
