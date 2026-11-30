@@ -41,7 +41,7 @@ Build a frontend that uses the existing API contract correctly. The frontend mus
 17. Use `GET /v1/admin/audit-log` for persisted operations history. `collectionId` and `operation` filters can be repeated for multi-select UI state.
 18. Treat admin auth as cookie-based and always on. Call `GET /v1/admin/setup` on boot (`required: true` means there is no user yet: show the "create the first admin" form with the setup code from the server's log), then `GET /v1/admin/auth/session`; redirect `/admin/` to `/admin/login` when unauthenticated, and do not trust user-editable `x-tenant-id` / `x-user-id` on `/v1/admin/**`.
 19. Use `POST /v1/admin/auth/login` and `POST /v1/admin/auth/logout` for session lifecycle. Fetch `POST /v1/admin/auth/action-token` just in time before any mutating admin request except validation-only flows.
-20. Enforce the role matrix in the UI: `viewer` is read-only, `operator` can create/validate/update/reindex/cancel jobs and upload/delete documents (`manageDocuments`), and `admin` can additionally delete collections, delete jobs, bulk delete jobs, manage embedding services (`manageEmbeddingServices`), and manage chat services and the tenant's chat choice (`manageChatServices`).
+20. Enforce the role matrix in the UI: `viewer` is read-only, `operator` can create/validate/update/reindex/cancel jobs and upload/delete documents (`manageDocuments`), and `admin` can additionally delete collections, delete jobs, bulk delete jobs, manage embedding services (`manageEmbeddingServices`), manage chat services and the tenant's chat choice (`manageChatServices`), manage access keys (`manageAccessKeys`), manage users (`manageUsers`), and change the server settings (`manageSettings`).
 
 ## Canonical End-User RAG Workflow
 
@@ -126,7 +126,7 @@ Use the readiness payload to drive the UI:
 | `EMBEDDING_DIMENSION_MISMATCH` | `409` | The query embedding does not match the collection's index (`details.expectedDimensions`, `details.gotDimensions`) | Show that the collection needs a reindex |
 | `UNAVAILABLE_MODEL` | `422` | Admin create/reindex: the embedding model is not in the built-in catalog or not offered by the embedding service (`details.availableModels`) | Let the user pick another model |
 | `COLLECTION_STORAGE_INCONSISTENT` | `503` | Metadata says a physical collection exists, but storage does not; on a document delete, the search index could not be updated and nothing was deleted | Show backend inconsistency and escalate; a document delete can be retried |
-| `FILE_TOO_LARGE` | `413` | An uploaded file is larger than `uploads.maxFileSizeMb` | Tell the user the limit |
+| `FILE_TOO_LARGE` | `413` | An uploaded file is larger than `maxUploadFileSizeMb` (Settings > Uploads > Largest file) | Tell the user the limit |
 | `TOO_MANY_FILES` | `400` | More than 20 files in one upload request | Upload in batches of 20 |
 | `UNSUPPORTED_FILE` | `400` | No uploaded file has a supported type and a valid name (`details.rejected`) | Show the rejected files and their reasons |
 | `DOCUMENT_NOT_FOUND` | `404` | The document to delete does not exist | Refresh the file list |

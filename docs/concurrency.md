@@ -40,7 +40,7 @@ RAGStation serves many collections, tenants and users from one backend process, 
 
 **Re-indexing only redoes what changed.**
 - A re-index copies the chunks and vectors of unchanged files (same path and SHA-256) from the active version, and embeds only changed and new files.
-- If the embedding model, its service or that service's URL, the chunk settings, or the versions of the packages that read and split files changed, the job rebuilds everything and says why in its `fullReason`.
+- If the embedding model, its service or that service's URL, the chunk settings, the distance metric (`distance_metric_changed`), or the versions of the packages that read and split files changed, or the active index cannot be read, the job rebuilds everything and says why in its `fullReason`.
 - `mode: "full"` forces a full rebuild.
 
 ## Query and the LLM
@@ -50,7 +50,7 @@ Retrieval is RAGStation's own work and everything above applies to it. Answers (
 > RAGStation manages retrieval for many collections, users and jobs itself. Answer generation (query) runs on the LLM server you connect; that server decides how many answers are generated at once and how fast. RAGStation sends up to the chat service's `maxParallelRequests` requests at once, keeps the rest in its own queue and reports the wait (`generation_queued`, `generationQueueMs`). Waiting inside the LLM server is not visible to RAGStation and counts as `generationMs`.
 
 - Set each chat service's `maxParallelRequests` to what its LLM server really handles (for Ollama `OLLAMA_NUM_PARALLEL`, for a cloud API its concurrency limit). The default is 1: extra answers wait in RAGStation's queue, where the wait is visible and bounded by *Longest wait in a queue*.
-- A higher value than the LLM server handles does not make answers faster; it only moves the waiting into the LLM server, where RAGStation cannot see it, and the request is then bounded only by `collectionDefaults.timeoutMs`.
+- A higher value than the LLM server handles does not make answers faster; it only moves the waiting into the LLM server, where RAGStation cannot see it, and the request is then bounded only by *Step timeout* (`stepTimeoutMs`, Settings > Load).
 - How fast answers come depends on the LLM server and its hardware; RAGStation does not promise it.
 - `GET /v1/admin/server-info` returns this statement as `generation.note`; `GET /v1/admin/runtime` → `generation` shows each chat service's answers in progress and waiting.
 

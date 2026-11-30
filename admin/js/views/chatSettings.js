@@ -181,9 +181,9 @@ export async function saveChatSettings() {
 
 export async function resetChatSettings() {
     const confirmed = await confirmDialog({
-        title: "Use the server default?",
-        message: "Query then uses the chat LLM set in the server settings, or answers are disabled when there is none.",
-        confirmLabel: "Use server default",
+        title: "Turn written answers off?",
+        message: "Query then returns 503 CHAT_NOT_CONFIGURED and apps show the matching passages. Retrieve keeps working.",
+        confirmLabel: "Turn answers off",
     });
     if (!confirmed) return;
     try {

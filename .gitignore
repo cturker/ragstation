@@ -11,7 +11,7 @@ data/*.sqlite
 .env.*
 !.env.example
 
-# Local onboarding secrets
+# Local files (load test output)
 .local/
 
 # OS generated files
@@ -33,7 +33,7 @@ graphify-out/
 # Built-in embedding models (downloaded on first use)
 models/
 
-# Local config backups written by onboarding
+# Local config backups (nothing writes them any more; kept in case old ones are around)
 config/*.bak
 
 # Uploaded documents and private test documents

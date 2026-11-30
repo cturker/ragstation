@@ -20,14 +20,14 @@ There is no config file. Every setting has a default, so a fresh server runs wit
 
 Docker-only variables, read by `docker-compose.yml`: `BACKEND_HOST_PORT` (default `3010`) and `CHROMA_HOST_PORT` (default `8000`).
 
-An empty variable counts as unset. A path inside the project may be relative; it is resolved from the project root.
+An empty variable counts as unset. A relative path is resolved from the folder the server starts in (the project root for the npm scripts).
 
 Where `.env` is read:
 
-- **Docker**: the `.env` next to `docker-compose.yml`. [.env.example](../.env.example) lists the variables; copy it to `.env`, fill in what you need and run `docker compose up -d` again. Inside a container, `localhost` is the container itself: use `host.docker.internal` for services running on your computer.
+- **Docker**: the `.env` next to `docker-compose.yml`. [.env.example](../.env.example) lists the variables; copy it to `.env`, fill in what you need and run `docker compose up -d` again. Only `RAG_EMBEDDING_BUILTIN_THREADS`, `RAG_SAMPLE_COLLECTION` and the two host ports reach the server this way; `docker-compose.yml` sets `RAG_CHROMA_URL` itself, and `RAG_PORT`, `RAG_REGISTRY_PATH` and `RAG_EMBEDDING_CACHE_DIR` in `.env` are ignored under Docker. Inside a container, `localhost` is the container itself: use `host.docker.internal` for services running on your computer.
 - **Without Docker**: `npm run dev`, `npm start`, `npm run index` and `npm run admin:reset-password` read a `.env` in the project folder (`--env-file-if-exists=.env`, Node 22.9 or newer). Without a `.env` file the defaults are used.
 
-`RAG_EMBEDDING_BUILTIN_THREADS` sets how many CPU threads the built-in model uses for one inference call (onnxruntime intra-op threads). `0` means automatic: half of the available CPUs, at least 1 and at most 8 (6 on a 12-thread machine). In a container the CPU limit counts (cgroup v2 `cpu.max` or cgroup v1 `cpu.cfs_quota_us`/`cpu.cfs_period_us`, so `--cpus 2` gives 1 thread); without a limit, or on Windows and macOS, it is the machine's CPU count. Without a limit onnxruntime uses every core, which competes with the HTTP thread, the document parsing worker and Chroma. A number above 0 is used as given; it is read when the model starts, so a change needs a restart. The effective value is shown as `threads` in `GET /v1/admin/runtime` and as `builtinThreads` in `GET /v1/admin/server-info`. It has no effect on external (`openai-compatible`) embedding services.
+`RAG_EMBEDDING_BUILTIN_THREADS` sets how many CPU threads the built-in model uses for one inference call (onnxruntime intra-op threads). `0` means automatic (values up to 256 are accepted, a higher one stops the server): half of the available CPUs, at least 1 and at most 8 (6 on a 12-thread machine). In a container the CPU limit counts (cgroup v2 `cpu.max` or cgroup v1 `cpu.cfs_quota_us`/`cpu.cfs_period_us`, so `--cpus 2` gives 1 thread); without a limit, or on Windows and macOS, it is the machine's CPU count. Without a limit onnxruntime uses every core, which competes with the HTTP thread, the document parsing worker and Chroma. A number above 0 is used as given; it is read when the model starts, so a change needs a restart. The effective value is shown as `threads` in `GET /v1/admin/runtime` and as `builtinThreads` in `GET /v1/admin/server-info`. It has no effect on external (`openai-compatible`) embedding services.
 
 ## Everything else: the admin panel
 
@@ -117,4 +117,4 @@ The `.local/*.secret` files (chat and embedding API keys, session secret) are no
 
 ## Running on another machine
 
-Paths inside the project are stored relative to the project root, so you can clone or move the repo anywhere and run it from the project root. The registry stores no paths: each collection's uploaded documents are in `data/collections/<collection id>`, worked out from the id. To move a server, copy `data/` (registry and documents) and `models/`; users, settings, services and access keys travel inside the registry.
+The registry stores no paths, so you can clone or move the repo anywhere and run it from the project root (relative machine paths from `.env` resolve from the folder the server starts in): each collection's uploaded documents are in `data/collections/<collection id>`, worked out from the id. To move a server, copy `data/` (registry and documents) and `models/`; users, settings, services and access keys travel inside the registry.

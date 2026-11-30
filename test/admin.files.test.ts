@@ -291,6 +291,36 @@ describe("collection files API", () => {
     assert.equal(otherTenant.status, 403);
   });
 
+  it("refuses chunk settings with an overlap not smaller than the chunk size, on create and on update", async () => {
+    await start();
+    const send = (method: string, url: string, body: Record<string, unknown>) => fetch(`${baseUrl}${url}`, {
+      method,
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body),
+    });
+
+    // Create: the default chunk size is filled in before the check.
+    const create = await send("POST", "/v1/admin/collections", { displayName: "Bad", chunkOverlap: runtimeConfig.collectionDefaults.chunkSize });
+    assert.equal(create.status, 400);
+    const createBody = await create.json() as any;
+    assert.equal(createBody.code, "INVALID_REQUEST_BODY");
+    assert.deepEqual(createBody.details.issues[0].path, ["chunkOverlap"]);
+
+    // Update: checked on the merged values, so a smaller chunk size alone can make the stored overlap too large.
+    const id = await createCollection({ displayName: "Good", chunkSize: 1000, chunkOverlap: 200 });
+    const both = await send("PATCH", `/v1/admin/collections/${id}`, { chunkSize: 100, chunkOverlap: 200 });
+    assert.equal(both.status, 400);
+    const sizeOnly = await send("PATCH", `/v1/admin/collections/${id}`, { chunkSize: 200 });
+    assert.equal(sizeOnly.status, 400);
+    assert.equal((await sizeOnly.json() as any).code, "INVALID_REQUEST_BODY");
+    const stored = await registry.getVisibleCollection({ tenantId: "default", userId: "local-dev", requestId: "r" }, id);
+    assert.equal(stored?.chunkSize, 1000);
+    assert.equal(stored?.chunkOverlap, 200);
+
+    const ok = await send("PATCH", `/v1/admin/collections/${id}`, { chunkSize: 300 });
+    assert.equal(ok.status, 200);
+  });
+
   it("deletes a collection's folder with it, and only that folder", async () => {
     await start();
     const id = await createCollection();

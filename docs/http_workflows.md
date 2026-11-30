@@ -9,27 +9,54 @@ $BASE_URL = "http://localhost:3010"
 $TENANT_ID = "default"
 $USER_ID = "frontend-user"
 $REQUEST_ID = [guid]::NewGuid().ToString()
-$COOKIE_JAR = Join-Path $env:TEMP "rag-admin-cookie.txt"
+$PUBLIC_HEADERS = @{ "x-tenant-id" = $TENANT_ID; "x-user-id" = $USER_ID; "x-request-id" = $REQUEST_ID }
+
+# Send text to native programs (curl.exe) as UTF-8.
+$OutputEncoding = [Text.UTF8Encoding]::new($false)
+
+# Send a JSON body (built by the caller with a hashtable) as UTF-8 bytes. -SignedIn sends the session
+# from "Log in" below ($ADMIN); -Token sends an action token ("Mint a signed action token").
+function Send-Json {
+  param($Method, $Url, $Data = $null, $Headers = @{}, [switch]$SignedIn, $Token = $null)
+  $p = @{ Method = $Method; Uri = $Url; Headers = $Headers.Clone() }
+  if ($SignedIn) { $p.WebSession = $ADMIN }
+  if ($Token) { $p.Headers["x-admin-action-token"] = $Token }
+  if ($null -ne $Data) {
+    $p.ContentType = "application/json; charset=utf-8"
+    $p.Body = [Text.Encoding]::UTF8.GetBytes(($Data | ConvertTo-Json -Depth 10 -Compress))
+  }
+  Invoke-RestMethod @p
+}
+
+# Mint a single-use action token for one method + path (the path without a query string).
+function New-ActionToken($Method, $Path) {
+  (Send-Json POST "$BASE_URL/v1/admin/auth/action-token" @{ method = $Method; path = $Path } -SignedIn).actionToken
+}
 ```
 
+The examples are written for Windows PowerShell 5.1 and PowerShell 7. JSON bodies are not passed to `curl.exe` inline, because PowerShell drops the double quotes inside native-program arguments (the server would get invalid JSON and answer `400`); they are built with `ConvertTo-Json` and sent with `Invoke-RestMethod`, or piped to `curl.exe` on stdin (`--data-binary "@-"`) where the status line and headers matter. Requests without a body use `curl.exe` or `Invoke-RestMethod` directly. Windows PowerShell 5.1 cannot upload files with `Invoke-RestMethod`, so only the upload uses `curl.exe` with the session cookie. Admin examples need the sign-in of section 2 first (it creates `$ADMIN`).
+
 ## 0. System Readiness Diagnostics
+
+With *Public API needs an access key* on (the default), an anonymous `/ready` answers only `{ status, ready, message }`. The fields below need an admin session (or the setting turned off). The examples send the session.
 
 ### Summary readiness
 
 ```powershell
-curl.exe -s "$BASE_URL/ready"
+Invoke-RestMethod -WebSession $ADMIN "$BASE_URL/ready"
 ```
 
 ### Full readiness details
 
 ```powershell
-curl.exe -s "$BASE_URL/ready?details=true"
+Invoke-RestMethod -WebSession $ADMIN "$BASE_URL/ready?details=true"
 ```
 
 ### Strict readiness for deployment checks
 
 ```powershell
-curl.exe -i "$BASE_URL/ready?details=true&strict=true"
+# A probe is anonymous: the overall state only, 503 when not ready.
+curl.exe -i "$BASE_URL/ready?strict=true"
 ```
 
 Use `/ready` for environment or deployment diagnostics. For collection-specific UI behavior, use `GET /v1/rag/collections/:collectionId/ready`.
@@ -83,14 +110,9 @@ Important:
 ### Retrieve evidence only
 
 ```powershell
-curl.exe -s `
-  -X POST `
-  -H "content-type: application/json" `
-  -H "x-tenant-id: $TENANT_ID" `
-  -H "x-user-id: $USER_ID" `
-  -H "x-request-id: $REQUEST_ID" `
-  -d '{"question":"What rulings exist on this topic?","k":5}' `
-  "$BASE_URL/v1/rag/collections/$COLLECTION_ID/retrieve"
+Send-Json POST "$BASE_URL/v1/rag/collections/$COLLECTION_ID/retrieve" `
+  @{ question = "What rulings exist on this topic?"; k = 5 } `
+  -Headers $PUBLIC_HEADERS
 ```
 
 The response JSON includes the effective `embeddingProvider` and `embeddingModel` used for retrieval (always the pair the collection's active index was built with), and `timings` (where the time went).
@@ -98,12 +120,12 @@ The response JSON includes the effective `embeddingProvider` and `embeddingModel
 To follow the request while it runs, ask for the stage stream (`-N` turns off curl's buffering):
 
 ```powershell
-curl.exe -s -N `
+@{ question = "What rulings exist on this topic?" } | ConvertTo-Json -Compress | curl.exe -s -N `
   -X POST `
   -H "content-type: application/json" `
   -H "accept: text/event-stream" `
   -H "x-tenant-id: $TENANT_ID" `
-  -d '{"question":"What rulings exist on this topic?"}' `
+  --data-binary "@-" `
   "$BASE_URL/v1/rag/collections/$COLLECTION_ID/retrieve"
 ```
 
@@ -126,7 +148,7 @@ data: {"question":"What rulings exist on this topic?", ... ,"timings":{"queueMs"
 To see what the server is busy with (embedding queues, index jobs, slots in use):
 
 ```powershell
-curl.exe -s "$BASE_URL/v1/admin/runtime"
+Invoke-RestMethod -WebSession $ADMIN "$BASE_URL/v1/admin/runtime"
 ```
 
 Embedding-specific failures (also possible on `/query`):
@@ -139,21 +161,16 @@ Embedding-specific failures (also possible on `/query`):
 ### Ask a grounded question
 
 ```powershell
-curl.exe -s `
-  -X POST `
-  -H "content-type: application/json" `
-  -H "x-tenant-id: $TENANT_ID" `
-  -H "x-user-id: $USER_ID" `
-  -H "x-request-id: $REQUEST_ID" `
-  -d '{"question":"Does withholding tax apply in this case?"}' `
-  "$BASE_URL/v1/rag/collections/$COLLECTION_ID/query"
+Send-Json POST "$BASE_URL/v1/rag/collections/$COLLECTION_ID/query" `
+  @{ question = "Does withholding tax apply in this case?" } `
+  -Headers $PUBLIC_HEADERS
 ```
 
 The response JSON includes the effective `embeddingProvider` / `embeddingModel` used for retrieval and the `chatModel` / `chatServiceId` that generated the answer.
 
 This endpoint needs the optional chat LLM (any OpenAI-compatible chat completions API): the tenant's choice ([Choose the chat LLM for /query](#choose-the-chat-llm-for-query)); without one it returns `503 CHAT_NOT_CONFIGURED`. Chat-specific failures:
 
-- `503 CHAT_NOT_CONFIGURED`: the tenant has no chat LLM (retrieve-only), or the chat service it chose no longer exists. Returned before body validation and collection lookup, without `Retry-After`. Use `/retrieve` instead.
+- `503 CHAT_NOT_CONFIGURED`: the tenant has no chat LLM (retrieve-only), or the chat service it chose no longer exists. Checked after the body validation and the collection lookup (so `400`, `403` and `404` come first), without `Retry-After`. Use `/retrieve` instead.
 - `503 CHAT_PROVIDER_UNREACHABLE`: the chat API cannot be reached.
 - `502 CHAT_PROVIDER_ERROR`: the chat API returned an HTTP error (bad key, unknown model, 429, 5xx); see `details.upstreamStatus` and `details.providerMessage`.
 
@@ -161,62 +178,52 @@ This endpoint needs the optional chat LLM (any OpenAI-compatible chat completion
 
 Sign-in is always on: the admin shell and `/v1/admin/**` routes require a session cookie, and protected mutations also require `x-admin-action-token`. There is no header-based fallback.
 
-The admin examples below keep `x-tenant-id` and `x-user-id` visible out of habit; `/v1/admin/**` ignores caller-supplied tenant/user headers and derives both values from the session.
+`/v1/admin/**` ignores caller-supplied tenant/user headers and derives both values from the session, so the admin examples send none. The sign-in (setup or login) keeps the session cookie in `$ADMIN`; every admin example sends it with `-WebSession $ADMIN` (through `Send-Json -SignedIn`).
 
 ### Create the first admin (new server)
 
 While the server has no user it prints a one-time setup code to its log (`docker compose logs backend`).
 
 ```powershell
-curl.exe -s "$BASE_URL/v1/admin/setup"        # {"required":true}
+Invoke-RestMethod "$BASE_URL/v1/admin/setup"        # required : True
 
-curl.exe -i `
-  -c "$COOKIE_JAR" `
-  -X POST `
-  -H "content-type: application/json" `
-  -d '{"setupCode":"<code from the log>","username":"owner","password":"a password of 12 or more characters"}' `
-  "$BASE_URL/v1/admin/setup"
+$json = @{
+  setupCode = "<code from the log>"
+  username  = "owner"
+  password  = "a password of 12 or more characters"
+} | ConvertTo-Json -Compress
+Invoke-RestMethod -Method Post -Uri "$BASE_URL/v1/admin/setup" -SessionVariable ADMIN `
+  -ContentType "application/json; charset=utf-8" -Body ([Text.Encoding]::UTF8.GetBytes($json))
 ```
 
-`201` signs the new admin in (cookie saved in `$COOKIE_JAR`). `403 SETUP_CODE_INVALID` for a wrong code, `409 SETUP_DONE` once a user exists. Later users are added by admins with `POST /v1/admin/users`, see [admin_api_endpoints.md](./admin_api_endpoints.md#first-admin-and-users).
+`201` signs the new admin in (the cookie is kept in `$ADMIN`). `403 SETUP_CODE_INVALID` for a wrong code, `409 SETUP_DONE` once a user exists. Later users are added by admins with `POST /v1/admin/users`, see [admin_api_endpoints.md](./admin_api_endpoints.md#first-admin-and-users).
 
 ### Log in
 
 ```powershell
-curl.exe -i `
-  -c "$COOKIE_JAR" `
-  -X POST `
-  -H "content-type: application/json" `
-  -d '{"username":"owner","password":"your-password"}' `
-  "$BASE_URL/v1/admin/auth/login"
+$json = @{ username = "owner"; password = "your-password" } | ConvertTo-Json -Compress
+Invoke-RestMethod -Method Post -Uri "$BASE_URL/v1/admin/auth/login" -SessionVariable ADMIN `
+  -ContentType "application/json; charset=utf-8" -Body ([Text.Encoding]::UTF8.GetBytes($json))
 ```
 
 ### Inspect current admin session
 
 ```powershell
-curl.exe -s `
-  -b "$COOKIE_JAR" `
-  "$BASE_URL/v1/admin/auth/session"
+Invoke-RestMethod -WebSession $ADMIN "$BASE_URL/v1/admin/auth/session"
 ```
 
 ### Mint a signed action token for one mutating route
 
 ```powershell
-$ACTION_TOKEN_RESPONSE = curl.exe -s `
-  -b "$COOKIE_JAR" `
-  -X POST `
-  -H "content-type: application/json" `
-  -d '{"method":"POST","path":"/v1/admin/collections/example/reindex"}' `
-  "$BASE_URL/v1/admin/auth/action-token"
+$ACTION_TOKEN = New-ActionToken POST "/v1/admin/collections/example/reindex"
 ```
+
+The token is bound to that method and path and works once; send it as the `x-admin-action-token` header (`Send-Json ... -Token $ACTION_TOKEN`). The examples below mint one just before each mutating call.
 
 ### Log out
 
 ```powershell
-curl.exe -i `
-  -b "$COOKIE_JAR" `
-  -X POST `
-  "$BASE_URL/v1/admin/auth/logout"
+Invoke-RestMethod -Method Post -WebSession $ADMIN "$BASE_URL/v1/admin/auth/logout"
 ```
 
 ### Read and change server settings
@@ -224,22 +231,12 @@ curl.exe -i `
 Everyone signed in reads the settings; admins change them (capability `manageSettings`, action token). Send only what changed; `null` goes back to the default.
 
 ```powershell
-curl.exe -s -b "$COOKIE_JAR" "$BASE_URL/v1/admin/settings"
+Invoke-RestMethod -WebSession $ADMIN "$BASE_URL/v1/admin/settings"
 
-$ACTION_TOKEN = ((curl.exe -s `
-  -b "$COOKIE_JAR" `
-  -X POST `
-  -H "content-type: application/json" `
-  -d '{"method":"PUT","path":"/v1/admin/settings"}' `
-  "$BASE_URL/v1/admin/auth/action-token" | ConvertFrom-Json).actionToken)
-
-curl.exe -s `
-  -b "$COOKIE_JAR" `
-  -X PUT `
-  -H "content-type: application/json" `
-  -H "x-admin-action-token: $ACTION_TOKEN" `
-  -d '{"values":{"rateLimitPerMinute":120,"publicBaseUrl":"https://rag.example.com"}}' `
-  "$BASE_URL/v1/admin/settings"
+$ACTION_TOKEN = New-ActionToken PUT "/v1/admin/settings"
+Send-Json PUT "$BASE_URL/v1/admin/settings" `
+  @{ values = @{ rateLimitPerMinute = 120; publicBaseUrl = "https://rag.example.com" } } `
+  -SignedIn -Token $ACTION_TOKEN
 ```
 
 The change applies at once. `400 INVALID_REQUEST_BODY` with `details.issues` (`{ key, message }`) when a value is out of range or the chunk overlap is not smaller than the chunk size; nothing is saved then.
@@ -249,12 +246,7 @@ The change applies at once. `400 INVALID_REQUEST_BODY` with `details.issues` (`{
 ### Inspect backend defaults for the create form
 
 ```powershell
-curl.exe -s `
-  -b "$COOKIE_JAR" `
-  -H "x-tenant-id: $TENANT_ID" `
-  -H "x-user-id: $USER_ID" `
-  -H "x-request-id: $REQUEST_ID" `
-  "$BASE_URL/v1/admin/config/defaults"
+Invoke-RestMethod -WebSession $ADMIN "$BASE_URL/v1/admin/config/defaults"
 ```
 
 Use this response to show the backend defaults in the create form before the user saves anything. It has no chat block: each tenant chooses its chat LLM with `PUT /v1/admin/chat-settings`, which is not part of the collection form. The values are the *New collections* settings (`GET /v1/admin/settings`).
@@ -262,12 +254,7 @@ Use this response to show the backend defaults in the create form before the use
 ### Inspect model discovery for the create form
 
 ```powershell
-curl.exe -s `
-  -b "$COOKIE_JAR" `
-  -H "x-tenant-id: $TENANT_ID" `
-  -H "x-user-id: $USER_ID" `
-  -H "x-request-id: $REQUEST_ID" `
-  "$BASE_URL/v1/admin/models"
+Invoke-RestMethod -WebSession $ADMIN "$BASE_URL/v1/admin/models"
 ```
 
 Use this response to populate the embedding provider select and the embedding model autocomplete or datalist suggestions while still allowing free text input. The shape is `{ default: { provider, model, serviceId? }, providers: { builtin: { models, cacheDir } }, embeddingServices: [{ id, name, reachable, authOk, models, error? }], defaultEmbeddingServiceId, chatServices }`: built-in models come from a fixed catalog, each embedding service's models from its own `GET /models`. Collections have no chat model field.
@@ -275,42 +262,26 @@ Use this response to populate the embedding provider select and the embedding mo
 ### Create a collection
 
 ```powershell
-$ACTION_TOKEN = ((curl.exe -s `
-  -b "$COOKIE_JAR" `
-  -X POST `
-  -H "content-type: application/json" `
-  -d '{"method":"POST","path":"/v1/admin/collections"}' `
-  "$BASE_URL/v1/admin/auth/action-token" | ConvertFrom-Json).actionToken)
-
-curl.exe -s `
-  -b "$COOKIE_JAR" `
-  -X POST `
-  -H "content-type: application/json" `
-  -H "x-admin-action-token: $ACTION_TOKEN" `
-  -H "x-tenant-id: $TENANT_ID" `
-  -H "x-user-id: $USER_ID" `
-  -H "x-request-id: $REQUEST_ID" `
-  -d '{"displayName":"Example Collection"}' `
-  "$BASE_URL/v1/admin/collections"
+$ACTION_TOKEN = New-ActionToken POST "/v1/admin/collections"
+Send-Json POST "$BASE_URL/v1/admin/collections" `
+  @{ displayName = "Example Collection" } `
+  -SignedIn -Token $ACTION_TOKEN
 ```
 
 The collection gets its own folder, and you add its documents with the files endpoints (see "Upload documents to a collection" below). A request cannot give a folder: `sourcePath` returns `400 INVALID_REQUEST_BODY`.
 
-Omitted `embeddingProvider` / `embeddingModel` mean the built-in model (`modelDefaults` in `GET /v1/admin/config/defaults`). To use another provider, send for example `"embeddingProvider":"openai-compatible","embeddingModel":"bge-m3"` (an `openai-compatible` collection needs an explicit model). The create preflight never downloads or embeds; it can fail with `422 UNAVAILABLE_MODEL`, `422 EMBEDDING_PROVIDER_NOT_CONFIGURED`, or `503 EMBEDDING_PROVIDER_UNREACHABLE`, and then creates nothing.
+Omitted `embeddingProvider` / `embeddingModel` mean the built-in model (`modelDefaults` in `GET /v1/admin/config/defaults`). To use another provider, send for example `"embeddingProvider":"openai-compatible","embeddingServiceId":"<service-id>","embeddingModel":"bge-m3"` (an `openai-compatible` collection needs an explicit model; the service id comes from `GET /v1/admin/embedding-services`). Without `embeddingServiceId` the request only works when the tenant has exactly one embedding service (none: `422 EMBEDDING_PROVIDER_NOT_CONFIGURED`, several: `400`). The create preflight never downloads or embeds; it can fail with `422 UNAVAILABLE_MODEL`, `422 EMBEDDING_PROVIDER_NOT_CONFIGURED`, or `503 EMBEDDING_PROVIDER_UNREACHABLE`, and then creates nothing.
 
 ### Validate before saving or reindexing
 
 ```powershell
-curl.exe -s `
-  -b "$COOKIE_JAR" `
-  -X POST `
-  -H "content-type: application/json" `
-  -H "x-tenant-id: $TENANT_ID" `
-  -H "x-user-id: $USER_ID" `
-  -H "x-request-id: $REQUEST_ID" `
-  -d '{"chunkSize":512,"chunkOverlap":64,"embeddingProvider":"openai-compatible","embeddingModel":"bge-m3"}' `
-  "$BASE_URL/v1/admin/collections/$COLLECTION_ID/validate"
+# The service id comes from GET /v1/admin/embedding-services.
+Send-Json POST "$BASE_URL/v1/admin/collections/$COLLECTION_ID/validate" `
+  @{ chunkSize = 512; chunkOverlap = 64; embeddingProvider = "openai-compatible"; embeddingServiceId = "<service-id>"; embeddingModel = "bge-m3" } `
+  -SignedIn
 ```
+
+Validation needs the session but no action token.
 
 Interpretation:
 
@@ -320,34 +291,17 @@ Interpretation:
 ### Save a patch
 
 ```powershell
-$ACTION_TOKEN = ((curl.exe -s `
-  -b "$COOKIE_JAR" `
-  -X POST `
-  -H "content-type: application/json" `
-  -d "{""method"":""PATCH"",""path"":""/v1/admin/collections/$COLLECTION_ID""}" `
-  "$BASE_URL/v1/admin/auth/action-token" | ConvertFrom-Json).actionToken)
-
-curl.exe -s `
-  -b "$COOKIE_JAR" `
-  -X PATCH `
-  -H "content-type: application/json" `
-  -H "x-admin-action-token: $ACTION_TOKEN" `
-  -H "x-tenant-id: $TENANT_ID" `
-  -H "x-user-id: $USER_ID" `
-  -H "x-request-id: $REQUEST_ID" `
-  -d '{"retrievalK":8,"retrievalDistanceThreshold":0.35}' `
-  "$BASE_URL/v1/admin/collections/$COLLECTION_ID"
+$PATCH_PATH = "/v1/admin/collections/$COLLECTION_ID"
+$ACTION_TOKEN = New-ActionToken PATCH $PATCH_PATH
+Send-Json PATCH "$BASE_URL$PATCH_PATH" `
+  @{ retrievalK = 8; retrievalDistanceThreshold = 0.35 } `
+  -SignedIn -Token $ACTION_TOKEN
 ```
 
 ### Inspect physical collection lifecycle visibility
 
 ```powershell
-curl.exe -s `
-  -b "$COOKIE_JAR" `
-  -H "x-tenant-id: $TENANT_ID" `
-  -H "x-user-id: $USER_ID" `
-  -H "x-request-id: $REQUEST_ID" `
-  "$BASE_URL/v1/admin/collections/$COLLECTION_ID/physical-collections"
+Invoke-RestMethod -WebSession $ADMIN "$BASE_URL/v1/admin/collections/$COLLECTION_ID/physical-collections"
 ```
 
 Use this response to inspect which physical collection is currently active, which older rebuilds are waiting for cleanup, and whether any target build failed before activation.
@@ -357,19 +311,14 @@ Use this response to inspect which physical collection is currently active, whic
 Every collection has its own folder. Upload its documents as `multipart/form-data`, one `files` part per document (at most 20 per request). A file with an existing name replaces it.
 
 ```powershell
+# curl.exe takes the session cookie from $ADMIN (no JSON body here, so no quoting problem).
+$SESSION_COOKIE = $ADMIN.Cookies.GetCookies($BASE_URL)["rag_admin_session"].Value
 $UPLOAD_PATH = "/v1/admin/collections/$COLLECTION_ID/files"
-$ACTION_TOKEN = ((curl.exe -s `
-  -b "$COOKIE_JAR" `
-  -X POST `
-  -H "content-type: application/json" `
-  -d "{""method"":""POST"",""path"":""$UPLOAD_PATH""}" `
-  "$BASE_URL/v1/admin/auth/action-token" | ConvertFrom-Json).actionToken)
+$ACTION_TOKEN = New-ActionToken POST $UPLOAD_PATH
 
 curl.exe -s `
-  -b "$COOKIE_JAR" `
+  -b "rag_admin_session=$SESSION_COOKIE" `
   -H "x-admin-action-token: $ACTION_TOKEN" `
-  -H "x-tenant-id: $TENANT_ID" `
-  -H "x-user-id: $USER_ID" `
   -F "files=@handbook.pdf" `
   -F "files=@notes.md" `
   "$BASE_URL$UPLOAD_PATH"
@@ -384,11 +333,7 @@ Notes:
 ### List documents
 
 ```powershell
-curl.exe -s `
-  -b "$COOKIE_JAR" `
-  -H "x-tenant-id: $TENANT_ID" `
-  -H "x-user-id: $USER_ID" `
-  "$BASE_URL/v1/admin/collections/$COLLECTION_ID/files"
+Invoke-RestMethod -WebSession $ADMIN "$BASE_URL/v1/admin/collections/$COLLECTION_ID/files"
 ```
 
 Works for every collection.
@@ -398,20 +343,8 @@ Works for every collection.
 ```powershell
 $FILE_NAME = [uri]::EscapeDataString("notes.md")
 $DELETE_PATH = "/v1/admin/collections/$COLLECTION_ID/files/$FILE_NAME"
-$ACTION_TOKEN = ((curl.exe -s `
-  -b "$COOKIE_JAR" `
-  -X POST `
-  -H "content-type: application/json" `
-  -d "{""method"":""DELETE"",""path"":""$DELETE_PATH""}" `
-  "$BASE_URL/v1/admin/auth/action-token" | ConvertFrom-Json).actionToken)
-
-curl.exe -i `
-  -b "$COOKIE_JAR" `
-  -X DELETE `
-  -H "x-admin-action-token: $ACTION_TOKEN" `
-  -H "x-tenant-id: $TENANT_ID" `
-  -H "x-user-id: $USER_ID" `
-  "$BASE_URL$DELETE_PATH"
+$ACTION_TOKEN = New-ActionToken DELETE $DELETE_PATH
+Send-Json DELETE "$BASE_URL$DELETE_PATH" -SignedIn -Token $ACTION_TOKEN
 ```
 
 Success is `204 No Content`; an unknown name returns `404 DOCUMENT_NOT_FOUND`. The document's chunks are removed from the active index at once, so it leaves search results without a reindex. `503 COLLECTION_STORAGE_INCONSISTENT` means Chroma could not be updated and nothing was deleted.
@@ -421,20 +354,10 @@ Success is `204 No Content`; an unknown name returns `404 DOCUMENT_NOT_FOUND`. T
 Embedding services are connections to OpenAI-compatible embedding APIs (Ollama, OpenAI, LM Studio...). Adding one takes effect immediately, without a restart. Managing them needs the admin role.
 
 ```powershell
-$ACTION_TOKEN = ((curl.exe -s `
-  -b "$COOKIE_JAR" `
-  -X POST `
-  -H "content-type: application/json" `
-  -d '{"method":"POST","path":"/v1/admin/embedding-services"}' `
-  "$BASE_URL/v1/admin/auth/action-token" | ConvertFrom-Json).actionToken)
-
-curl.exe -s `
-  -b "$COOKIE_JAR" `
-  -X POST `
-  -H "content-type: application/json" `
-  -H "x-admin-action-token: $ACTION_TOKEN" `
-  -d '{"name":"Ollama","baseUrl":"http://host.docker.internal:11434/v1"}' `
-  "$BASE_URL/v1/admin/embedding-services"
+$ACTION_TOKEN = New-ActionToken POST "/v1/admin/embedding-services"
+Send-Json POST "$BASE_URL/v1/admin/embedding-services" `
+  @{ name = "Ollama"; baseUrl = "http://host.docker.internal:11434/v1" } `
+  -SignedIn -Token $ACTION_TOKEN
 ```
 
 Notes:
@@ -444,32 +367,26 @@ Notes:
 
 ### Choose the chat LLM for /query
 
-`/query` needs a chat LLM. Add a chat service, look at its models, then choose the service and model for the tenant. Every step takes effect at once, without a restart. Mint a token for each mutating call as above (`{"method":"POST","path":"/v1/admin/chat-services"}`, `{"method":"PUT","path":"/v1/admin/chat-settings"}`) and send it as `x-admin-action-token`; only the admin role may do this.
+`/query` needs a chat LLM. Add a chat service, look at its models, then choose the service and model for the tenant. Every step takes effect at once, without a restart. Every call sends the session; the mutating ones (steps 1 and 3) also send a token minted for their method and path (`POST /v1/admin/chat-services`, `PUT /v1/admin/chat-settings`) as `x-admin-action-token`. Listing the models (step 2) and reading the choice (step 4) need no token. Only the admin role may do this.
 
 ```powershell
 # 1. Add the chat service (an Ollama on the Docker host here; add "apiKey" for cloud APIs).
-$CHAT_SERVICE_ID = ((curl.exe -s `
-  -X POST `
-  -H "content-type: application/json" `
-  -d '{"name":"Ollama chat","baseUrl":"http://host.docker.internal:11434/v1"}' `
-  "$BASE_URL/v1/admin/chat-services" | ConvertFrom-Json).service.id)
+$ACTION_TOKEN = New-ActionToken POST "/v1/admin/chat-services"
+$CHAT_SERVICE_ID = (Send-Json POST "$BASE_URL/v1/admin/chat-services" `
+  @{ name = "Ollama chat"; baseUrl = "http://host.docker.internal:11434/v1" } `
+  -SignedIn -Token $ACTION_TOKEN).service.id
 
 # 2. List its models (a free GET /models; nothing is generated).
-curl.exe -s `
-  -X POST `
-  -H "content-type: application/json" `
-  -d "{`"serviceId`":`"$CHAT_SERVICE_ID`"}" `
-  "$BASE_URL/v1/admin/chat-services/test"
+Send-Json POST "$BASE_URL/v1/admin/chat-services/test" @{ serviceId = $CHAT_SERVICE_ID } -SignedIn
 
 # 3. Choose the service and a model for this tenant.
-curl.exe -s `
-  -X PUT `
-  -H "content-type: application/json" `
-  -d "{`"serviceId`":`"$CHAT_SERVICE_ID`",`"model`":`"gemma3:4b`"}" `
-  "$BASE_URL/v1/admin/chat-settings"
+$ACTION_TOKEN = New-ActionToken PUT "/v1/admin/chat-settings"
+Send-Json PUT "$BASE_URL/v1/admin/chat-settings" `
+  @{ serviceId = $CHAT_SERVICE_ID; model = "gemma3:4b" } `
+  -SignedIn -Token $ACTION_TOKEN
 
 # 4. Check it: source "tenant", status.code "CHAT_MODEL_AVAILABLE".
-curl.exe -s "$BASE_URL/v1/admin/chat-settings"
+Invoke-RestMethod -WebSession $ADMIN "$BASE_URL/v1/admin/chat-settings"
 ```
 
 Notes:
@@ -477,40 +394,23 @@ Notes:
 - `PUT /v1/admin/chat-settings` refuses a model the service does not list (`422 CHAT_MODEL_MISSING`, `details.availableModels`). If the service is down, the choice is still saved and `warnings` says why it cannot be used yet.
 - `DELETE /v1/admin/chat-settings` removes the choice: answers are off again (retrieve-only; `/query` returns `503 CHAT_NOT_CONFIGURED`).
 - `DELETE /v1/admin/chat-services/<id>` refuses the chosen service (`409 CHAT_SERVICE_IN_USE`).
-- Public clients see the result without the admin API: `GET /ready` (`queryEnabled`, `config.chatServiceId`) and `capabilities.query` in collection readiness, per tenant (`x-tenant-id`).
+- Public clients see the result without the admin API. An app with a collection access key reads `capabilities.query` from `GET /v1/rag/collections/<id>/ready` (`Authorization: Bearer $ACCESS_KEY`). Only with *Public API needs an access key* off do `GET /ready` (`queryEnabled`, `config.chatServiceId`) and the full collection readiness answer per tenant (`x-tenant-id`); with it on, an anonymous `GET /ready` returns only `status`, `ready` and `message`.
 
 ## 4. Reindex Flow
 
 ### Trigger reindex
 
 ```powershell
-$ACTION_TOKEN = ((curl.exe -s `
-  -b "$COOKIE_JAR" `
-  -X POST `
-  -H "content-type: application/json" `
-  -d "{""method"":""POST"",""path"":""/v1/admin/collections/$COLLECTION_ID/reindex""}" `
-  "$BASE_URL/v1/admin/auth/action-token" | ConvertFrom-Json).actionToken)
-
-curl.exe -i `
-  -b "$COOKIE_JAR" `
-  -X POST `
-  -H "x-admin-action-token: $ACTION_TOKEN" `
-  -H "x-tenant-id: $TENANT_ID" `
-  -H "x-user-id: $USER_ID" `
-  -H "x-request-id: $REQUEST_ID" `
-  "$BASE_URL/v1/admin/collections/$COLLECTION_ID/reindex"
+$REINDEX_PATH = "/v1/admin/collections/$COLLECTION_ID/reindex"
+$ACTION_TOKEN = New-ActionToken POST $REINDEX_PATH
+Send-Json POST "$BASE_URL$REINDEX_PATH" -SignedIn -Token $ACTION_TOKEN
 ```
 
-To rebuild everything instead of copying unchanged files from the active index, send a body:
+To rebuild everything instead of copying unchanged files from the active index, send a body (with a new token: a token works once):
 
 ```powershell
-curl.exe -i `
-  -b "$COOKIE_JAR" `
-  -X POST `
-  -H "content-type: application/json" `
-  -H "x-admin-action-token: $ACTION_TOKEN" `
-  -d "{""mode"":""full""}" `
-  "$BASE_URL/v1/admin/collections/$COLLECTION_ID/reindex"
+$ACTION_TOKEN = New-ActionToken POST $REINDEX_PATH
+Send-Json POST "$BASE_URL$REINDEX_PATH" @{ mode = "full" } -SignedIn -Token $ACTION_TOKEN
 ```
 
 Notes:
@@ -527,23 +427,13 @@ Notes:
 ```powershell
 $JOB_ID = "your-job-id"
 
-curl.exe -s `
-  -b "$COOKIE_JAR" `
-  -H "x-tenant-id: $TENANT_ID" `
-  -H "x-user-id: $USER_ID" `
-  -H "x-request-id: $REQUEST_ID" `
-  "$BASE_URL/v1/admin/jobs/$JOB_ID"
+Invoke-RestMethod -WebSession $ADMIN "$BASE_URL/v1/admin/jobs/$JOB_ID"
 ```
 
 ### Poll job event timeline
 
 ```powershell
-curl.exe -s `
-  -b "$COOKIE_JAR" `
-  -H "x-tenant-id: $TENANT_ID" `
-  -H "x-user-id: $USER_ID" `
-  -H "x-request-id: $REQUEST_ID" `
-  "$BASE_URL/v1/admin/jobs/$JOB_ID/events"
+Invoke-RestMethod -WebSession $ADMIN "$BASE_URL/v1/admin/jobs/$JOB_ID/events"
 ```
 
 Use this response for stage-aware progress UIs. `status` stays coarse; `stage`, `code`, and `details` explain what the job is doing now and what it has already completed.
@@ -551,12 +441,7 @@ Use this response for stage-aware progress UIs. `status` stays coarse; `stage`, 
 ### Poll job list
 
 ```powershell
-curl.exe -s `
-  -b "$COOKIE_JAR" `
-  -H "x-tenant-id: $TENANT_ID" `
-  -H "x-user-id: $USER_ID" `
-  -H "x-request-id: $REQUEST_ID" `
-  "$BASE_URL/v1/admin/jobs?collectionId=$COLLECTION_ID&status=queued,running&limit=10"
+Invoke-RestMethod -WebSession $ADMIN "$BASE_URL/v1/admin/jobs?collectionId=$COLLECTION_ID&status=queued,running&limit=10"
 ```
 
 Notes:
@@ -579,12 +464,7 @@ curl.exe -s `
 ### List newest-first history for one collection
 
 ```powershell
-curl.exe -s `
-  -b "$COOKIE_JAR" `
-  -H "x-tenant-id: $TENANT_ID" `
-  -H "x-user-id: $USER_ID" `
-  -H "x-request-id: $REQUEST_ID" `
-  "$BASE_URL/v1/admin/audit-log?collectionId=$COLLECTION_ID&limit=25"
+Invoke-RestMethod -WebSession $ADMIN "$BASE_URL/v1/admin/audit-log?collectionId=$COLLECTION_ID&limit=25"
 ```
 
 ### Filter audit history across multiple collections
@@ -592,23 +472,13 @@ curl.exe -s `
 ```powershell
 $COLLECTION_ID_2 = "another-collection-id"
 
-curl.exe -s `
-  -b "$COOKIE_JAR" `
-  -H "x-tenant-id: $TENANT_ID" `
-  -H "x-user-id: $USER_ID" `
-  -H "x-request-id: $REQUEST_ID" `
-  "$BASE_URL/v1/admin/audit-log?collectionId=$COLLECTION_ID&collectionId=$COLLECTION_ID_2&limit=25"
+Invoke-RestMethod -WebSession $ADMIN "$BASE_URL/v1/admin/audit-log?collectionId=$COLLECTION_ID&collectionId=$COLLECTION_ID_2&limit=25"
 ```
 
 ### Filter audit history across multiple operations
 
 ```powershell
-curl.exe -s `
-  -b "$COOKIE_JAR" `
-  -H "x-tenant-id: $TENANT_ID" `
-  -H "x-user-id: $USER_ID" `
-  -H "x-request-id: $REQUEST_ID" `
-  "$BASE_URL/v1/admin/audit-log?collectionId=$COLLECTION_ID&operation=query&operation=retrieve&limit=25"
+Invoke-RestMethod -WebSession $ADMIN "$BASE_URL/v1/admin/audit-log?collectionId=$COLLECTION_ID&operation=query&operation=retrieve&limit=25"
 ```
 
 Notes:
@@ -627,83 +497,48 @@ These mutations require the session cookie **and** a freshly minted `x-admin-act
 ### Cancel a queued or running job
 
 ```powershell
-$ACTION_TOKEN = ((curl.exe -s `
-  -b "$COOKIE_JAR" `
-  -X POST `
-  -H "content-type: application/json" `
-  -d "{""method"":""POST"",""path"":""/v1/admin/jobs/$JOB_ID/cancel""}" `
-  "$BASE_URL/v1/admin/auth/action-token" | ConvertFrom-Json).actionToken)
-
-curl.exe -i `
-  -b "$COOKIE_JAR" `
-  -X POST `
-  -H "x-admin-action-token: $ACTION_TOKEN" `
-  -H "x-tenant-id: $TENANT_ID" `
-  -H "x-user-id: $USER_ID" `
-  -H "x-request-id: $REQUEST_ID" `
-  "$BASE_URL/v1/admin/jobs/$JOB_ID/cancel"
+$CANCEL_PATH = "/v1/admin/jobs/$JOB_ID/cancel"
+$ACTION_TOKEN = New-ActionToken POST $CANCEL_PATH
+Send-Json POST "$BASE_URL$CANCEL_PATH" -SignedIn -Token $ACTION_TOKEN
 ```
 
 Expected result:
 
-- `204 No Content`
+- `204 No Content` (no output from `Invoke-RestMethod`)
 
 ### Delete a terminal job
 
 ```powershell
-$ACTION_TOKEN = ((curl.exe -s `
-  -b "$COOKIE_JAR" `
-  -X POST `
-  -H "content-type: application/json" `
-  -d "{""method"":""DELETE"",""path"":""/v1/admin/jobs/$JOB_ID""}" `
-  "$BASE_URL/v1/admin/auth/action-token" | ConvertFrom-Json).actionToken)
-
-curl.exe -i `
-  -b "$COOKIE_JAR" `
-  -X DELETE `
-  -H "x-admin-action-token: $ACTION_TOKEN" `
-  -H "x-tenant-id: $TENANT_ID" `
-  -H "x-user-id: $USER_ID" `
-  -H "x-request-id: $REQUEST_ID" `
-  "$BASE_URL/v1/admin/jobs/$JOB_ID"
+$JOB_PATH = "/v1/admin/jobs/$JOB_ID"
+$ACTION_TOKEN = New-ActionToken DELETE $JOB_PATH
+Send-Json DELETE "$BASE_URL$JOB_PATH" -SignedIn -Token $ACTION_TOKEN
 ```
 
 Expected result:
 
-- `204 No Content`
+- `204 No Content` (no output from `Invoke-RestMethod`)
 
 ### Bulk-delete terminal jobs
 
 ```powershell
-$ACTION_TOKEN = ((curl.exe -s `
-  -b "$COOKIE_JAR" `
-  -X POST `
-  -H "content-type: application/json" `
-  -d "{""method"":""POST"",""path"":""/v1/admin/jobs/bulk-delete""}" `
-  "$BASE_URL/v1/admin/auth/action-token" | ConvertFrom-Json).actionToken)
-
-curl.exe -i `
-  -b "$COOKIE_JAR" `
-  -X POST `
-  -H "x-admin-action-token: $ACTION_TOKEN" `
-  -H "content-type: application/json" `
-  -H "x-tenant-id: $TENANT_ID" `
-  -H "x-user-id: $USER_ID" `
-  -H "x-request-id: $REQUEST_ID" `
-  -d '{"jobIds":["job_001","job_002"]}' `
-  "$BASE_URL/v1/admin/jobs/bulk-delete"
+$ACTION_TOKEN = New-ActionToken POST "/v1/admin/jobs/bulk-delete"
+Send-Json POST "$BASE_URL/v1/admin/jobs/bulk-delete" `
+  @{ jobIds = @("job_001", "job_002") } `
+  -SignedIn -Token $ACTION_TOKEN
 ```
 
 ## 7. Rate Limit Failure Example
 
+An app calls the public API with a collection access key (`$ACCESS_KEY`, `rsk_...`). Without a key or an admin session the default setting answers `401` before the rate limiter. The body goes to `curl.exe` on stdin so the status line and headers stay visible:
+
 ```powershell
-curl.exe -i `
+$ACCESS_KEY = "rsk_..."
+@{ question = "limited?" } | ConvertTo-Json -Compress | curl.exe -i `
   -X POST `
   -H "content-type: application/json" `
-  -H "x-tenant-id: $TENANT_ID" `
-  -H "x-user-id: $USER_ID" `
+  -H "Authorization: Bearer $ACCESS_KEY" `
   -H "x-request-id: $REQUEST_ID" `
-  -d '{"question":"limited?"}' `
+  --data-binary "@-" `
   "$BASE_URL/v1/rag/collections/$COLLECTION_ID/query"
 ```
 
@@ -717,15 +552,20 @@ If rate-limited, expect:
 
 ## 8. Invalid Request Example
 
+A signed-in session and a fresh action token are needed to get past authentication; without them the answer is `401` or `403`, not `400`. The body goes to `curl.exe` on stdin; the cookie is the one from "Upload documents to a collection".
+
 ```powershell
-curl.exe -s `
+$SESSION_COOKIE = $ADMIN.Cookies.GetCookies($BASE_URL)["rag_admin_session"].Value
+$PATCH_PATH = "/v1/admin/collections/$COLLECTION_ID"
+$ACTION_TOKEN = New-ActionToken PATCH $PATCH_PATH
+
+@{ unknownPatchKey = $true } | ConvertTo-Json -Compress | curl.exe -s `
   -X PATCH `
+  -b "rag_admin_session=$SESSION_COOKIE" `
   -H "content-type: application/json" `
-  -H "x-tenant-id: $TENANT_ID" `
-  -H "x-user-id: $USER_ID" `
-  -H "x-request-id: $REQUEST_ID" `
-  -d '{"unknownPatchKey":true}' `
-  "$BASE_URL/v1/admin/collections/$COLLECTION_ID"
+  -H "x-admin-action-token: $ACTION_TOKEN" `
+  --data-binary "@-" `
+  "$BASE_URL$PATCH_PATH"
 ```
 
 Expect:

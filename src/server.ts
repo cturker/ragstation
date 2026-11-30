@@ -20,11 +20,11 @@ import {
 
 type StartupLogger = Pick<Console, "log" | "error">;
 
-/** Old operational log entries (observability.logRetentionDays) are deleted at most this often by the maintenance cycle. */
+/** Old operational log entries (the logRetentionDays setting) are deleted at most this often by the maintenance cycle. */
 const LOG_RETENTION_CHECK_INTERVAL_MS = 24 * 60 * 60_000;
 
 /**
- * Deletes operational log entries older than observability.logRetentionDays (no-op when unset). The audit log
+ * Deletes operational log entries older than the logRetentionDays setting (no-op when unset). The audit log
  * (GET /v1/admin/audit-log) reads the same table, so its history goes too.
  */
 export async function pruneOperationalLogs(input: {
@@ -91,7 +91,7 @@ export async function runStartupMaintenance(input: {
 /**
  * One periodic maintenance cycle: the single cleanup schedule of a running server. Each run fails index jobs without a
  * heartbeat, queues orphaned queued jobs, deletes retired physical collections whose retention has passed, and (at most
- * once a day, and only when observability.logRetentionDays is set) deletes old operational log entries. The first
+ * once a day, and only when the logRetentionDays setting is set) deletes old operational log entries. The first
  * log pruning is due a day after the cycle was created, because startup maintenance already pruned. A run that is
  * still going when the next one is due is skipped. Never throws.
  */
@@ -143,7 +143,7 @@ export function createMaintenanceCycle(input: {
 
 /**
  * Clickable entry points printed at startup, so `npm run dev` shows where to go next.
- * `/admin` redirects to the login page by itself when admin auth is enabled.
+ * `/admin` redirects to the login page by itself (sign-in is always on).
  */
 export function formatStartupLinks(runtimeConfig: Pick<ResolvedConfig, "port">): string {
   const baseUrl = `http://localhost:${runtimeConfig.port}`;

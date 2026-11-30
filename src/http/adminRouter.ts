@@ -24,6 +24,7 @@ import type {
 } from "../collections/types.js";
 import { collectionCreateSchema, collectionUpdateSchema } from "./collectionSchemas.js";
 import {
+  assertChunkSettings,
   buildCreateCollectionInput,
   buildCreateValidationDraft,
   buildUpdateValidationDraft,
@@ -646,6 +647,7 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
       const context = res.locals.requestContext as RequestContext;
 
       const input: CreateCollectionInput = buildCreateCollectionInput(parsed.data, runtimeConfig);
+      assertChunkSettings(input);
       const provider = input.embeddingProvider ?? defaultEmbeddingTarget().provider;
       input.embeddingServiceId = (await chooseEmbeddingService(context, provider, parsed.data.embeddingServiceId, "create")) ?? undefined;
 
@@ -935,6 +937,10 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
 
       const context = res.locals.requestContext as RequestContext;
       const existing = await requireVisibleCollection(context, collectionId);
+      assertChunkSettings({
+        chunkSize: parsed.data.chunkSize ?? existing.chunkSize,
+        chunkOverlap: parsed.data.chunkOverlap ?? existing.chunkOverlap,
+      });
       const patch = await withUpdateEmbeddingService(context, existing, parsed.data);
       const collection = await deps.registry!.updateCollection(context, collectionId, patch);
       // The audit log names the settings that changed (not their values).
