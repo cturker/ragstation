@@ -17,7 +17,7 @@ Four more file formats, and documents that are read better.
 - **Re-index reasons.** `indexState.reasons` says why a collection needs a re-index, including the new `reading_improved`.
 - **Retrieval evaluation.** `npm run eval` measures search on a test corpus in all formats: hit@1 96%, hit@5 100%, MRR 0.97, location correct in 37 of 37. Per format, MRR before → now: PDF 0.79 → 1.00, DOCX 0.80 → 1.00, MD 0.94 → 1.00, TXT 1.00 → 0.87 (one answer now ranks third, behind passages of other files); the new formats 0.90 (XLSX) to 1.00. The default distance threshold (1.2) still lets every result through, even for questions with no answer in the documents: see the roadmap.
 
-**After updating:** re-index each collection (it shows "re-index recommended") to get the new reading; until then searches use the old index. The re-index is a full rebuild.
+**After updating:** each collection shows **Re-index needed** ("An improved way of reading documents is available"). Re-index it to get the new reading; until then searches use the old index. The re-index is a full rebuild.
 
 ## 0.1.0 (2026-11-30)
 

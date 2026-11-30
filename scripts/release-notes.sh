@@ -17,11 +17,33 @@ if [ -z "$(printf '%s' "$notes" | tr -d '[:space:]')" ]; then
 fi
 
 printf '%s\n' "$notes"
+compose="https://github.com/kmkarakaya/ragstation/releases/download/v$version/docker-compose.yml"
+fence='```'
 cat <<EOF
 
 ## Install or update
 
-- Docker image: \`$image:$version\` (also \`$image:latest\` while this is the newest release).
-- New install: [README, Level 1](https://github.com/kmkarakaya/ragstation#level-1--try-it-in-5-minutes).
-- Update an existing install: in the folder of \`docker-compose.yml\`, run \`docker compose pull\` and \`docker compose up -d\`. To stay on this version, use \`$image:$version\` instead of \`latest\` in \`docker-compose.yml\`.
+Docker image: \`$image:$version\` (also \`$image:latest\` while this is the newest release). The \`docker-compose.yml\` below is attached to this release.
+
+**Update an existing install** (in the folder of \`docker-compose.yml\`; update between index jobs, the restart signs everyone out):
+
+macOS / Linux (Terminal):
+
+${fence}bash
+cd ragstation
+curl -LO $compose
+docker compose pull
+docker compose up -d
+${fence}
+
+Windows (PowerShell):
+
+${fence}powershell
+cd ragstation
+curl.exe -LO $compose
+docker compose pull
+docker compose up -d
+${fence}
+
+**New install:** see [README, Level 1](https://github.com/kmkarakaya/ragstation#level-1--try-it-in-5-minutes). To stay on this version, use \`$image:$version\` instead of \`latest\` in \`docker-compose.yml\`.
 EOF

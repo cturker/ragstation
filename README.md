@@ -61,7 +61,7 @@ macOS / Linux (Terminal):
 
 ```bash
 mkdir ragstation && cd ragstation
-curl -O https://raw.githubusercontent.com/kmkarakaya/ragstation/main/docker-compose.yml
+curl -LO https://github.com/kmkarakaya/ragstation/releases/latest/download/docker-compose.yml
 docker compose up -d
 docker compose logs -f backend   # wait for the setup code, then press Ctrl+C
 ```
@@ -70,7 +70,7 @@ Windows (PowerShell):
 
 ```powershell
 mkdir ragstation; cd ragstation
-curl.exe -O https://raw.githubusercontent.com/kmkarakaya/ragstation/main/docker-compose.yml
+curl.exe -LO https://github.com/kmkarakaya/ragstation/releases/latest/download/docker-compose.yml
 docker compose up -d
 docker compose logs -f backend   # wait for the setup code, then press Ctrl+C
 ```
@@ -86,10 +86,45 @@ In Windows PowerShell, `curl` (without `.exe`) is a different command and `&&` d
 Good to know:
 
 - Everything lives next to `docker-compose.yml`: your uploaded documents (`./data/collections`) and the registry in `./data`, the vectors in `./chroma_data`, the downloaded model in `./models`. `docker compose down` stops the stack and keeps all of it; `docker compose up -d` starts it again in seconds.
-- Update to a new version: in the folder of `docker-compose.yml`, download it again (`curl -O https://raw.githubusercontent.com/kmkarakaya/ragstation/main/docker-compose.yml`; `curl.exe` in Windows PowerShell), then `docker compose pull` and `docker compose up -d`. A new version may change `docker-compose.yml`; your machine settings are in `.env`, so downloading it again loses nothing (unless you edited it). Your documents, the registry (users, collections, access keys, services, settings), the vectors and the model stay; the new version updates the registry when it starts. The restart signs everyone out, and an index job that is running at that moment is marked failed ("Interrupted: the server stopped ...", start it again; queued jobs continue on their own), so update between jobs. What changed, and anything to do after updating, is in [CHANGELOG.md](CHANGELOG.md). After an update that reads documents better, each collection shows "re-index recommended"; searches keep using the old index until you re-index. The image `latest` is the newest release; to stay on one version, replace `latest` in `docker-compose.yml` with its number (for example `ghcr.io/kmkarakaya/ragstation:0.1.0`); `edge` follows the main branch between releases. From the source code: `git pull`, then `docker compose up -d --build`.
+- A new version is out? See [Update to a new version](#update-to-a-new-version) below.
 - Port already in use? Create a `.env` file next to `docker-compose.yml` (see `.env.example`; it holds only machine settings, everything else is set in the admin panel) with `BACKEND_HOST_PORT=3020` (and/or `CHROMA_HOST_PORT=8020`) and open that port instead. The startup log still prints `localhost:3010`, its port inside the container.
 - Prefer the source code? `git clone https://github.com/kmkarakaya/ragstation.git`, `cd ragstation`, `docker compose up -d`. `docker compose up -d --build` builds the image from your working copy.
 - Don't want the sample collection? Delete it in the admin panel (it is not recreated), or put `RAG_SAMPLE_COLLECTION=false` in `.env` before the first start.
+
+### Update to a new version
+
+Read what changed, and anything to do after updating, in [CHANGELOG.md](CHANGELOG.md) (or on the [Releases](https://github.com/kmkarakaya/ragstation/releases) page). Update between index jobs: the restart signs everyone out, and a job that is running at that moment is marked failed ("Interrupted: the server stopped while this job was running"; start it again). Queued jobs continue on their own.
+
+In the folder of `docker-compose.yml` (Level 1: `ragstation`), download the `docker-compose.yml` of the newest release, pull its image and restart.
+
+macOS / Linux (Terminal):
+
+```bash
+cd ragstation
+curl -LO https://github.com/kmkarakaya/ragstation/releases/latest/download/docker-compose.yml
+docker compose pull
+docker compose up -d
+```
+
+Windows (PowerShell):
+
+```powershell
+cd ragstation
+curl.exe -LO https://github.com/kmkarakaya/ragstation/releases/latest/download/docker-compose.yml
+docker compose pull
+docker compose up -d
+```
+
+- **What stays:** your documents, the registry (users, collections, access keys, services, settings), the vectors and the model. The new version updates the registry when it starts. Your machine settings are in `.env`, so downloading `docker-compose.yml` again loses nothing (unless you edited it).
+- **After an update that reads documents better** (see the CHANGELOG), each collection shows **Re-index needed** with the note "An improved way of reading documents is available". Searches keep using the old index until you re-index the collection.
+- **Stay on one version:** in `docker-compose.yml`, replace `latest` with the version number, for example `ghcr.io/kmkarakaya/ragstation:0.2.0`. `latest` is always the newest release; `edge` follows the main branch between releases.
+
+From the source code (a `git clone`), pull the changes and build the image again:
+
+```bash
+git pull
+docker compose up -d --build
+```
 
 ## Level 2 — Search your own documents
 
