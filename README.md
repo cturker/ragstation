@@ -69,7 +69,7 @@ In Windows PowerShell, `curl` (without `.exe`) is a different command and `&&` d
 Good to know:
 
 - Everything lives next to `docker-compose.yml`: your uploaded documents (`./data/collections`) and the registry in `./data`, the vectors in `./chroma_data`, the downloaded model in `./models`. `docker compose down` stops the stack and keeps all of it; `docker compose up -d` starts it again in seconds.
-- Update to a new version: in the folder of `docker-compose.yml`, download it again (`curl -O https://raw.githubusercontent.com/kmkarakaya/ragstation/main/docker-compose.yml`; `curl.exe` in Windows PowerShell), then `docker compose pull` and `docker compose up -d`. A new version may change `docker-compose.yml`; your machine settings are in `.env`, so downloading it again loses nothing (unless you edited it). Your documents, the registry (users, collections, access keys, services, settings), the vectors and the model stay; the new version updates the registry when it starts. The restart signs everyone out, and an index job that is running at that moment is marked failed ("Interrupted: the server stopped ...", start it again; queued jobs continue on their own), so update between jobs. What changed is in [docs/README.md](docs/README.md#changed-in-this-version). From the source code: `git pull`, then `docker compose up -d --build`.
+- Update to a new version: in the folder of `docker-compose.yml`, download it again (`curl -O https://raw.githubusercontent.com/kmkarakaya/ragstation/main/docker-compose.yml`; `curl.exe` in Windows PowerShell), then `docker compose pull` and `docker compose up -d`. A new version may change `docker-compose.yml`; your machine settings are in `.env`, so downloading it again loses nothing (unless you edited it). Your documents, the registry (users, collections, access keys, services, settings), the vectors and the model stay; the new version updates the registry when it starts. The restart signs everyone out, and an index job that is running at that moment is marked failed ("Interrupted: the server stopped ...", start it again; queued jobs continue on their own), so update between jobs. What changed, and anything to do after updating, is in [CHANGELOG.md](CHANGELOG.md). The image `latest` is the newest release; to stay on one version, replace `latest` in `docker-compose.yml` with its number (for example `ghcr.io/kmkarakaya/ragstation:0.1.0`); `edge` follows the main branch between releases. From the source code: `git pull`, then `docker compose up -d --build`.
 - Port already in use? Create a `.env` file next to `docker-compose.yml` (see `.env.example`; it holds only machine settings, everything else is set in the admin panel) with `BACKEND_HOST_PORT=3020` (and/or `CHROMA_HOST_PORT=8020`) and open that port instead. The startup log still prints `localhost:3010`, its port inside the container.
 - Prefer the source code? `git clone https://github.com/kmkarakaya/ragstation.git`, `cd ragstation`, `docker compose up -d`. `docker compose up -d --build` builds the image from your working copy.
 - Don't want the sample collection? Delete it in the admin panel (it is not recreated), or put `RAG_SAMPLE_COLLECTION=false` in `.env` before the first start.
@@ -290,7 +290,7 @@ Answer generation (optional)
 - One embedding scheduler per model or service: searches go first and are merged into one call, index jobs take turns, and at most *Index jobs at once* (Settings > Load, default 2) jobs run at once. Document parsing and the built-in model run in worker threads, off the thread that answers HTTP requests: [src/embeddings/scheduler.ts](src/embeddings/scheduler.ts), [docs/concurrency.md](docs/concurrency.md).
 - Collections, jobs and logs live in a small SQLite registry with hand-written queries: [src/collections/sqliteRegistry.ts](src/collections/sqliteRegistry.ts).
 - HTTP routes: [src/http/ragRouter.ts](src/http/ragRouter.ts) (public) and [src/http/adminRouter.ts](src/http/adminRouter.ts) (admin), assembled in [src/app.ts](src/app.ts).
-- Design rationale: [ragstation_mimarisi.md](ragstation_mimarisi.md) (in Turkish). Contributor brief: [CLAUDE.md](CLAUDE.md).
+- Design rationale: [docs/architecture.md](docs/architecture.md). Contributor brief: [CLAUDE.md](CLAUDE.md).
 
 ### Developing locally
 
@@ -347,4 +347,9 @@ The two places for settings (`.env` for the machine, the admin panel for the res
 - [docs/admin_auth.md](docs/admin_auth.md) — sign-in, setup code, users, roles, sessions and action tokens.
 - [docs/operations.md](docs/operations.md) — readiness, rate limits, timings, concurrency, index cleanup, CLI scripts.
 - [docs/README.md](docs/README.md) — API documentation index: public and admin endpoints, HTTP workflows, OpenAPI, guides for building a frontend.
+- [docs/roadmap.md](docs/roadmap.md) — planned features; [CHANGELOG.md](CHANGELOG.md) — release notes.
 - Stack: Node.js, TypeScript, Express 5, LangChain, Chroma, SQLite (`better-sqlite3`), transformers.js (built-in embeddings).
+
+## License
+
+Apache License 2.0, see [LICENSE](LICENSE).

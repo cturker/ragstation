@@ -16,7 +16,7 @@ The server listens on **port 3010** by default (`RAG_PORT`). APIs are strictly v
 
 ## Run / build / test
 
-All-in-one: `docker compose up -d` (backend + Chroma 1.5.9). The compose file pulls the prebuilt `ghcr.io/kmkarakaya/ragstation` image (published by [.github/workflows/ci.yml](.github/workflows/ci.yml) on main after the tests pass) and works on its own without a clone; `docker compose up -d --build` builds the working copy. `./data` and `./models` are mounted; on the very first start the server prints a one-time admin setup code (`docker compose logs backend`) and a "Sample documents" collection is created, the files of `data/sample` (image: `/app/samples`) are copied into its folder and it is indexed. See [Dockerfile](Dockerfile), which sets `ONNXRUNTIME_NODE_INSTALL=skip`, prunes non-Linux onnxruntime binaries and must stay glibc-based. Local dev prereqs: Node >= 22.9 and `docker compose up -d chroma`; nothing else for embeddings (Ollama only if you add it as an embedding or chat service in the panel). Machine settings go in an optional `.env` (copy `.env.example`); `npm run dev` / `start` / `index` / `admin:reset-password` read it (`--env-file-if-exists=.env`).
+All-in-one: `docker compose up -d` (backend + Chroma 1.5.9). The compose file pulls the prebuilt `ghcr.io/kmkarakaya/ragstation` image, tag `latest` (published by [.github/workflows/ci.yml](.github/workflows/ci.yml) after the tests pass: `latest` on a release tag, `edge` on main) and works on its own without a clone; `docker compose up -d --build` builds the working copy. `./data` and `./models` are mounted; on the very first start the server prints a one-time admin setup code (`docker compose logs backend`) and a "Sample documents" collection is created, the files of `data/sample` (image: `/app/samples`) are copied into its folder and it is indexed. See [Dockerfile](Dockerfile), which sets `ONNXRUNTIME_NODE_INSTALL=skip`, prunes non-Linux onnxruntime binaries and must stay glibc-based. Local dev prereqs: Node >= 22.9 and `docker compose up -d chroma`; nothing else for embeddings (Ollama only if you add it as an embedding or chat service in the panel). Machine settings go in an optional `.env` (copy `.env.example`); `npm run dev` / `start` / `index` / `admin:reset-password` read it (`--env-file-if-exists=.env`).
 
 - `npm run dev` — start in watch mode (`tsx watch src/server.ts`).
 - `npm run build` — compile TypeScript to `dist/` (`tsc`); `npm start` — run compiled server.
@@ -67,7 +67,8 @@ Implemented in [src/http/adminAuth.ts](src/http/adminAuth.ts), users in [src/adm
 ## Docs & knowledge graph
 
 - API: [docs/README.md](docs/README.md), [docs/user_api_endpoints.md](docs/user_api_endpoints.md), [docs/admin_api_endpoints.md](docs/admin_api_endpoints.md), [docs/http_workflows.md](docs/http_workflows.md), [docs/openapi.yaml](docs/openapi.yaml).
-- Architecture rationale (Turkish): [ragstation_mimarisi.md](ragstation_mimarisi.md).
+- Architecture rationale: [docs/architecture.md](docs/architecture.md). Planned features: [docs/roadmap.md](docs/roadmap.md) (keep it current when a planned feature ships or a new one is agreed).
+- Releases: [CHANGELOG.md](CHANGELOG.md), license Apache-2.0 ([LICENSE](LICENSE)). CI publishes the image as `edge` on every push to main and as `latest` + the version on a `v*` tag (not a pre-release). To release: bump `package.json`, add the CHANGELOG entry, merge to main, then `git tag vX.Y.Z && git push origin vX.Y.Z`.
 - **Knowledge graph**: see [AGENTS.md](AGENTS.md). For codebase questions run `graphify query "<question>"` (also `graphify path` / `graphify explain`) when `graphify-out/graph.json` exists, instead of broad grep.
 
 ## After changing code

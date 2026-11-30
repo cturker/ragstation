@@ -27,7 +27,7 @@ describe("runtime static contract", () => {
     const productFiles = [
       ...srcFiles,
       path.resolve(process.cwd(), "README.md"),
-      path.resolve(process.cwd(), "ragstation_mimarisi.md"),
+      path.resolve(process.cwd(), "docs/architecture.md"),
       path.resolve(process.cwd(), "test_frontend/index.html"),
       path.resolve(process.cwd(), "docker-compose.yml"),
       path.resolve(process.cwd(), ".env.example"),
@@ -47,7 +47,7 @@ describe("runtime static contract", () => {
     const readme = await fs.readFile(path.resolve(process.cwd(), "README.md"), "utf8");
     const operations = await fs.readFile(path.resolve(process.cwd(), "docs/operations.md"), "utf8");
     const architecture = await fs.readFile(
-      path.resolve(process.cwd(), "ragstation_mimarisi.md"),
+      path.resolve(process.cwd(), "docs/architecture.md"),
       "utf8",
     );
 
