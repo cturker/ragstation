@@ -405,6 +405,21 @@ describe("install.sh (a real run with stand-ins for docker and curl)", { skip: h
     assert.match(result.stdout, /http:\/\/localhost:3020\/admin/);
   });
 
+  it("offers the built-in model on the first run only: a later run that names no model downloads none", async () => {
+    const dir = await makeFolder();
+    const first = dryRun(dir, ["--stores", "chroma"]);
+    assert.match(first.stdout, /Downloading the built-in model onnx-community\/embeddinggemma-2-ONNX/);
+    // install.sh ran before (it wrote RAG_VECTOR_STORES), with an Ollama model: adding a database adds nothing else.
+    await fs.writeFile(path.join(dir, ".env"), "RAG_VECTOR_STORES=weaviate,lancedb\nCOMPOSE_PROFILES=weaviate,ollama\nRAG_OLLAMA_URL=http://ollama:11434/v1\n");
+    const later = dryRun(dir, ["--stores", "chroma"]);
+    assert.equal(later.env.get("RAG_VECTOR_STORES"), "chroma,weaviate,lancedb");
+    assert.equal(later.env.get("RAG_OLLAMA_URL"), "http://ollama:11434/v1", "the Ollama of the first run stays");
+    assert.match(later.stdout, /Installed earlier: the models downloaded then stay\. Enter = none/);
+    assert.doesNotMatch(later.stdout, /Downloading the built-in model|resolve\/main|ollama pull/, "a model that was not chosen is not downloaded");
+    // A model that is named is added as before.
+    assert.match(dryRun(dir, ["--stores", "chroma", "--models", "1"]).stdout, /Downloading the built-in model/);
+  });
+
   it("downloads the files of a chosen built-in model into ./models, once, and nothing for a model that was not chosen", async () => {
     const dir = await makeFolder();
     const env = await makeStandIns(dir, ["ok", "ok", "ok"]);
@@ -412,6 +427,12 @@ describe("install.sh (a real run with stand-ins for docker and curl)", { skip: h
 
     const none = install(dir, ["--yes", "--stores", "chroma", "--models", "none"], "", env);
     assert.equal(none.status, 0, `${none.stdout}\n${none.stderr}`);
+    assert.deepEqual(await fs.readdir(path.join(dir, "models")), []);
+    assert.deepEqual(downloads(), []);
+
+    // A later run that names no model: the built-in one is not downloaded behind the user's back.
+    const later = install(dir, ["--yes", "--stores", "chroma"], "", env);
+    assert.equal(later.status, 0, `${later.stdout}\n${later.stderr}`);
     assert.deepEqual(await fs.readdir(path.join(dir, "models")), []);
     assert.deepEqual(downloads(), []);
 

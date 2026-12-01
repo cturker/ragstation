@@ -54,7 +54,8 @@ Without options it asks. Options answer the questions in advance:
                      BUILDX_BUILDER=default bash install.sh --build
   --subnet CIDR      the network of the containers (e.g. 10.231.0.0/24), for a VPN whose routes cover the one Docker
                      chooses. On Linux install.sh finds such a clash and picks a free network by itself.
-  --yes              ask nothing: what is not given keeps its current value, else the default
+  --yes              ask nothing: what is not given keeps its current value, else the default (models: the built-in
+                     one on the first run, none on a later run)
   --dry-run          print the .env and the commands instead of writing and running them
   --list-models      print the model list (tab-separated) and exit
   -h, --help         this text
@@ -341,6 +342,10 @@ parse_models() { # list -> PARSED_MODELS (catalog indexes)
   PARSED_MODELS=${PARSED_MODELS# }
 }
 
+# A run after the first one (install.sh wrote RAG_VECTOR_STORES) adds what is asked for and nothing else: the answer
+# without a choice is none. The first run offers the built-in model.
+model_default=1
+if [ -n "$(env_get RAG_VECTOR_STORES)" ]; then model_default=none; fi
 if [ -n "$opt_models" ]; then
   parse_models "$opt_models" || die "check --models."
 else
@@ -354,8 +359,11 @@ else
       "$(ctx_label "${M_CTX[$i]}")" "${M_NOTE[$i]}"
     i=$((i + 1))
   done
+  if [ "$model_default" = none ]; then
+    say "  Installed earlier: the models downloaded then stay. Enter = none (nothing more is downloaded)."
+  fi
   while :; do
-    ask "> " 1
+    ask "> " "$model_default"
     if parse_models "$REPLY"; then break; fi
     if [ "$opt_yes" = 1 ] || [ ! -t 0 ]; then die "check the models."; fi
   done

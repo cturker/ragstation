@@ -78,7 +78,8 @@ Without options it asks. Options answer the questions in advance:
   -Build             build the backend image from this folder (a clone of the repository) instead of pulling the
                      official one: as ragstation:local, or as the image .env names already (RAGSTATION_IMAGE);
                      .env keeps the choice.
-  -Yes               ask nothing: what is not given keeps its current value, else the default
+  -Yes               ask nothing: what is not given keeps its current value, else the default (models: the built-in
+                     one on the first run, none on a later run)
   -DryRun            print the .env and the commands instead of writing and running them
   -ListModels        print the model list (tab-separated) and exit
   -Help              this text
@@ -411,6 +412,10 @@ function Read-Models([string]$List, $Catalog, [string]$Kind) { # list -> $script
   return $true
 }
 
+# A run after the first one (the installer wrote RAG_VECTOR_STORES) adds what is asked for and nothing else: the
+# answer without a choice is none. The first run offers the built-in model.
+$modelDefault = '1'
+if ((Get-EnvValue 'RAG_VECTOR_STORES') -ne '') { $modelDefault = 'none' }
 if ($optModels -ne '') {
   if (-not (Read-Models $optModels $EmbeddingModels 'model')) { Die 'check -Models.' }
 } else {
@@ -423,8 +428,11 @@ if ($optModels -ne '') {
     Say ('  {0,2}) {1,-26} {2,-9} {3,5} MB  {4,4}  {5}' -f ($i + 1), (Get-Field $m 'label'), $where, (Get-Field $m 'downloadMb'),
       (Get-ContextLabel (Get-Field $m 'contextTokens')), (Get-Field $m 'note'))
   }
+  if ($modelDefault -eq 'none') {
+    Say '  Installed earlier: the models downloaded then stay. Enter = none (nothing more is downloaded).'
+  }
   while ($true) {
-    if (Read-Models (Read-Answer '> ' '1') $EmbeddingModels 'model') { break }
+    if (Read-Models (Read-Answer '> ' $modelDefault) $EmbeddingModels 'model') { break }
     if (Test-NoTerminal) { Die 'check the models.' }
   }
 }

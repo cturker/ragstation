@@ -235,6 +235,21 @@ describe("install.ps1 -DryRun", { skip: needsPwsh }, () => {
     assert.match(dryRun(bare, ["-Stores", "qdrant", "-Models", "none"]).stdout, /^\+ \(write docker-compose\.no-chroma\.yml\)$/m);
   });
 
+  it("offers the built-in model on the first run only: a later run that names no model downloads none", async () => {
+    const dir = await makeFolder();
+    const first = dryRun(dir, ["-Stores", "chroma"]);
+    assert.match(first.stdout, /Downloading the built-in model onnx-community\/embeddinggemma-2-ONNX/);
+    // install.ps1 ran before (it wrote RAG_VECTOR_STORES), with an Ollama model: adding a database adds nothing else.
+    await fs.writeFile(path.join(dir, ".env"), "RAG_VECTOR_STORES=weaviate,lancedb\nCOMPOSE_PROFILES=weaviate,ollama\nRAG_OLLAMA_URL=http://ollama:11434/v1\n");
+    const later = dryRun(dir, ["-Stores", "chroma"]);
+    assert.equal(later.env.get("RAG_VECTOR_STORES"), "chroma,weaviate,lancedb");
+    assert.equal(later.env.get("RAG_OLLAMA_URL"), "http://ollama:11434/v1", "the Ollama of the first run stays");
+    assert.match(later.stdout, /Installed earlier: the models downloaded then stay\. Enter = none/);
+    assert.doesNotMatch(later.stdout, /Downloading the built-in model|resolve\/main|ollama pull/, "a model that was not chosen is not downloaded");
+    // A model that is named is added as before.
+    assert.match(dryRun(dir, ["-Stores", "chroma", "-Models", "1"]).stdout, /Downloading the built-in model/);
+  });
+
   it("offers chat models as an optional choice: none pulls nothing and starts no Ollama", async () => {
     const dir = await makeFolder();
     const chat = chatModels[0];
