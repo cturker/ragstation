@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, it } from "node:test";
 import Database from "better-sqlite3";
 import { createSqliteCollectionRegistry } from "../src/collections/sqliteRegistry.js";
 import { createPhysicalCollectionName } from "../src/collections/ids.js";
+import { VectorStoreError } from "../src/vectorstores/errors.js";
 import { cleanupRetiredPhysicalCollections, sweepOrphanKeywordTables } from "../src/indexing/cleanup.js";
 import { SqliteKeywordIndex } from "../src/keywordIndex/index.js";
 import { config, type ResolvedConfig } from "../src/config.js";
@@ -265,7 +266,7 @@ describe("retention cleanup", () => {
       runtimeConfig: createRuntimeConfig(),
       now: new Date("2026-06-04T12:00:00.000Z"),
       deletePhysicalCollection: async () => {
-        throw new Error("collection not found");
+        throw new VectorStoreError("not_found", "collection not found");
       },
     });
 
@@ -354,8 +355,7 @@ describe("keyword index lifecycle (hybrid search)", () => {
     try {
       keywordIndex.addChunks(missing, [chunk]);
       keywordIndex.addChunks(failing, [chunk]);
-      const notFound = new Error("The requested resource could not be found");
-      notFound.name = "ChromaNotFoundError";
+      const notFound = new VectorStoreError("not_found", "collection not found");
       await cleanupRetiredPhysicalCollections({
         registry,
         runtimeConfig: createRuntimeConfig(),

@@ -1815,13 +1815,13 @@ describe("v1 admin and rag api endpoints", () => {
 
       await send("PATCH", `/v1/admin/collections/${id}`, { hybridSearch: true, keywordWeight: 3 });
       await send("POST", `/v1/rag/collections/${id}/retrieve`, { question: "q" });
-      assert.deepEqual(retrieveCalls.at(-1)?.hybrid, { weight: 3 });
+      assert.deepEqual(retrieveCalls.at(-1)?.hybrid, { weight: 3, distanceMetric: "l2" });
       assert.equal(retrieveCalls.at(-1)?.keywordIndex, keywordIndex);
 
       answerCalls.length = 0;
       await send("PATCH", `/v1/admin/collections/${id}`, { keywordWeight: null });
       await send("POST", `/v1/rag/collections/${id}/query`, { question: "q" });
-      assert.deepEqual(answerCalls.at(-1)?.hybrid, { weight: null });
+      assert.deepEqual(answerCalls.at(-1)?.hybrid, { weight: null, distanceMetric: "l2" });
       assert.equal(answerCalls.at(-1)?.keywordIndex, keywordIndex);
     } finally {
       resolveReadableCollectionOverride = undefined;

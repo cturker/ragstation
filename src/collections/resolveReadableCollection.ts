@@ -5,6 +5,8 @@ import { assertChromaCollectionReadable } from "./chromaCollections.js";
 import { HttpError } from "../http/errors.js";
 import { config, type ResolvedConfig } from "../config.js";
 import { emitOperationalLog, type OperationalLogSink } from "../observability/logger.js";
+import { isRagQueryError } from "../rag.js";
+import { isVectorStoreError } from "../vectorstores/errors.js";
 
 /**
  * The tenant's collection, or the error every /v1/rag route answers with: 403 COLLECTION_FORBIDDEN when the id
@@ -85,8 +87,8 @@ export async function resolveReadableCollection(
       abortSignal: options?.abortSignal,
     });
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    if (/not found|does not exist|404|could not be found/i.test(message)) {
+    // Typed, never a message match: a timeout's message can echo a physical name with "404" in its timestamp.
+    if ((isRagQueryError(error) && error.code === "COLLECTION_NOT_FOUND") || isVectorStoreError(error, "not_found")) {
       emitOperationalLog(options?.logEvent, {
         tenantId: collection.tenantId,
         collectionId,

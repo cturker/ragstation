@@ -320,7 +320,10 @@ function collectionRerank(collection: RagCollection): { rerank?: RerankSettings 
 
 /** The collection's hybrid search settings for retrieveSources / answerQuestion; none when it has it off. */
 function collectionHybrid(collection: RagCollection): { hybrid?: HybridSettings } {
-  return collection.hybridSearch ? { hybrid: { weight: collection.keywordWeight } } : {};
+  if (!collection.hybridSearch) return {};
+  // The metric of the active index: a changed one applies only after the re-index.
+  const distanceMetric = collection.indexState?.activeSnapshot?.distanceMetric ?? collection.distanceMetric;
+  return { hybrid: { weight: collection.keywordWeight, distanceMetric } };
 }
 
 /** The collection's neighbouring passages for retrieveSources / answerQuestion; none when it has them off. */

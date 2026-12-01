@@ -1,6 +1,7 @@
 import type { CollectionRegistry } from "../collections/types.js";
 import type { ResolvedConfig } from "../config.js";
-import { deletePhysicalChromaCollection, isChromaNotFoundError } from "../collections/chromaCollections.js";
+import { deletePhysicalChromaCollection } from "../collections/chromaCollections.js";
+import { isVectorStoreError } from "../vectorstores/errors.js";
 import { emitOperationalLog, type OperationalLogSink } from "../observability/logger.js";
 import type { KeywordIndex } from "../keywordIndex/index.js";
 
@@ -145,7 +146,7 @@ export const CLEANUP_RETRY_MIN_MS = 10 * 60 * 1000;
 export const CLEANUP_RETRY_MAX_MS = 6 * 60 * 60 * 1000;
 
 /**
- * When to try again after a failed cleanup, so an unreachable Chroma is not retried every minute: the wait is the
+ * When to try again after a failed cleanup, so an unreachable vector store is not retried every minute: the wait is the
  * time since the collection was retired (each failure roughly doubles its age), between 10 minutes and 6 hours.
  */
 export function nextCleanupAttempt(now: Date, retiredAt: string | undefined): string {
@@ -155,6 +156,7 @@ export function nextCleanupAttempt(now: Date, retiredAt: string | undefined): st
   return new Date(now.getTime() + wait).toISOString();
 }
 
+/** The store's own delete is idempotent; an injected one may still report the index as missing. */
 function isPhysicalCollectionMissingError(error: unknown): boolean {
-  return isChromaNotFoundError(error);
+  return isVectorStoreError(error, "not_found");
 }
