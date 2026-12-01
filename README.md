@@ -40,7 +40,7 @@ Who it is for:
 - **Fair under load.** Searches go ahead of indexing and share model calls, index jobs queue and take turns, and every request reports where its time went (`timings`, live stages); `GET /v1/admin/runtime` shows what the server is busy with. Details and measured numbers: [docs/concurrency.md](docs/concurrency.md).
 - **Settings in the panel, applied at once.** Limits, upload size, chunking defaults and answer parameters change without a restart; only the machine settings (port, folders) are in `.env`.
 - **Your data stays with you.** Self-hosted: with the built-in embedding model and a local chat model (for example Ollama), documents and questions never leave your machine.
-- **One command to run.** `bash install.sh` asks which vector databases (Chroma, Qdrant, pgvector, Weaviate, Milvus, LanceDB) and embedding models you want and starts only those; `docker compose up -d` alone starts RAGStation and Chroma (amd64 and arm64). A sample collection is ready to search once the first admin finished the setup page. The few machine settings (ports, the shared folder) come as a ready `.env` file, every value optional.
+- **One command to run.** `bash install.sh` (Windows: `install.ps1`) asks which vector databases (Chroma, Qdrant, pgvector, Weaviate, Milvus, LanceDB) and embedding models you want and starts only those; `docker compose up -d` alone starts RAGStation and Chroma (amd64 and arm64). A sample collection is ready to search once the first admin finished the setup page. The few machine settings (ports, the shared folder) come as a ready `.env` file, every value optional.
 - **A documented API.** REST with an OpenAPI description, step-by-step HTTP examples and a guide for building apps with AI coding agents ([docs/](docs/README.md)).
 - **Open source** under the Apache-2.0 license.
 
@@ -73,7 +73,16 @@ curl -fL --remote-name-all https://github.com/kmkarakaya/ragstation/releases/lat
 bash install.sh
 ```
 
-Without the installer (and on Windows) Chroma is the vector database:
+Windows (PowerShell): the same installer as `install.ps1`, with the same questions (Windows PowerShell 5.1 or PowerShell 7; Docker Desktop must be running). `curl.exe` is part of Windows 10 and newer.
+
+```powershell
+mkdir ragstation
+cd ragstation
+curl.exe -fL --remote-name-all "https://github.com/kmkarakaya/ragstation/releases/latest/download/{install.ps1,docker-compose.yml,docker-compose.ca.yml,docker-compose.no-chroma.yml,embedding-models.json,chat-models.json}"
+powershell -ExecutionPolicy Bypass -File .\install.ps1
+```
+
+Without the installer (no questions) Chroma is the vector database:
 
 ```bash
 mkdir ragstation && cd ragstation
@@ -106,7 +115,7 @@ The second line downloads the settings file and saves it as `.env`; if a `.env` 
 Good to know:
 
 - Everything lives next to `docker-compose.yml`: your uploaded documents (`./data/collections`) and the registry in `./data`, the vectors in `./chroma_data` (the other databases: `./qdrant_data`, `./pgvector_data`, `./weaviate_data`, `./milvus_data`; LanceDB in `./data/lancedb`), the downloaded models in `./models` (Ollama in Docker: `./ollama_data`). `docker compose down` stops the stack and keeps all of it; `docker compose up -d` starts it again in seconds.
-- More databases or models later? Run `bash install.sh` again: it shows what is installed, adds what you choose and never removes a database. Your choices are in `.env` (`RAG_VECTOR_STORES`, `COMPOSE_PROFILES`, `COMPOSE_FILE`); [docs/configuration.md](docs/configuration.md#vector-databases-ollama-and-a-company-ca-docker) explains them.
+- More databases or models later? Run `bash install.sh` (Windows: `powershell -ExecutionPolicy Bypass -File .\install.ps1`) again: it shows what is installed, adds what you choose and never removes a database. Your choices are in `.env` (`RAG_VECTOR_STORES`, `COMPOSE_PROFILES`, `COMPOSE_FILE`); [docs/configuration.md](docs/configuration.md#vector-databases-ollama-and-a-company-ca-docker) explains them.
 - Ollama: the installer runs it in Docker (CPU), or uses the Ollama already running on your computer (with a GPU, for example). On Linux that Ollama must listen on more than `127.0.0.1` (`OLLAMA_HOST=0.0.0.0`); the installer checks it and says how.
 - Company network that inspects HTTPS (downloads fail with certificate errors)? The installer notices it and gives the containers your computer's CA bundle (`docker-compose.ca.yml`).
 - A new version is out? See [Update to a new version](#update-to-a-new-version) below.

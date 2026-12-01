@@ -7,7 +7,7 @@ How a new version reaches users. For maintainers; users update with [README: Upd
 | You push | CI ([.github/workflows/ci.yml](.github/workflows/ci.yml)) does |
 |---|---|
 | A commit to `main` | Runs the tests and publishes the image as `edge`. The README and docs on GitHub change at once. Users on `latest` get nothing. |
-| A tag `vX.Y.Z` | Runs the tests, publishes the image as `latest`, `X.Y.Z` and `X.Y`, and creates the GitHub Release: the notes are the version's section of `CHANGELOG.md` ([scripts/release-notes.sh](scripts/release-notes.sh)) and `docker-compose.yml`, `docker-compose.ca.yml`, `docker-compose.no-chroma.yml`, `install.sh`, `embedding-models.json`, `chat-models.json` and `env.example` (a copy of `.env.example`) are attached. |
+| A tag `vX.Y.Z` | Runs the tests, publishes the image as `latest`, `X.Y.Z` and `X.Y`, and creates the GitHub Release: the notes are the version's section of `CHANGELOG.md` ([scripts/release-notes.sh](scripts/release-notes.sh)) and `docker-compose.yml`, `docker-compose.ca.yml`, `docker-compose.no-chroma.yml`, `install.sh`, `install.ps1`, `embedding-models.json`, `chat-models.json` and `env.example` (a copy of `.env.example`) are attached. |
 | A tag with a `-` (for example `v0.3.0-rc.1`) | A pre-release: the image is published under its own tag only; `latest` does not move and the panel's update notice does not show it. |
 
 If the tests fail, nothing is published. Installed servers never update by themselves: admins see a "vX.Y.Z available" notice in the panel and run the update commands.
