@@ -397,6 +397,7 @@ Immediate fields:
 - `description`
 - `retrievalK`
 - `retrievalDistanceThreshold`
+- `systemPrompt` (see [The system prompt of answers](#the-system-prompt-of-answers); it never touches the index)
 
 Reindex-bound fields:
 
@@ -447,6 +448,7 @@ Example response:
 
 Notes:
 
+- `systemPrompt` (optional string, 1 to 8000 characters) gives the new collection its own prompt for answers. Left out, the collection follows the default. `POST /v1/admin/collections/validate` accepts it too. See [The system prompt of answers](#the-system-prompt-of-answers).
 - Before saving, the backend runs a cheap embedding preflight on the resolved `embeddingProvider` / `embeddingModel`. It never downloads a model or runs an embedding. The optional chat LLM is not checked: collections can be created and indexed without it.
   - `builtin`: the model must be in the built-in catalog. A model that is not downloaded yet is fine; it is downloaded at the start of the first indexing.
   - `openai-compatible`: the collection's embedding service must exist, and a free `GET /models` on it must succeed and (when the service lists models) include the model.
@@ -541,6 +543,7 @@ Notes:
 
 - This DTO is richer than the public RAG collection DTO.
 - `embeddingProvider` / `embeddingModel` are the saved (desired) embedding used by the next reindex; `activeEmbeddingProvider` / `activeEmbeddingModel` are what the active index was built with (see [Live Read Model vs Desired Model](#live-read-model-vs-desired-model)). The active pair is absent until the first successful reindex.
+- `systemPrompt` is the collection's own prompt and is absent while it follows the default; `effectiveSystemPrompt` is the text `/query` answers with and `systemPromptSource` (`collection`, `tenant` or `builtin`) says where it comes from. The public API never returns any of the three. See [The system prompt of answers](#the-system-prompt-of-answers).
 - Collection detail is tenant-scoped; another tenant receives `403 COLLECTION_FORBIDDEN`.
 
 ### `GET /v1/admin/collections/:collectionId/physical-collections`
@@ -654,7 +657,7 @@ Example response:
 Notes:
 
 - `collectionId` and `operation` are optional filters; both can be supplied multiple times for an OR filter over exact matches.
-- Recorded operations include `collection_create`, `collection_update` (with `details.changedFields`: the names of the settings that changed, never their values), `delete` (collection), `document_upload`, `document_delete`, `reindex`, `job_cancel`, `job_delete`, `job_delete_batch`, `access_key_create`, `access_key_update`, `access_key_delete`, `user_create`, `user_update`, `user_delete`, `password_change`, `admin_setup`, `settings_update` (with `details.changedSettings`: the keys, never the values), `embedding_service_create`, `embedding_service_update`, `embedding_service_delete`, `chat_service_create`, `chat_service_update`, `chat_service_delete`, `chat_settings_update`, `chat_settings_reset`, `query` and `retrieve`, plus index job events (`index_job`). Reading a job (`GET /v1/admin/jobs/:jobId` and `/events`) is not recorded. `GET /v1/admin/audit-log/operations` lists the ones in the tenant's log.
+- Recorded operations include `collection_create`, `collection_update` (with `details.changedFields`: the names of the settings that changed, never their values), `delete` (collection), `document_upload`, `document_delete`, `reindex`, `job_cancel`, `job_delete`, `job_delete_batch`, `access_key_create`, `access_key_update`, `access_key_delete`, `user_create`, `user_update`, `user_delete`, `password_change`, `admin_setup`, `settings_update` (with `details.changedSettings`: the keys, never the values), `embedding_service_create`, `embedding_service_update`, `embedding_service_delete`, `chat_service_create`, `chat_service_update`, `chat_service_delete`, `chat_settings_update`, `chat_settings_reset`, `chat_system_prompt_update`, `chat_system_prompt_reset`, `query` and `retrieve`, plus index job events (`index_job`). Reading a job (`GET /v1/admin/jobs/:jobId` and `/events`) is not recorded. `GET /v1/admin/audit-log/operations` lists the ones in the tenant's log.
 - When `collectionId` is provided, the route applies the same tenant visibility checks as other collection-scoped admin endpoints, one collection at a time.
 - Another tenant's collection returns `403 COLLECTION_FORBIDDEN`; an unknown collection returns `404 COLLECTION_NOT_FOUND`.
 - `limit` is capped by the backend, and `nextCursor` is opaque.
@@ -755,6 +758,7 @@ Example request:
 Notes:
 
 - Unknown body keys (including `chatModel`) are rejected with `400 INVALID_REQUEST_BODY`, as on create.
+- `systemPrompt` (a string, or `null` for "back to the default") sets the collection's own prompt for answers; it applies on the next `/query`, with no re-index. Details: [The system prompt of answers](#the-system-prompt-of-answers).
 - Patching reindex-bound fields usually changes `collection.indexState` to `reindex_required`; reads keep using the active embedding until then (see [Live Read Model vs Desired Model](#live-read-model-vs-desired-model)).
 - `PATCH` itself does not run the embedding preflight; use the validate endpoint to check a new embedding first (embedding readiness codes such as `EMBEDDING_MODEL_UNSUPPORTED`, `EMBEDDING_PROVIDER_NOT_CONFIGURED`, `EMBEDDING_PROVIDER_UNREACHABLE`, `EMBEDDING_PROVIDER_AUTH_FAILED`, `EMBEDDING_MODEL_MISSING` appear as blockers, `EMBEDDING_MODEL_NOT_DOWNLOADED` / `EMBEDDING_MODEL_UNVERIFIED` as warnings). The reindex preflight checks it again before a job starts.
 
@@ -925,7 +929,49 @@ The tenant's effective chat LLM, with a free, cached availability check (never a
 
 ### `DELETE /v1/admin/chat-settings`
 
-Removes the tenant's choice → `200 { "settings": {...} }`: answers are off again (`source: "none"`, retrieve-only).
+Removes the tenant's choice → `200 { "settings": {...} }`: answers are off again (`source: "none"`, retrieve-only). The default system prompt below is kept.
+
+### The system prompt of answers
+
+The system prompt is what the chat LLM is told before the retrieved passages: the character of a collection's chatbot (role, tone, length, format, language, extra rules). Each `/query` resolves it in this order:
+
+1. the collection's own prompt (`systemPrompt` on the collection, `systemPromptSource: "collection"`);
+2. else the tenant's **default system prompt** (`PUT /v1/admin/chat-settings/system-prompt`, `"tenant"`);
+3. else RAGStation's **built-in prompt** (`"builtin"`).
+
+A collection or tenant with no stored prompt follows the next level live: changing the default changes every collection that was not customised. Text sent that equals the default it would follow is stored as "follow the default" (`null`), so it stays live too. A change needs no re-index and applies on the next query.
+
+- A prompt is trimmed and must be 1 to 8000 characters; otherwise `400 INVALID_REQUEST_BODY` (also for an empty one or extra fields).
+- The server always appends the retrieved passages after the prompt, under `# Retrieved context`; a prompt cannot leave them out. When the setting `maxContextTokens` is set, a longer prompt leaves less room for passages.
+- The built-in prompt is a headed template: `# Role`, `# Grounding rules`, `# Answer style` (`## Tone`, `## Length`, `## Format`), `# Language`, `# Additional instructions`. Its grounding rules ask the model to answer exactly `__NO_ANSWER_FROM_CONTEXT__` when the passages are not enough, and the server turns that into the "no answer" outcome (see [`/query`](./user_api_endpoints.md#post-v1ragcollectionscollectionidquery)). A custom prompt without that signal is accepted, but then a "no answer" cannot be detected: the model answers in its own words.
+- Never visible through the public `/v1/rag` API: access-key clients cannot read or override it, and there is no per-request prompt.
+- Setting a collection's prompt needs the same capability as other collection updates (operator, admin). `systemPrompt` appears in the changed field names of the collection update in the audit log; the text itself is never logged.
+
+#### `GET /v1/admin/chat-settings/system-prompt`
+
+Any signed-in user. The tenant's default prompt, with what an editor needs:
+
+```json
+{
+  "systemPrompt": "# Role\nYou are a helpful question-answering assistant ...",
+  "source": "builtin",
+  "builtinDefault": "# Role\nYou are a helpful question-answering assistant ...",
+  "noAnswerSignal": "__NO_ANSWER_FROM_CONTEXT__",
+  "maxLength": 8000,
+  "updatedBy": null,
+  "updatedAt": null
+}
+```
+
+`source` is `tenant` (a saved default) or `builtin`. `updatedBy` / `updatedAt` are `null` while there is no saved default.
+
+#### `PUT /v1/admin/chat-settings/system-prompt`
+
+`{ "systemPrompt": "..." }` → `200`, the same shape as GET. Needs `manageChatServices` (admin) and an action token (`x-admin-action-token`). Text equal to the built-in prompt is not stored (`source: "builtin"`). Audited as `chat_system_prompt_update`.
+
+#### `DELETE /v1/admin/chat-settings/system-prompt`
+
+Restores the built-in prompt as the default → `200`, the same shape as GET (`source: "builtin"`). Needs `manageChatServices` and an action token. Audited as `chat_system_prompt_reset`.
 
 ## Documents of a collection
 

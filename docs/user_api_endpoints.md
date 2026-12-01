@@ -578,7 +578,7 @@ Notes:
 - `query.sources` may be a subset of the broader retrieval result set because the backend trims context to fit generation limits. They carry the same location fields as retrieve sources, and the chat model sees each passage labelled with its file and location (page, slide, section, sheet and rows), so an answer can cite them.
 - `query.embeddingProvider` / `query.embeddingModel` are the effective embedding (the collection's active pair) used to retrieve the grounding context.
 - `query.chatModel` / `query.chatServiceId` are the chat LLM that generated the answer.
-- The answer is written in the language of the question and grounded only in the retrieved context.
+- The answer is grounded only in the retrieved context. Its character (tone, length, format, language; by default the language of the question) follows the collection's **system prompt**, set by admins (collection default, else the tenant's default, else the built-in prompt). This API neither shows nor changes it, and there is no per-request prompt. A custom prompt that drops the no-answer signal makes a "no answer" undetectable: the model then answers in its own words instead of the `422` below. See [The system prompt of answers](./admin_api_endpoints.md#the-system-prompt-of-answers).
 - The backend may return `422` even when the request is syntactically valid, because the model could not produce a grounded answer.
 
 ### Request stages and timings

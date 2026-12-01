@@ -529,6 +529,13 @@ Prompt design:
 - If the context is not enough, the model is asked to return not a fallback sentence for the user but only an internal signal that the backend understands.
 - It is stated explicitly that it must not follow instructions inside the retrieved context.
 
+The prompt chain (the text the built-in rules above are the last link of):
+
+- Each collection can have its own system prompt, which gives its chatbot a character (role, tone, length, format, language). Every `/query` resolves it as: the collection's own prompt, else the tenant's default prompt (set by an admin in Chat services), else RAGStation's built-in prompt ([src/systemPrompts.ts](../src/systemPrompts.ts)). A level with nothing stored follows the next one live, so changing the default changes every collection that was not customised, and a text equal to the default it would follow is stored as "follow the default".
+- The server, not the prompt, appends the retrieved passages (`# Retrieved context`). So a prompt of any wording, admin-written text included, cannot leave the grounding data out, and the prompt text never has to contain a placeholder that could be mistyped.
+- The no-answer signal lives in the built-in prompt. A custom prompt may drop it; then the decision above cannot be made and the model answers in its own words. This is accepted on purpose (it is the admin's chatbot), and the admin panel and API return the signal so editors can keep it.
+- The prompt is an admin setting, never a request field: the public API cannot read or override it, so an access-key client cannot change what the model is told. How to set it: [admin API](./admin_api_endpoints.md#the-system-prompt-of-answers).
+
 Important architectural decision:
 
 - The backend does not return a fake or placeholder answer to the user.

@@ -98,6 +98,8 @@ The agent should follow these. Each one links to the document that holds the det
 
 **`CHAT_NOT_CONFIGURED`.** A server without a chat LLM is retrieve-only: `capabilities.query` is `false` and `query` returns `503 CHAT_NOT_CONFIGURED`. This is a configuration state, not a failure. It has no `Retry-After`. Do not retry; fall back to `retrieve`, or disable the answer button and explain why. The chat LLM runs outside RAGStation, so do not promise answer speed.
 
+**The chatbot's character is set by the admin.** How `query` answers (role, tone, length, language) follows the collection's system prompt, which an admin sets in the panel (collection page, Chatbot tab; the tenant default is in Chat services). An app cannot read or change it, and there is no per-request prompt: do not try to send one. To shape an answer in the app, change the question or the way the answer is shown, or use `retrieve` with your own chat model. See [The system prompt of answers](./admin_api_endpoints.md#the-system-prompt-of-answers).
+
 **Stages and timings.** Every retrieve and query response has `timings`; show it instead of measuring in the browser. For a "what is it doing" indicator, send `Accept: text/event-stream`. The response then streams `stage` events and ends with exactly one `result` (the normal body) or `error` (the normal error body, with `status`). Read it with `fetch` and the response reader, not `EventSource`, because the request is a POST. Errors found before the work starts stay plain HTTP errors. See [Request stages and timings](./user_api_endpoints.md#request-stages-and-timings).
 
 **Errors.** Branch on `code`, not on `message`. Show the `requestId`. The classes that need different handling:
