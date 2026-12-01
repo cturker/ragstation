@@ -28,7 +28,7 @@ There is no config file. Every setting has a default, so a fresh server runs wit
 | `RAG_MILVUS_ADDRESS` | none | Milvus's gRPC address, e.g. `localhost:19530` (required when `milvus` is listed) |
 | `RAG_MILVUS_TOKEN` | none | Milvus credentials as `user:password`, or a Zilliz Cloud API key |
 | `RAG_LANCEDB_DIR` | `data/lancedb` | The folder of the embedded LanceDB store (no server needed) |
-| `RAG_OLLAMA_URL` | none | An Ollama server's address, e.g. `http://localhost:11434`; the setup page offers its embedding models (`install.sh` writes it; Ollama is used as an embedding or chat service) |
+| `RAG_OLLAMA_URL` | none | An Ollama server's address, with or without `/v1`, e.g. `http://localhost:11434` (`install.sh` writes it). The setup page after the first admin asks it which models it has and offers the embedding models of `catalog/embedding-models.json` that are pulled into it (the others with their `ollama pull` command); choosing one adds this Ollama as an embedding service named **Ollama**, once. An Ollama that does not answer is a note on that page. Collections never read this variable: they use Ollama through that embedding service (or a chat service) |
 
 Docker-only variables, read by `docker-compose.yml`: `BACKEND_HOST_PORT` (default `3010`), `CHROMA_HOST_PORT` (default `8000`), `RAG_SOURCE_FOLDERS_HOST_DIR` (default `./source-folders`, the host folder mounted as the root of the server folders) and the choice of vector databases below ([Vector databases, Ollama and a company CA](#vector-databases-ollama-and-a-company-ca-docker)).
 
@@ -62,7 +62,7 @@ Only the stores listed in `RAG_VECTOR_STORES` are installed: the API lists only 
 | `COMPOSE_PROFILES` | none | The containers Docker starts besides the backend and Chroma: `qdrant`, `pgvector`, `weaviate`, `milvus`, `ollama` |
 | `CHROMA_REPLICAS` | `1` | `0` turns the Chroma container off (Chroma not chosen) |
 | `PGVECTOR_PASSWORD` | none | Password of the pgvector database; `install.sh` makes a random one. The database keeps the password of its first start |
-| `RAG_OLLAMA_URL` | none | The Ollama `install.sh` set up, as the backend container sees it: `http://ollama:11434/v1` (in Docker) or `http://host.docker.internal:11434/v1` (on this computer) |
+| `RAG_OLLAMA_URL` | none | The Ollama `install.sh` set up, as the backend container sees it: `http://ollama:11434/v1` (in Docker) or `http://host.docker.internal:11434/v1` (on this computer). The setup page offers the embedding models pulled into it |
 | `EXTRA_CA_CERTS` | none | Networks with TLS inspection: this computer's full CA bundle, used by `docker-compose.ca.yml` |
 | `COMPOSE_FILE`, `COMPOSE_PATH_SEPARATOR` | `docker-compose.yml` | `docker-compose.yml:docker-compose.ca.yml` and `:` turn the CA bundle on |
 

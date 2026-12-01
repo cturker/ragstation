@@ -12,13 +12,19 @@ import { isServerSettingsStore } from "../settings.js";
 import { registerSettingsRoutes } from "./settingsRoutes.js";
 import { registerCollectionDefaultsRoutes } from "./collectionDefaultsRoutes.js";
 import { registerSetupWizardRoutes } from "./setupWizardRoutes.js";
-import { installedVectorStores, resolveCollectionDefaults, type ResolvedCollectionDefaults } from "../collections/defaults.js";
+import {
+  installedVectorStores,
+  resolveCollectionDefaults,
+  type EmbeddingDefault,
+  type ResolvedCollectionDefaults,
+} from "../collections/defaults.js";
 import { isCollectionDefaultsStore } from "../collections/types.js";
 import { startReindexJob } from "../indexing/jobs.js";
 import type { RequestContext } from "./requestContext.js";
 import type {
   CollectionRegistry,
   CreateCollectionInput,
+  EmbeddingService,
   IndexJob,
   IndexJobContext,
   IndexJobStatus,
@@ -57,6 +63,8 @@ import {
   type EmbeddingProvider,
 } from "../embeddings/index.js";
 import { resolveEmbeddingTarget, serviceConnection } from "../embeddings/services.js";
+import { findServiceByBaseUrl, OLLAMA_SERVICE_NAME, ollamaEndpoints } from "../embeddings/ollama.js";
+import { installedEmbeddingDefault } from "../embeddings/installed.js";
 import { registerServiceConnectionRoutes, type ServiceKind } from "./serviceRoutes.js";
 import {
   builtinRerankModelIds,
@@ -580,9 +588,21 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
     next();
   });
 
-  /** The tenant's defaults for new collections (setup wizard, Settings), else the built-in model and first store. */
+  /**
+   * The embedding while no default is chosen: a model that is on the machine already (the built-in one when it is
+   * downloaded, else a pulled Ollama model), so nothing nobody selected is downloaded; the built-in model when
+   * nothing is installed.
+   */
+  function fallbackEmbeddingFor(context: RequestContext): Promise<EmbeddingDefault> {
+    return installedEmbeddingDefault({
+      runtimeConfig,
+      listServices: async () => (deps.registry ? deps.registry.listEmbeddingServices(context) : []),
+    });
+  }
+
+  /** The tenant's defaults for new collections (setup wizard, Settings), else the first store and installed model. */
   function collectionDefaultsFor(context: RequestContext): Promise<ResolvedCollectionDefaults> {
-    return resolveCollectionDefaults(deps.registry, context, installedVectorStores(vectorStores));
+    return resolveCollectionDefaults(deps.registry, context, installedVectorStores(vectorStores), () => fallbackEmbeddingFor(context));
   }
 
   async function getConfigDefaults(context: RequestContext) {
@@ -630,6 +650,8 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
     vectorStores: deps.vectorStores,
     chooseEmbeddingService: (context: RequestContext, provider: EmbeddingProvider, requested: string | null | undefined) =>
       chooseEmbeddingService(context, provider, requested, "create"),
+    fallbackEmbedding: fallbackEmbeddingFor,
+    ollamaEmbeddingService: { find: findOllamaEmbeddingService, ensure: ensureOllamaEmbeddingService },
   };
   registerCollectionDefaultsRoutes(router, {
     ...defaultsRouteDeps,
@@ -741,9 +763,55 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
     ];
   }
 
-  registerServiceConnectionRoutes(router, "/embedding-services", embeddingServiceKind, {
+  const embeddingServiceHelpers = registerServiceConnectionRoutes(router, "/embedding-services", embeddingServiceKind, {
     middleware: [requireRegistry],
   });
+
+  // ---- The Ollama of RAG_OLLAMA_URL as an embedding service (setup wizard, defaults for new collections) ----
+
+  /** The tenant's embedding service at RAG_OLLAMA_URL (base URLs compared normalized), or null. */
+  async function findOllamaEmbeddingService(context: RequestContext): Promise<EmbeddingService | null> {
+    if (!runtimeConfig.ollamaUrl) return null;
+    const services = await deps.registry!.listEmbeddingServices(context);
+    return findServiceByBaseUrl(services, ollamaEndpoints(runtimeConfig.ollamaUrl).baseUrl);
+  }
+
+  /** Created through the embedding services' own code (same checks, limits and audit operation as the panel's). */
+  async function createOllamaEmbeddingServiceIfMissing(context: RequestContext): Promise<EmbeddingService> {
+    const existing = await findOllamaEmbeddingService(context);
+    if (existing) return existing;
+    if (!runtimeConfig.ollamaUrl) throw new HttpError(500, "INTERNAL_ERROR", "RAG_OLLAMA_URL is not set.");
+    const taken = new Set((await deps.registry!.listEmbeddingServices(context)).map((service) => service.displayName.toLowerCase()));
+    let name = OLLAMA_SERVICE_NAME;
+    for (let count = 2; taken.has(name.toLowerCase()); count += 1) name = `${OLLAMA_SERVICE_NAME} ${count}`;
+    const { service } = await embeddingServiceHelpers.create(context, {
+      name,
+      baseUrl: ollamaEndpoints(runtimeConfig.ollamaUrl).baseUrl,
+    });
+    emitOperationalLog(deps.logEvent, {
+      requestId: context.requestId,
+      tenantId: context.tenantId,
+      userId: context.userId,
+      operation: "embedding_service_create",
+      status: "succeeded",
+      details: { serviceId: service.id, name: service.displayName, baseUrl: service.baseUrl, source: "ollama" },
+    });
+    return service;
+  }
+
+  // One at a time per tenant: two requests at once (or a retry) find the service the first one created.
+  const ollamaServiceQueue = new Map<string, Promise<void>>();
+
+  function ensureOllamaEmbeddingService(context: RequestContext): Promise<EmbeddingService> {
+    const run = (ollamaServiceQueue.get(context.tenantId) ?? Promise.resolve())
+      .then(() => createOllamaEmbeddingServiceIfMissing(context));
+    const settled = run.then(() => {}, () => {});
+    ollamaServiceQueue.set(context.tenantId, settled);
+    void settled.then(() => {
+      if (ollamaServiceQueue.get(context.tenantId) === settled) ollamaServiceQueue.delete(context.tenantId);
+    });
+    return run;
+  }
 
   // ---- Chat services and the tenant's chat choice (/v1/admin/chat-services, /v1/admin/chat-settings) ----
 
@@ -988,6 +1056,13 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
       assertChunkSettings(input);
       assertVectorStoreInstalled(vectorStores, input.vectorStoreId!);
       const provider = input.embeddingProvider ?? defaults.embedding.provider;
+      // Nothing chosen and the installed model is the server's Ollama's, without a service yet: using it adds the
+      // service, as the setup page does.
+      const ollamaFallback = defaults.source === "fallback" && defaults.embedding.provider === "openai-compatible"
+        && !defaults.embedding.serviceId && provider === "openai-compatible" && input.embeddingModel === defaults.embedding.model;
+      if (ollamaFallback && !input.embeddingServiceId) {
+        input.embeddingServiceId = (await ensureOllamaEmbeddingService(context)).id;
+      }
       input.embeddingServiceId = (await chooseEmbeddingService(context, provider, input.embeddingServiceId, "create")) ?? undefined;
 
       await assertEmbeddingAvailable({

@@ -1,10 +1,12 @@
 import type { RequestHandler, Router } from "express";
 import { z } from "zod";
 import {
+  FALLBACK_EMBEDDING_DEFAULT,
   getSetupWizardState,
   installedVectorStores,
   resolveCollectionDefaults,
   serializeCollectionDefaults,
+  type EmbeddingDefault,
   type InstalledVectorStore,
   type ResolvedCollectionDefaults,
 } from "../collections/defaults.js";
@@ -13,13 +15,23 @@ import {
   SETUP_WIZARD_DONE,
   SETUP_WIZARD_PENDING,
   SETUP_WIZARD_STATE_KEY,
+  type EmbeddingService,
 } from "../collections/types.js";
+import { loadEmbeddingCatalog, type EmbeddingCatalogModel } from "../embeddings/catalog.js";
 import {
   BUILTIN_EMBEDDING_SERVICE_NAME,
   getBuiltinEmbeddingModelSpec,
   isBuiltinModelCached,
   listEmbeddingModels,
 } from "../embeddings/index.js";
+import {
+  findServiceByBaseUrl,
+  listOllamaModels,
+  OLLAMA_LIST_TIMEOUT_MS,
+  OLLAMA_SERVICE_NAME,
+  ollamaEndpoints,
+  ollamaModelKey,
+} from "../embeddings/ollama.js";
 import { serviceConnection } from "../embeddings/services.js";
 import type { IndexJobRunner } from "../indexing/jobRunner.js";
 import type { OperationalLogSink } from "../observability/logger.js";
@@ -104,36 +116,113 @@ export function registerSetupWizardRoutes(
     }
   }
 
-  /** The built-in models (size, downloaded or not) and the models every embedding service of the tenant lists. */
+  /** The model catalog's entries; none (and why) when the file cannot be read: the page works without it. */
+  async function readModelCatalog(): Promise<{ models: EmbeddingCatalogModel[]; error?: string }> {
+    try {
+      return { models: await loadEmbeddingCatalog(runtimeConfig.projectRoot) };
+    } catch (error) {
+      return { models: [], error: errorMessage(error) };
+    }
+  }
+
+  /**
+   * The Ollama of RAG_OLLAMA_URL: the catalog's Ollama models, each pulled (`installed`) or not (with its pull
+   * command, never a default). An Ollama that does not answer is a note, never an error. `serviceId` is the tenant's
+   * embedding service at that address, or null: POST then creates it.
+   */
+  async function describeOllama(stored: EmbeddingService[], catalog: { models: EmbeddingCatalogModel[]; error?: string }) {
+    if (!runtimeConfig.ollamaUrl) return { ollama: { configured: false as const }, models: [] };
+    const { rootUrl, baseUrl } = ollamaEndpoints(runtimeConfig.ollamaUrl);
+    const service = findServiceByBaseUrl(stored, baseUrl);
+    const listing = await listOllamaModels(
+      runtimeConfig.ollamaUrl,
+      { timeoutMs: Math.min(runtimeConfig.readyTimeoutMs, OLLAMA_LIST_TIMEOUT_MS) },
+    );
+    const state = { configured: true as const, baseUrl, serviceId: service?.id ?? null, reachable: listing.reachable };
+    if (!listing.reachable) {
+      const note = `Ollama at ${rootUrl} does not answer (${listing.error ?? "no answer"}), so its models are not listed. `
+        + "Start it and open this page again, or finish with the built-in model and change the default under Settings later.";
+      return { ollama: { ...state, note }, models: [] };
+    }
+    const pulled = new Set(listing.models.map(ollamaModelKey));
+    const models = catalog.models.filter((entry) => entry.provider === "ollama").map((entry) => {
+      const installed = pulled.has(ollamaModelKey(entry.model));
+      return {
+        provider: "openai-compatible" as const,
+        model: entry.model,
+        serviceId: service?.id ?? null,
+        serviceName: service?.displayName ?? OLLAMA_SERVICE_NAME,
+        source: "ollama" as const,
+        label: entry.label,
+        downloadMb: entry.downloadMb,
+        dimensions: entry.dimensions ?? null,
+        contextTokens: entry.contextTokens,
+        turkish: entry.turkish,
+        installed,
+        ...(installed ? {} : { pullCommand: `ollama pull ${entry.model}` }),
+      };
+    });
+    const note = catalog.error
+      ? `The model catalog could not be read (${catalog.error}), so the models of Ollama at ${rootUrl} are not listed.`
+      : models.some((model) => model.installed)
+        ? undefined
+        : `Ollama at ${rootUrl} has none of the catalog's embedding models yet. Pull one on the server, then open this page again.`;
+    return { ollama: { ...state, ...(note ? { note } : {}) }, models };
+  }
+
+  /**
+   * What the model step offers: the built-in models (size, downloaded or not), the pulled Ollama models of the
+   * catalog, the models every embedding service of the tenant lists, and last the catalog's Ollama models that are
+   * not pulled yet. `installed`: the model is on this machine already (built-in: its files are in the model cache;
+   * Ollama: pulled), so choosing it downloads nothing.
+   */
   async function listChoosableModels(context: RequestContext) {
-    const services = deps.registry
-      ? (await deps.registry.listEmbeddingServices(context)).map((service) => ({
-        connection: serviceConnection(service),
-        name: service.displayName,
-      }))
-      : [];
-    const catalog = await (deps.healthChecks?.listEmbeddingModels ?? listEmbeddingModels)(runtimeConfig, { services });
+    const stored = deps.registry ? await deps.registry.listEmbeddingServices(context) : [];
+    const services = stored.map((service) => ({ connection: serviceConnection(service), name: service.displayName }));
+    const facts = await readModelCatalog();
+    const [catalog, ollama] = await Promise.all([
+      (deps.healthChecks?.listEmbeddingModels ?? listEmbeddingModels)(runtimeConfig, { services }),
+      describeOllama(stored, facts),
+    ]);
     const builtin = catalog.providers.builtin.models.map((model) => {
       const spec = getBuiltinEmbeddingModelSpec(model);
+      const entry = facts.models.find((item) => item.provider === "builtin" && item.model === model);
+      const downloaded = isBuiltinModelCached(model, runtimeConfig.embedding.cacheDir);
       return {
         provider: "builtin" as const,
         model,
         serviceId: null,
         serviceName: BUILTIN_EMBEDDING_SERVICE_NAME,
+        source: "builtin" as const,
         dimensions: spec?.dimensions ?? null,
         approxDownloadMb: spec?.approxDownloadMb ?? null,
-        downloaded: isBuiltinModelCached(model, runtimeConfig.embedding.cacheDir),
+        downloaded,
+        installed: downloaded,
+        ...(entry ? { label: entry.label, contextTokens: entry.contextTokens, turkish: entry.turkish } : {}),
       };
     });
-    const offered = catalog.embeddingServices.flatMap((service) => service.models.map((model) => ({
-      provider: "openai-compatible" as const,
-      model,
-      serviceId: service.id,
-      serviceName: service.name,
-    })));
+    // A pulled catalog model is listed once: as the Ollama entry, not again among its service's models.
+    const listedAsOllama = new Set(ollama.models
+      .filter((model) => model.installed && model.serviceId)
+      .map((model) => `${model.serviceId}|${ollamaModelKey(model.model)}`));
+    const offered = catalog.embeddingServices.flatMap((service) => service.models
+      .filter((model) => !listedAsOllama.has(`${service.id}|${ollamaModelKey(model)}`))
+      .map((model) => ({
+        provider: "openai-compatible" as const,
+        model,
+        serviceId: service.id,
+        serviceName: service.name,
+        source: "service" as const,
+      })));
     return {
-      embeddingModels: [...builtin, ...offered],
+      embeddingModels: [
+        ...builtin,
+        ...ollama.models.filter((model) => model.installed),
+        ...offered,
+        ...ollama.models.filter((model) => !model.installed),
+      ],
       embeddingServices: catalog.embeddingServices.map(({ models, ...service }) => ({ ...service, modelCount: models.length })),
+      ollama: ollama.ollama,
     };
   }
 
@@ -172,13 +261,20 @@ export function registerSetupWizardRoutes(
     try {
       const context = res.locals.requestContext as RequestContext;
       const stores = installedVectorStores(deps.vectorStores);
-      const [state, vectorStores, models, defaults, willCreate] = await Promise.all([
+      const [state, vectorStores, models, willCreate] = await Promise.all([
         getSetupWizardState(deps.registry),
         Promise.all(stores.map(probeVectorStore)),
         listChoosableModels(context),
-        resolveCollectionDefaults(deps.registry, context, stores),
         sampleWillBeCreated(),
       ]);
+      // Nothing chosen yet: the first installed model of the list (the built-in one first, then Ollama's), so the
+      // page never proposes a download while a model is there; the built-in model when nothing is installed.
+      const defaults = await resolveCollectionDefaults(deps.registry, context, stores, async (): Promise<EmbeddingDefault> => {
+        const installed = models.embeddingModels.find((model) => "installed" in model && model.installed);
+        return installed
+          ? { provider: installed.provider, model: installed.model, serviceId: installed.serviceId }
+          : { ...FALLBACK_EMBEDDING_DEFAULT };
+      });
       res.setHeader("Cache-Control", "no-store");
       res.json({
         required: state === SETUP_WIZARD_PENDING,
@@ -200,7 +296,7 @@ export function registerSetupWizardRoutes(
       const body = parseBody(
         setupWizardBodySchema,
         req.body,
-        "Send { vectorStoreId, embedding: { provider, model, serviceId? }, createSample? }.",
+        "Send { vectorStoreId, embedding: { provider, model, serviceId?, source? }, createSample? }.",
       );
       if ((await getSetupWizardState(deps.registry)) !== SETUP_WIZARD_PENDING) throw notPending();
 

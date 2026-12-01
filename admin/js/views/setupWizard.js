@@ -1,6 +1,7 @@
 import { adminMutationRequest, adminSetupWizardUrl, apiRequest, normalizeError } from "../api.js";
 import { canAdminAction } from "../auth.js";
 import { clearNode, createEl, setButtonLoading, showToast } from "../dom.js";
+import { isSelectable, modelKey, nothingInstalled, preselectedModelKey } from "../setupWizardModels.js";
 import { elements, state } from "../state.js";
 
 // The one-time setup wizard after the first admin (GET/POST /v1/admin/setup-wizard): which of the vector databases
@@ -10,20 +11,22 @@ import { elements, state } from "../state.js";
 
 const STEPS = ["store", "model", "finish"];
 const OPTION = "flex cursor-pointer items-start gap-3 rounded-xl border border-slate-200 bg-white px-4 py-3 shadow-sm hover:border-indigo-300";
+const OPTION_DISABLED = "flex items-start gap-3 rounded-xl border border-slate-200 bg-slate-50 px-4 py-3";
 const NOTE = "text-xs text-slate-500";
+// The catalog's Turkish rating of a model (the server sends the key).
+const TURKISH = {
+    focused: { text: "Turkish: built for Turkish.", className: "text-xs text-emerald-700" },
+    supported: { text: "Turkish: supported (a multilingual model)." },
+    no: { text: "Turkish: not supported (an English model).", className: "text-xs text-amber-700" },
+};
 
 export function emptySetupWizardState() {
     return { data: null, step: 0, storeId: "", modelKey: "", createSample: false, finishing: false, onDone: null };
 }
 
-/** A model's key in the radio list: provider, service and model together. */
-function modelKey(choice) {
-    if (!choice?.provider || !choice?.model) return "";
-    return `${choice.provider}|${choice.serviceId || ""}|${choice.model}`;
-}
-
 function selectedModel() {
-    return (state.setupWizard.data?.embeddingModels || []).find((model) => modelKey(model) === state.setupWizard.modelKey) || null;
+    return (state.setupWizard.data?.embeddingModels || [])
+        .find((model) => isSelectable(model) && modelKey(model) === state.setupWizard.modelKey) || null;
 }
 
 function selectedStore() {
@@ -46,12 +49,12 @@ export async function openSetupWizardIfRequired(onDone) {
     if (!data?.required) return false;
     const models = Array.isArray(data.embeddingModels) ? data.embeddingModels : [];
     const stores = Array.isArray(data.vectorStores) ? data.vectorStores : [];
-    const defaultKey = modelKey(data.defaults?.embedding);
     state.setupWizard = {
         ...emptySetupWizardState(),
         data: { ...data, embeddingModels: models, vectorStores: stores },
         storeId: stores.some((store) => store.id === data.defaults?.vectorStoreId) ? data.defaults.vectorStoreId : stores[0]?.id || "",
-        modelKey: models.some((model) => modelKey(model) === defaultKey) ? defaultKey : modelKey(models[0]),
+        // A model that is on the server already comes first: nothing nobody chose is downloaded.
+        modelKey: preselectedModelKey(models, data.defaults),
         createSample: Boolean(data.sample?.willCreate),
         onDone,
     };
@@ -77,18 +80,19 @@ function showWizardError(message) {
 }
 
 /** One radio option: the input and a label for it (never markup from data). */
-function radioOption({ name, id, value, checked, title, details, onSelect }) {
-    const row = createEl("div", OPTION);
+function radioOption({ name, id, value, checked, title, details, onSelect, disabled = false }) {
+    const row = createEl("div", disabled ? OPTION_DISABLED : OPTION);
     const input = createEl("input", "mt-1 h-4 w-4");
     input.type = "radio";
     input.name = name;
     input.id = id;
     input.value = value;
-    input.checked = checked;
+    input.checked = checked && !disabled;
+    input.disabled = disabled;
     input.addEventListener("change", () => { if (input.checked) onSelect(value); });
-    const label = createEl("label", "flex-1 cursor-pointer");
+    const label = createEl("label", disabled ? "flex-1 cursor-not-allowed" : "flex-1 cursor-pointer");
     label.htmlFor = id;
-    label.appendChild(createEl("span", "block text-sm font-semibold text-slate-900 break-all-words", title));
+    label.appendChild(createEl("span", `block text-sm font-semibold break-all-words ${disabled ? "text-slate-500" : "text-slate-900"}`, title));
     details.filter(Boolean).forEach((line) => label.appendChild(createEl("span", `mt-0.5 block ${line.className || NOTE}`, line.text)));
     row.appendChild(input);
     row.appendChild(label);
@@ -119,38 +123,79 @@ function renderStores() {
     });
 }
 
+/** Size, vector length and longest text of a model, as far as the server knows them. */
+function modelFacts(model) {
+    const size = Number.isFinite(model.downloadMb) ? model.downloadMb : model.approxDownloadMb;
+    const facts = [
+        Number.isFinite(size) ? `${size} MB` : "",
+        Number.isFinite(model.dimensions) ? `${model.dimensions} dimensions` : "",
+        Number.isFinite(model.contextTokens) ? `texts up to ${model.contextTokens} tokens` : "",
+    ].filter(Boolean);
+    return facts.length > 0 ? { text: `${facts.join(", ")}.` } : null;
+}
+
+function downloadSize(model) {
+    return Number.isFinite(model?.approxDownloadMb) ? `about ${model.approxDownloadMb} MB` : "the model";
+}
+
 function modelDetails(model) {
+    const facts = [modelFacts(model), TURKISH[model.turkish] || null];
     if (model.provider === "builtin") {
-        const size = Number.isFinite(model.approxDownloadMb) ? `about ${model.approxDownloadMb} MB` : "a download";
         return [
             { text: "Built in: runs inside the backend on the CPU; nothing leaves the server." },
+            ...facts,
             model.downloaded
                 ? { text: "Downloaded already.", className: "text-xs text-emerald-700" }
-                : { text: `Not downloaded yet: ${size}, downloaded at the first indexing.`, className: "text-xs text-amber-700" },
+                : { text: `Not downloaded yet: choosing it downloads ${downloadSize(model)} at the first indexing.`, className: "text-xs text-amber-700" },
+        ];
+    }
+    if (model.source === "ollama" && model.installed === false) {
+        return [
+            ...facts,
+            { text: "Not in Ollama yet. Run this on the server, then open this page again:", className: "text-xs text-amber-700" },
+            { text: model.pullCommand || `ollama pull ${model.model}`, className: "font-mono text-xs text-slate-700" },
+        ];
+    }
+    if (model.source === "ollama") {
+        return [
+            model.serviceId
+                ? { text: `Ollama, embedding service: ${model.serviceName || model.serviceId}` }
+                : { text: "Ollama: finishing the setup adds it as an embedding service." },
+            ...facts,
         ];
     }
     return [{ text: `Embedding service: ${model.serviceName || model.serviceId}` }];
+}
+
+function modelTitle(model) {
+    return model.label && model.label !== model.model ? `${model.label} (${model.model})` : model.model;
 }
 
 function renderModels() {
     const list = clearNode(elements.setupWizardModels);
     if (!list) return;
     const data = state.setupWizard.data;
+    if (nothingInstalled(data?.embeddingModels)) {
+        const builtin = (data?.embeddingModels || []).find((model) => model.provider === "builtin");
+        list.appendChild(createEl("p", "text-xs text-amber-700", `No embedding model is on this server yet. The built-in model is preselected: it downloads ${downloadSize(builtin)} the first time documents are indexed.`));
+    }
     (data?.embeddingModels || []).forEach((model, index) => {
         list.appendChild(radioOption({
             name: "setupWizardModel",
             id: `setupWizardModel-${index}`,
             value: modelKey(model),
             checked: modelKey(model) === state.setupWizard.modelKey,
-            title: model.model,
+            title: modelTitle(model),
             details: modelDetails(model),
             onSelect: (value) => { state.setupWizard.modelKey = value; },
+            disabled: !isSelectable(model),
         }));
     });
+    if (data?.ollama?.note) list.appendChild(createEl("p", "text-xs text-amber-700", data.ollama.note));
     (data?.embeddingServices || []).filter((service) => !service.reachable || service.authOk === false).forEach((service) => {
         list.appendChild(createEl("p", "text-xs text-amber-700", `${service.name} is not reachable right now${service.error ? ` (${service.error})` : ""}, so its models are not listed.`));
     });
-    if ((data?.embeddingServices || []).length === 0) {
+    if ((data?.embeddingServices || []).length === 0 && !data?.ollama?.configured) {
         list.appendChild(createEl("p", NOTE, "To choose a model of Ollama, OpenAI or another service, add it under Embedding services first (Later, then open the panel again), or change the default under Settings afterwards."));
     }
 }
@@ -251,7 +296,12 @@ async function finishSetupWizard(event) {
             method: "POST",
             body: JSON.stringify({
                 vectorStoreId: store.id,
-                embedding: { provider: model.provider, model: model.model, ...(model.serviceId ? { serviceId: model.serviceId } : {}) },
+                // An Ollama model without a service yet: the server finds or adds the service of its Ollama.
+                embedding: {
+                    provider: model.provider,
+                    model: model.model,
+                    ...(model.serviceId ? { serviceId: model.serviceId } : model.source === "ollama" ? { source: "ollama" } : {}),
+                },
                 createSample: Boolean(elements.setupWizardSample?.checked),
             }),
         });

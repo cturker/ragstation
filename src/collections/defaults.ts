@@ -46,7 +46,10 @@ export function installedVectorStores(resolver?: Pick<VectorStoreResolver, "list
 /** The embedding a new collection gets when the request names none. */
 export type EmbeddingDefault = { provider: EmbeddingProvider; model: string; serviceId: string | null };
 
-/** Without stored defaults: the built-in model (no setup, nothing leaves the server). */
+/**
+ * The built-in model (no setup, nothing leaves the server): the default when nothing is stored and no model is
+ * installed, see installedEmbeddingDefault.
+ */
 export const FALLBACK_EMBEDDING_DEFAULT: Readonly<EmbeddingDefault> = Object.freeze({
   provider: "builtin",
   model: DEFAULT_BUILTIN_EMBEDDING_MODEL,
@@ -57,27 +60,30 @@ export type ResolvedCollectionDefaults = {
   /** Always an installed store. */
   vectorStoreId: string;
   embedding: EmbeddingDefault;
-  /** "stored": chosen by an admin (setup wizard, Settings); "fallback": nothing chosen, the built-in fallbacks. */
+  /** "stored": chosen by an admin (setup wizard, Settings); "fallback": nothing chosen (see resolveCollectionDefaults). */
   source: "stored" | "fallback";
   updatedBy: string | null;
   updatedAt: string | null;
 };
 
 /**
- * The tenant's defaults for new collections: the stored choice, else the built-in model and the first installed
- * vector store. A stored store that is no longer installed (the machine changed) gives way to the first installed one.
+ * The tenant's defaults for new collections: the stored choice, else the first installed vector store and
+ * `fallbackEmbedding` (the HTTP API passes installedEmbeddingDefault: a model that is on the machine already, so
+ * nothing nobody chose is downloaded); without one, the built-in model. A stored store that is no longer installed
+ * (the machine changed) gives way to the first installed one.
  */
 export async function resolveCollectionDefaults(
   registry: unknown,
   context: RequestContext,
   stores: InstalledVectorStore[],
+  fallbackEmbedding?: () => Promise<EmbeddingDefault>,
 ): Promise<ResolvedCollectionDefaults> {
   const fallbackStoreId = stores[0]?.id ?? FALLBACK_VECTOR_STORE_ID;
   const stored = isCollectionDefaultsStore(registry) ? await registry.getCollectionDefaults(context) : null;
   if (!stored) {
     return {
       vectorStoreId: fallbackStoreId,
-      embedding: { ...FALLBACK_EMBEDDING_DEFAULT },
+      embedding: fallbackEmbedding ? await fallbackEmbedding() : { ...FALLBACK_EMBEDDING_DEFAULT },
       source: "fallback",
       updatedBy: null,
       updatedAt: null,

@@ -6425,7 +6425,17 @@ components:
           type: [string, "null"]
           description: >-
             openai-compatible only: one of the tenant's embedding services. Left out, the default service (as on a
-            collection create).
+            collection create), unless `source` is "ollama".
+        source:
+          type: string
+          enum: [ollama]
+          description: >-
+            Without a serviceId: a model of the Ollama of RAG_OLLAMA_URL, as GET /v1/admin/setup-wizard lists it. The
+            server uses the tenant's embedding service with that base URL and creates one named "Ollama" when there
+            is none (once; audited as embedding_service_create). The model is checked first, so a model that is not
+            pulled (422 UNAVAILABLE_MODEL) or an Ollama that does not answer (503 EMBEDDING_PROVIDER_UNREACHABLE)
+            adds no service. 422 EMBEDDING_PROVIDER_NOT_CONFIGURED when RAG_OLLAMA_URL is not set. Only with the
+            openai-compatible provider (400). With a serviceId it changes nothing.
     CollectionDefaults:
       type: object
       required: [vectorStoreId, embedding, source, updatedBy, updatedAt]
@@ -6473,7 +6483,7 @@ components:
             $ref: "#/components/schemas/InstalledVectorStore"
     SetupWizardResponse:
       type: object
-      required: [required, vectorStores, embeddingModels, embeddingServices, defaults, sample]
+      required: [required, vectorStores, embeddingModels, embeddingServices, ollama, defaults, sample]
       properties:
         required:
           type: boolean
@@ -6497,11 +6507,12 @@ components:
         embeddingModels:
           type: array
           description: >-
-            The built-in models first (with size and whether they are downloaded already), then every model the
-            tenant's embedding services list.
+            In this order: the built-in models (with size and whether they are downloaded already), the catalog's
+            Ollama models that are pulled into the Ollama of RAG_OLLAMA_URL, every model the tenant's embedding
+            services list, and the catalog's Ollama models that are not pulled yet (never a default).
           items:
             type: object
-            required: [provider, model, serviceId, serviceName]
+            required: [provider, model, serviceId, serviceName, source]
             properties:
               provider:
                 $ref: "#/components/schemas/EmbeddingProvider"
@@ -6509,14 +6520,73 @@ components:
                 type: string
               serviceId:
                 type: [string, "null"]
+                description: >-
+                  source "ollama": the tenant's embedding service at RAG_OLLAMA_URL, or null when there is none yet
+                  (send the choice with `source: "ollama"` and the server adds it).
               serviceName:
                 type: string
+              source:
+                type: string
+                enum: [builtin, ollama, service]
+                description: >-
+                  builtin: runs inside the backend. ollama: a model of catalog/embedding-models.json in the Ollama of
+                  RAG_OLLAMA_URL. service: listed by one of the tenant's embedding services.
+              label:
+                type: string
+                description: The catalog's name of the model (builtin when the catalog has it, ollama).
               dimensions:
                 type: [integer, "null"]
+                description: Vector length (builtin, ollama).
               approxDownloadMb:
                 type: [integer, "null"]
+                description: builtin only.
               downloaded:
                 type: boolean
+                description: builtin only.
+              downloadMb:
+                type: integer
+                description: ollama only, the size of `ollama pull`.
+              contextTokens:
+                type: integer
+                description: The longest input in tokens (builtin when the catalog has it, ollama).
+              turkish:
+                type: string
+                enum: [focused, supported, "no"]
+                description: >-
+                  The catalog's rating for Turkish text: focused (built for Turkish), supported (a multilingual model),
+                  no (an English model).
+              installed:
+                type: boolean
+                description: >-
+                  builtin and ollama: the model is on this machine already (built-in: its files are in the model
+                  cache; ollama: pulled). An ollama model with false cannot be a default; a built-in one can, and is
+                  then downloaded on its first use. While no default is stored, `defaults.embedding` is the first
+                  installed model (the built-in one first), and the built-in model only when nothing is installed.
+              pullCommand:
+                type: string
+                description: 'ollama with installed false: the command that pulls it, e.g. "ollama pull bge-m3".'
+        ollama:
+          type: object
+          description: >-
+            The Ollama of RAG_OLLAMA_URL. An Ollama that does not answer is never an error: reachable is false, a
+            note says so and no Ollama model is listed.
+          required: [configured]
+          properties:
+            configured:
+              type: boolean
+              description: Whether RAG_OLLAMA_URL is set. False, the other fields are left out.
+            baseUrl:
+              type: string
+              description: Its OpenAI-compatible base URL (RAG_OLLAMA_URL with /v1), what its embedding service uses.
+            serviceId:
+              type: [string, "null"]
+              description: The tenant's embedding service with that base URL, or null.
+            reachable:
+              type: boolean
+              description: Whether it listed its models (GET /api/tags, else GET /v1/models).
+            note:
+              type: string
+              description: Why no Ollama model can be chosen (it does not answer, or none of the catalog's is pulled).
         embeddingServices:
           type: array
           description: The tenant's embedding services with their reachability (a free GET /models).

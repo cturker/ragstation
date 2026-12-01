@@ -54,7 +54,7 @@ export const MACHINE_ENV = {
   trustProxy: "RAG_TRUST_PROXY",
   // Vector databases (src/vectorstores/settings.ts): which are installed, and how to reach each.
   ...VECTOR_STORE_ENV,
-  /** An Ollama server's address; only read and reported for now. */
+  /** An Ollama server's address (install.sh writes it): the setup page offers the embedding models pulled into it. */
   ollamaUrl: "RAG_OLLAMA_URL",
 } as const;
 
