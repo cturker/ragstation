@@ -134,7 +134,7 @@ Server facts a client needs to build its UI, so it never keeps its own copy of t
 - `neighbourPassages` gives the limits of `neighbourWindow`, for forms. See [Neighbouring passages](#neighbouring-passages).
 - `sourceFolders.configured` is `true` when the machine setting `RAG_SOURCE_FOLDERS_DIR` is set (see [configuration](./configuration.md)): collections can then read a [server folder](#server-folders). A create form hides the folder choice when it is `false`.
 - `builtinThreads` is the built-in model's CPU threads (the effective number; a machine setting, `RAG_EMBEDDING_BUILTIN_THREADS`, see [configuration](./configuration.md)). The server-wide limits (queue wait, index jobs at once, requests per minute, ...) and the public API settings are in [`GET /v1/admin/settings`](#server-settings), not here.
-- `servicePresets` are starting points for `POST /v1/admin/embedding-services` and `POST /v1/admin/chat-services` (`kinds` says which fit). Their URLs assume the backend runs in Docker and the service on the same computer; outside Docker use `localhost`.
+- `servicePresets` are starting points for `POST /v1/admin/embedding-services` and `POST /v1/admin/chat-services` (`kinds` says which fit). When the server has `RAG_OLLAMA_URL` (the Ollama `install.sh` set up), the `ollama` preset carries that address (for example `http://ollama:11434/v1`) and the label "Ollama (set up by the installer)". Their URLs assume the backend runs in Docker and the service on the same computer; outside Docker use `localhost`.
 
 ### `GET /v1/admin/vector-stores`
 

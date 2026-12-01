@@ -108,7 +108,7 @@ import { externalEmbeddingQueueStates } from "../embeddings/index.js";
 import { waitingForSlotMessage } from "../indexing/jobRunner.js";
 import { LLM_CONCURRENCY_NOTE } from "../chat.js";
 import { EMBEDDING_PROVIDERS } from "../embeddings/models.js";
-import { SERVICE_PRESETS } from "../providers/presets.js";
+import { servicePresetsFor } from "../providers/presets.js";
 import { describeRelease } from "../release.js";
 import { appVersion } from "../version.js";
 import { prepareRerankModel, rerankModelState } from "../reranking/builtinReranker.js";
@@ -1110,7 +1110,8 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
         jobStatuses: [...JOB_STATUS_VALUES],
         embeddingProviders: [...EMBEDDING_PROVIDERS],
         distanceMetrics: [...DISTANCE_METRICS],
-        servicePresets: SERVICE_PRESETS,
+        // With RAG_OLLAMA_URL (the Ollama the installer set up), the Ollama preset points at it.
+        servicePresets: servicePresetsFor(runtimeConfig.ollamaUrl ? ollamaEndpoints(runtimeConfig.ollamaUrl).baseUrl : null),
         // The vector databases installed on this server (RAG_VECTOR_STORES), in order: the first is the default of new
         // collections. Their state and use: GET /v1/admin/vector-stores.
         vectorStores: describeVectorStores(vectorStores).map(({ id, kind, label }) => ({ id, kind, label })),
