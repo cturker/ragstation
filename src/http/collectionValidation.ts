@@ -16,6 +16,7 @@ import {
 import { describeEmbeddingReadiness } from "../readiness.js";
 import { resolveEmbeddingTarget } from "../embeddings/services.js";
 import { normalizeEmbeddingServiceId } from "../collections/indexState.js";
+import { FALLBACK_EMBEDDING_DEFAULT, type EmbeddingDefault } from "../collections/defaults.js";
 import { recommendedActionFor, unique } from "../readiness.js";
 import { HttpError } from "./errors.js";
 
@@ -189,15 +190,19 @@ function hasChangedField(draft: CollectionValidationDraft, fields: Set<string>):
   return draft.changedFields.some((field) => fields.has(field));
 }
 
+/**
+ * A create request with the server's defaults filled in. `embeddingDefault` is the tenant's default embedding
+ * (resolveCollectionDefaults: the setup wizard's or Settings' choice, else the built-in model).
+ */
 export function buildCreateCollectionInput(
   input: Partial<CreateCollectionInput>,
   runtimeConfig: ResolvedConfig,
+  embeddingDefault: EmbeddingDefault = FALLBACK_EMBEDDING_DEFAULT,
 ): CreateCollectionInput {
   // The collection's documents are uploaded into its own folder (data/collections/<id>) once it exists.
   return {
     displayName: input.displayName as string,
     description: input.description,
-    embeddingServiceId: input.embeddingServiceId,
     systemPrompt: input.systemPrompt,
     rerankModel: input.rerankModel,
     rerankCandidates: input.rerankCandidates,
@@ -212,22 +217,28 @@ export function buildCreateCollectionInput(
     retrievalK: input.retrievalK ?? runtimeConfig.collectionDefaults.retrievalK,
     retrievalDistanceThreshold:
       input.retrievalDistanceThreshold ?? runtimeConfig.collectionDefaults.retrievalDistanceThreshold,
-    ...defaultEmbeddingForCreate(input),
+    ...defaultEmbeddingForCreate(input, embeddingDefault),
   };
 }
 
 /**
- * A new collection that names no provider uses the built-in model. With openai-compatible the model must be given
- * (it depends on the chosen embedding service).
+ * The embedding of a new collection. A request that names no provider gets the default's provider. The default's
+ * model (and, for openai-compatible, its service) fill in what the request leaves out, as long as the request does
+ * not pick another provider or service. Otherwise the built-in provider falls back to its default model, and
+ * openai-compatible needs the model in the request (it depends on the chosen embedding service).
  */
 function defaultEmbeddingForCreate(
   input: Partial<CreateCollectionInput>,
-): { embeddingProvider: EmbeddingProvider; embeddingModel: string } {
-  const provider = input.embeddingProvider ?? "builtin";
-  if (input.embeddingModel) {
-    return { embeddingProvider: provider, embeddingModel: input.embeddingModel };
-  }
-  return { embeddingProvider: provider, embeddingModel: provider === "builtin" ? DEFAULT_BUILTIN_EMBEDDING_MODEL : "" };
+  embeddingDefault: EmbeddingDefault,
+): { embeddingProvider: EmbeddingProvider; embeddingModel: string; embeddingServiceId?: string } {
+  const provider = input.embeddingProvider ?? embeddingDefault.provider;
+  const followsDefault = provider === embeddingDefault.provider
+    && (provider !== "openai-compatible" || !input.embeddingServiceId || input.embeddingServiceId === embeddingDefault.serviceId);
+  const embeddingServiceId = input.embeddingServiceId
+    ?? (provider === "openai-compatible" && followsDefault ? embeddingDefault.serviceId ?? undefined : undefined);
+  const embeddingModel = input.embeddingModel
+    || (followsDefault ? embeddingDefault.model : provider === "builtin" ? DEFAULT_BUILTIN_EMBEDDING_MODEL : "");
+  return { embeddingProvider: provider, embeddingModel, ...(embeddingServiceId ? { embeddingServiceId } : {}) };
 }
 
 export function buildCreateValidationDraft(

@@ -78,6 +78,60 @@
         </div>
     </section>
 
+    <!-- One-time setup after the first admin (GET/POST /v1/admin/setup-wizard): the vector database and embedding model
+         new collections use by default. Not a dashboard view: it takes the dashboard's place until it is finished. -->
+    <section id="setupWizardShell" class="hidden auth-shell setup-wizard-shell" aria-labelledby="setupWizardTitle">
+        <div class="auth-shell__backdrop"></div>
+        <div class="auth-shell__content setup-wizard__content">
+            <div class="auth-shell__intro">
+                <img src="/admin/brand/icon-app-128.png" alt="" width="64" height="64" class="mb-4 rounded-2xl shadow-lg">
+                <p class="auth-shell__eyebrow">First start</p>
+                <h1 id="setupWizardTitle" class="auth-shell__title">Set up RAGStation</h1>
+                <p class="auth-shell__copy">
+                    Choose what new collections use by default: one of the vector databases installed on this server and an
+                    embedding model. Each collection can still choose another one, and Settings changes these defaults later.
+                </p>
+                <ol id="setupWizardSteps" class="mt-6 space-y-1 text-sm text-slate-600">
+                    <li data-step="store">1. Default vector database</li>
+                    <li data-step="model">2. Default embedding model</li>
+                    <li data-step="finish">3. Finish</li>
+                </ol>
+            </div>
+            <div class="auth-panel">
+                <div id="setupWizardError" class="hidden mb-4 rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700" role="alert"></div>
+                <form id="setupWizardForm" class="space-y-4">
+                    <fieldset id="setupWizardStepStore" class="space-y-3">
+                        <legend class="text-xl font-semibold text-slate-900">Default vector database</legend>
+                        <p class="text-sm text-slate-500">Where new collections keep their vectors. Only the databases installed on this server are listed; another one is installed on the server machine.</p>
+                        <div id="setupWizardStores" class="space-y-2"></div>
+                    </fieldset>
+                    <fieldset id="setupWizardStepModel" class="hidden space-y-3">
+                        <legend class="text-xl font-semibold text-slate-900">Default embedding model</legend>
+                        <p class="text-sm text-slate-500">The model that turns documents and questions into vectors. A collection keeps the model it was indexed with.</p>
+                        <div id="setupWizardModels" class="max-h-96 space-y-2 overflow-y-auto pr-1"></div>
+                    </fieldset>
+                    <fieldset id="setupWizardStepFinish" class="hidden space-y-3">
+                        <legend class="text-xl font-semibold text-slate-900">Finish</legend>
+                        <dl id="setupWizardSummary" class="rounded-xl border border-slate-200 bg-white px-4 py-3"></dl>
+                        <div class="flex items-start gap-3">
+                            <input id="setupWizardSample" type="checkbox" class="mt-1 h-4 w-4">
+                            <label for="setupWizardSample" class="text-sm text-slate-700">Create the sample collection with these defaults and index it</label>
+                        </div>
+                        <p id="setupWizardSampleNote" class="text-xs text-slate-500"></p>
+                    </fieldset>
+                    <div class="flex items-center justify-between gap-3 pt-2">
+                        <button id="setupWizardBack" type="button" class="invisible rounded-xl border border-slate-200 bg-white px-4 py-2 text-sm font-semibold text-slate-700 shadow-sm hover:bg-slate-50">Back</button>
+                        <div class="flex items-center gap-2">
+                            <button id="setupWizardLater" type="button" class="rounded-xl px-3 py-2 text-sm font-medium text-slate-500 hover:text-slate-800" title="Open the dashboard now; this page shows again the next time you open the panel">Later</button>
+                            <button id="setupWizardNext" type="button" class="rounded-xl bg-slate-900 px-4 py-2 text-sm font-semibold text-white shadow-sm hover:bg-slate-800">Next</button>
+                            <button id="setupWizardFinish" type="submit" class="hidden rounded-xl bg-indigo-600 px-4 py-2 text-sm font-semibold text-white shadow-sm hover:bg-indigo-700">Finish setup</button>
+                        </div>
+                    </div>
+                </form>
+            </div>
+        </div>
+    </section>
+
     <div id="dashboardShell" class="hidden flex h-screen overflow-hidden">
     <!-- Sidebar Navigation -->
     <aside class="w-64 bg-slate-900 text-slate-300 flex flex-col shrink-0">

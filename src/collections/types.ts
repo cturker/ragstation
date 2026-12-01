@@ -552,6 +552,64 @@ export type ChatSystemPrompt = {
 };
 
 /**
+ * What a new collection of the tenant uses when the request names none: the vector database and the embedding
+ * (chosen in the setup wizard, changed under Settings). Without a stored row: the built-in model and the first
+ * installed vector database (src/collections/defaults.ts).
+ */
+export type CollectionDefaults = {
+  tenantId: string;
+  /** An installed vector store id (one store per kind, so the id is the kind: "chroma", "pgvector", ...). */
+  vectorStoreId: string;
+  embeddingProvider: EmbeddingProvider;
+  embeddingModel: string;
+  /** openai-compatible: the embedding service; null for the built-in model. */
+  embeddingServiceId: string | null;
+  updatedBy: string;
+  updatedAt: string;
+};
+
+export type CollectionDefaultsInput = Pick<
+  CollectionDefaults,
+  "vectorStoreId" | "embeddingProvider" | "embeddingModel" | "embeddingServiceId"
+>;
+
+export interface CollectionDefaultsStore {
+  /** The tenant's stored defaults, or null (then the built-in fallbacks apply). */
+  getCollectionDefaults(context: RequestContext): Promise<CollectionDefaults | null>;
+  setCollectionDefaults(context: RequestContext, input: CollectionDefaultsInput): Promise<CollectionDefaults>;
+}
+
+export function isCollectionDefaultsStore(value: unknown): value is CollectionDefaultsStore {
+  return Boolean(value) && typeof (value as CollectionDefaultsStore).getCollectionDefaults === "function"
+    && typeof (value as CollectionDefaultsStore).setCollectionDefaults === "function";
+}
+
+/** A server-wide state value, for example the setup wizard ("pending" from the first admin until it is finished). */
+export type ServerStateEntry = { key: string; value: string; updatedBy: string; updatedAt: string };
+
+/**
+ * The one-time setup wizard: "pending" is stored together with the first admin (POST /v1/admin/setup), "done" when
+ * an admin finishes it. No row (older registries, admins added another way) means there is no wizard.
+ */
+export const SETUP_WIZARD_STATE_KEY = "setup_wizard";
+export const SETUP_WIZARD_PENDING = "pending";
+export const SETUP_WIZARD_DONE = "done";
+
+export interface ServerStateStore {
+  getServerState(key: string): Promise<ServerStateEntry | null>;
+  /**
+   * Stores a value. With `expected`, only while the stored value is that one, in one statement (two requests can
+   * never both move "pending" on). Returns whether the value was stored.
+   */
+  setServerState(key: string, value: string, updatedBy: string, expected?: string): Promise<boolean>;
+}
+
+export function isServerStateStore(value: unknown): value is ServerStateStore {
+  return Boolean(value) && typeof (value as ServerStateStore).getServerState === "function"
+    && typeof (value as ServerStateStore).setServerState === "function";
+}
+
+/**
  * A collection access key: lets an app read one collection through /v1/rag (list, detail, ready, retrieve, query)
  * with `Authorization: Bearer <key>`. It is a publishable key (a web page that uses it shows it), so it is stored
  * and shown in plain text; what protects it is its scope: one collection, read only, the websites it may be used

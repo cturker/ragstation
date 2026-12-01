@@ -50,7 +50,8 @@ Example response:
     "retrievalK": 5,
     "retrievalDistanceThreshold": 1.2,
     "hybridSearch": true,
-    "neighbourPassages": true
+    "neighbourPassages": true,
+    "vectorStoreId": "chroma"
   },
   "modelDefaults": {
     "embeddingProvider": "builtin",
@@ -62,7 +63,7 @@ Example response:
 Notes:
 
 - `collectionDefaults` are the Settings values of the group *New collections* ([server settings](#server-settings)); a change applies to the next collection you create and never to existing ones.
-- `modelDefaults` is the embedding a **new** collection gets when it names none: the built-in model. Services for `openai-compatible` collections come from the [embedding services endpoints](#embedding-services). Every existing collection keeps its own stored provider and model.
+- `modelDefaults` is the embedding a **new** collection gets when it names none: the tenant's [default for new collections](#defaults-for-new-collections-and-the-setup-wizard) (with `embeddingServiceId` when it is an embedding service), else the built-in model. `collectionDefaults.vectorStoreId` is the vector database of a new collection, from the same place. Services for `openai-compatible` collections come from the [embedding services endpoints](#embedding-services). Every existing collection keeps its own stored provider and model.
 - There is no chat block: the chat LLM is not a collection setting. Which one answers `/query` for a tenant is read with [`GET /v1/admin/chat-settings`](#chat-services-and-the-chat-choice).
 - This endpoint is intended for create-form visibility only; all settings are at [`GET /v1/admin/settings`](#server-settings).
 - Use this together with `GET /v1/admin/models` so the create form can show both backend defaults and runtime model suggestions.
@@ -211,13 +212,13 @@ Example response:
 
 `rerankModels` lists the rerankers a collection can choose (`rerankModel`) with their approximate download size: first those that come with RAGStation (`source: "catalog"`), then the ready models added under Retrieval models (`source: "added"`). Server-wide, the same for every tenant.
 
-`embeddingServices` lists every embedding service the tenant can use with its models; a collection picks one with `embeddingServiceId`. `defaultEmbeddingServiceId` is the service a new `openai-compatible` collection gets when the request sends no `embeddingServiceId`: the tenant's only service; `null` when there is none, or when there are several and the client must choose (create then returns `400`). Clients that offer a "default" choice should show this value instead of re-implementing the rule.
+`embeddingServices` lists every embedding service the tenant can use with its models; a collection picks one with `embeddingServiceId`. `defaultEmbeddingServiceId` is the service a new `openai-compatible` collection gets when the request sends no `embeddingServiceId`: the service of the tenant's default embedding when that is one, else the tenant's only service; `null` when there is none, or when there are several and the client must choose (create then returns `400`). Clients that offer a "default" choice should show this value instead of re-implementing the rule.
 
 If a service is unreachable or rejects the API key, the endpoint still returns `200` with `reachable: false`, `models: []`, and an `error` string for that service.
 
 Notes:
 
-- `default` is the embedding a new collection gets when it names none: the built-in model (same as `GET /v1/admin/config/defaults` `modelDefaults`).
+- `default` is the embedding a new collection gets when it names none: the tenant's [default for new collections](#defaults-for-new-collections-and-the-setup-wizard) (`serviceId` set for an embedding service), else the built-in model (same as `GET /v1/admin/config/defaults` `modelDefaults`).
 - The bundled admin panel (`/admin`) uses this for the Embedding Provider select and the model suggestions in the collection form; its collection health view shows the active embedding (`modelAvailability.embeddingProvider` / `embeddingModel`) from the collection readiness endpoint.
 - `providers.builtin.models` is the full built-in catalog; any other built-in model name is rejected with `422 UNAVAILABLE_MODEL`.
 - Each service's `models` come from a free, cached `GET {baseUrl}/models`. It lists every model the service offers (it cannot tell embedding models from chat models), so it can change without a code deploy.
@@ -287,6 +288,8 @@ No session needed. Creates the first admin and signs it in, in one step: `{ "set
 - `409 SETUP_DONE`: a user exists already.
 - `429 RATE_LIMIT_EXCEEDED` (`Retry-After: 1`): after a wrong code, the next attempt has to wait a second.
 - `400 INVALID_REQUEST_BODY`: the username or password breaks the rules below.
+
+The first admin created here also starts the one-time [setup wizard](#defaults-for-new-collections-and-the-setup-wizard) (the default vector database and embedding model); `GET /v1/admin/setup` keeps answering only `{ required }`.
 
 ### `GET /v1/admin/users`
 
@@ -373,6 +376,77 @@ Capability: `manageSettings` (admins), action token. Send only what changed: `{ 
 Response `200`: the same body as `GET`, plus `changed: ["rateLimitPerMinute", "maxTokens"]`. A saved value applies at once; waiting index jobs start when *Index jobs at once* was raised. The audit log records `settings_update` with `details.changedSettings` (the keys) and `details.changes` (from and to).
 
 Errors: `400 INVALID_REQUEST_BODY` with `details.issues: [{ key, message }]` (the message names the settings as the panel labels them); `403 FORBIDDEN` for other roles.
+
+## Defaults for new collections and the setup wizard
+
+Which vector database and which embedding model a **new** collection uses when the request names none (admin panel: **Settings** > *Defaults for new collections*). Without a stored choice (`source: "fallback"`) it is the built-in model and the first installed vector database, as before. A collection can still pick any other installed database or model; existing collections keep theirs. The vector databases a server has are a machine setting (installed with the server, not in the panel): only those can be chosen.
+
+### `GET /v1/admin/collection-defaults`
+
+Capability: `read` (everyone signed in).
+
+```json
+{
+  "defaults": {
+    "vectorStoreId": "chroma",
+    "embedding": { "provider": "openai-compatible", "model": "bge-m3", "serviceId": "ollama-3c9a1f20d4" },
+    "source": "stored",
+    "updatedBy": "owner",
+    "updatedAt": "2026-12-01T09:30:00.000Z"
+  },
+  "vectorStores": [
+    { "id": "chroma", "kind": "chroma", "label": "Chroma" },
+    { "id": "pgvector", "kind": "pgvector", "label": "pgvector (PostgreSQL)" }
+  ]
+}
+```
+
+`vectorStoreId` is always an installed store: a stored one that is no longer installed gives way to the first installed one.
+
+### `PUT /v1/admin/collection-defaults`
+
+Capability: `manageSettings` (admins), action token. Body: `{ "vectorStoreId": "pgvector", "embedding": { "provider": "openai-compatible", "model": "bge-m3", "serviceId": "ollama-3c9a1f20d4" } }`. It is checked like a collection create: the vector database must be installed (`422 VECTOR_STORE_NOT_INSTALLED` with `details.installed`), `serviceId` only goes with `openai-compatible` (`400`; left out, the default service as on a create), the service must exist (`404 EMBEDDING_SERVICE_NOT_FOUND`) and the model must be available (`422 UNAVAILABLE_MODEL`, `503 EMBEDDING_PROVIDER_UNREACHABLE`; free checks, nothing is downloaded or embedded). Response `200`: the same body as `GET`. The audit log records `collection_defaults_update` (store, provider, model and service id).
+
+An embedding service that is the default cannot be deleted: `DELETE /v1/admin/embedding-services/:serviceId` answers `409 EMBEDDING_SERVICE_IN_USE` with `details.collectionDefaults` until another default is saved.
+
+### `GET /v1/admin/setup-wizard`
+
+Capability: `read`. The one-time setup that follows the first admin: `required` is `true` from `POST /v1/admin/setup` until an admin finishes it, then `false` for good. Servers from before the wizard, and admins added any other way, never have one. The admin panel shows it in place of the dashboard to users with `manageSettings`.
+
+```json
+{
+  "required": true,
+  "vectorStores": [
+    { "id": "chroma", "kind": "chroma", "label": "Chroma", "reachable": true, "latencyMs": 4 },
+    { "id": "pgvector", "kind": "pgvector", "label": "pgvector (PostgreSQL)", "reachable": false, "latencyMs": 2001, "error": "connection refused" }
+  ],
+  "embeddingModels": [
+    { "provider": "builtin", "model": "onnx-community/embeddinggemma-2-ONNX", "serviceId": null, "serviceName": "Built-in (inside the backend)", "dimensions": 768, "approxDownloadMb": 346, "downloaded": false },
+    { "provider": "openai-compatible", "model": "bge-m3", "serviceId": "ollama-3c9a1f20d4", "serviceName": "Ollama" }
+  ],
+  "embeddingServices": [
+    { "id": "ollama-3c9a1f20d4", "name": "Ollama", "reachable": true, "authOk": true, "modelCount": 1 }
+  ],
+  "defaults": { "vectorStoreId": "chroma", "embedding": { "provider": "builtin", "model": "onnx-community/embeddinggemma-2-ONNX", "serviceId": null }, "source": "fallback", "updatedBy": null, "updatedAt": null },
+  "sample": { "name": "Sample documents", "willCreate": true }
+}
+```
+
+`vectorStores` are pinged (reachability only; nothing is created). `embeddingModels` lists the built-in models first (with their size and whether they are downloaded already), then every model the tenant's embedding services list (a free `GET /models`; an unreachable service has `reachable: false` in `embeddingServices` and no models). `sample.willCreate` says whether finishing creates the sample collection (first start, sample documents present, `RAG_SAMPLE_COLLECTION` not `false`).
+
+### `POST /v1/admin/setup-wizard`
+
+Capability: `manageSettings`, action token. Body: like `PUT /v1/admin/collection-defaults` plus `createSample` (default `true`): `{ "vectorStoreId": "chroma", "embedding": { "provider": "builtin", "model": "onnx-community/embeddinggemma-2-ONNX" }, "createSample": true }`. It saves the defaults (same checks and errors), marks the wizard done and, unless `createSample` is `false`, creates the **Sample documents** collection with these defaults and starts indexing it. On a new install this is when the sample collection is made, so nothing is downloaded before the model is chosen.
+
+```json
+{
+  "required": false,
+  "defaults": { "vectorStoreId": "chroma", "embedding": { "provider": "builtin", "model": "onnx-community/embeddinggemma-2-ONNX", "serviceId": null }, "source": "stored", "updatedBy": "owner", "updatedAt": "2026-12-01T09:30:00.000Z" },
+  "sample": { "status": "created-and-indexing", "collectionId": "sample-documents-3k9x", "jobId": "6f1c..." }
+}
+```
+
+`sample.status`: `created-and-indexing` (`collectionId`, `jobId`), `created-not-indexed` (`collectionId`, `reason`), `declined` (`createSample: false`), `not-first-start` (collections exist), `no-sample-documents`, `disabled` (`RAG_SAMPLE_COLLECTION=false`) or `failed` (`reason`; the defaults are saved anyway). `409 SETUP_DONE` once the wizard is done (also for a second request at the same time); change the defaults with `PUT /v1/admin/collection-defaults` then. The audit log records `setup_wizard_complete`.
 
 ### Create request
 
@@ -755,7 +829,7 @@ Notes:
 
 - `collectionId`, `operation`, `accessKeyId` and `status` are optional filters; each can be supplied multiple times for an OR filter over exact matches. An `accessKeyId` of another tenant matches nothing (no error).
 - `answered=false` lists the questions the documents could not answer (`answered=true` the answered ones); rows that are not queries match neither.
-- Recorded operations include `collection_create`, `collection_update`, `delete` (collection), `document_upload`, `document_delete`, `reindex`, `job_cancel`, `job_delete`, `job_delete_batch`, `access_key_create`, `access_key_update`, `access_key_delete`, `user_create`, `user_update`, `user_delete`, `password_change`, `admin_setup`, `settings_update`, `embedding_service_create`, `embedding_service_update`, `embedding_service_delete`, `chat_service_create`, `chat_service_update`, `chat_service_delete`, `chat_settings_update`, `chat_settings_reset`, `chat_system_prompt_update`, `chat_system_prompt_reset`, `query` and `retrieve`, plus index job events (`index_job`) and the security events below. Reading a job (`GET /v1/admin/jobs/:jobId` and `/events`) is not recorded. `GET /v1/admin/audit-log/operations` lists the ones in the tenant's log.
+- Recorded operations include `collection_create`, `collection_update`, `delete` (collection), `document_upload`, `document_delete`, `reindex`, `job_cancel`, `job_delete`, `job_delete_batch`, `access_key_create`, `access_key_update`, `access_key_delete`, `user_create`, `user_update`, `user_delete`, `password_change`, `admin_setup`, `settings_update`, `collection_defaults_update`, `setup_wizard_complete`, `embedding_service_create`, `embedding_service_update`, `embedding_service_delete`, `chat_service_create`, `chat_service_update`, `chat_service_delete`, `chat_settings_update`, `chat_settings_reset`, `chat_system_prompt_update`, `chat_system_prompt_reset`, `query` and `retrieve`, plus index job events (`index_job`) and the security events below. Reading a job (`GET /v1/admin/jobs/:jobId` and `/events`) is not recorded. `GET /v1/admin/audit-log/operations` lists the ones in the tenant's log.
 - When `collectionId` is provided, the route applies the same tenant visibility checks as other collection-scoped admin endpoints, one collection at a time.
 - Another tenant's collection returns `403 COLLECTION_FORBIDDEN`; an unknown collection returns `404 COLLECTION_NOT_FOUND`.
 - `limit` is capped by the backend, and `nextCursor` is opaque.
@@ -983,7 +1057,7 @@ Any of `name`, `baseUrl`, `apiKey` (`null` removes the stored key; leaving it ou
 
 ### `DELETE /v1/admin/embedding-services/:serviceId`
 
-`204`, or `409 EMBEDDING_SERVICE_IN_USE` with `details.collections` (`[{ id, displayName }]`) while any collection still uses it; switch those collections to another service and re-index, or delete them, first.
+`204`, or `409 EMBEDDING_SERVICE_IN_USE` with `details.collections` (`[{ id, displayName }]`) while any collection still uses it; switch those collections to another service and re-index, or delete them, first. Also `409 EMBEDDING_SERVICE_IN_USE`, with `details.collectionDefaults`, while it is the [default for new collections](#defaults-for-new-collections-and-the-setup-wizard).
 
 ### `POST /v1/admin/embedding-services/test`
 
@@ -1582,7 +1656,7 @@ Rules:
 | `UNSUPPORTED_FILE` | `400` | None of the uploaded files has a supported type and a valid name; see `details.rejected` |
 | `DOCUMENT_NOT_FOUND` | `404` | The document to delete does not exist in the collection |
 | `EMBEDDING_SERVICE_NOT_FOUND` | `404` | The embedding service does not exist for this tenant (also when a collection names an unknown `embeddingServiceId`) |
-| `EMBEDDING_SERVICE_IN_USE` | `409` | The embedding service is still used by collections (`details.collections`) |
+| `EMBEDDING_SERVICE_IN_USE` | `409` | The embedding service is still used by collections (`details.collections`) or is the default for new collections (`details.collectionDefaults`) |
 | `EMBEDDING_SERVICE_READ_ONLY` | `409` | The read-only `builtin` entry cannot be changed or deleted |
 | `RETRIEVAL_MODEL_NOT_SUPPORTED` | `400` | Retrieval models: not a public ONNX model on Hugging Face (private, gated, missing or no usable files), or a catalog model that cannot be changed or removed |
 | `RETRIEVAL_MODEL_NOT_FOUND` | `404` | Retry or delete of a retrieval model that was never added |
@@ -1602,7 +1676,8 @@ Rules:
 | `EMBEDDING_PROVIDER_UNREACHABLE` | `503` | Create or reindex preflight could not reach the embedding service or the API key was rejected; see `details.embeddingBaseUrl` |
 | `ROUTE_NOT_FOUND` | `404` | Job lookup failed tenant scoping or the route is wrong |
 | `RATE_LIMIT_EXCEEDED` | `429` | Reindex limit was hit, too many failed sign-ins (`Retry-After`), or a setup attempt within a second of a wrong setup code |
-| `SETUP_DONE` | `409` | `POST /setup`: a user exists already |
+| `SETUP_DONE` | `409` | `POST /setup`: a user exists already; `POST /setup-wizard`: the setup wizard is done |
+| `VECTOR_STORE_NOT_INSTALLED` | `422` | `PUT /collection-defaults`, `POST /setup-wizard`: the vector database is not installed on this server (`details.installed`) |
 | `SETUP_CODE_INVALID` | `403` | `POST /setup`: the setup code is wrong |
 | `USER_EXISTS` | `409` | `POST /users`: the username is taken |
 | `USER_NOT_FOUND` | `404` | `PATCH` / `DELETE /users/:username`: no such user |

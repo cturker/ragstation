@@ -183,6 +183,11 @@ const ADMIN_ROUTE_PATTERNS: Array<{
   // Server settings: everyone signed in reads them, admins change them.
   { method: "GET", pattern: /^\/v1\/admin\/settings\/?$/, capability: "read", actionTokenRequired: false },
   { method: "PUT", pattern: /^\/v1\/admin\/settings\/?$/, capability: "manageSettings", actionTokenRequired: true },
+  // Defaults for new collections and the one-time setup wizard that sets them first: read by everyone, set by admins.
+  { method: "GET", pattern: /^\/v1\/admin\/collection-defaults\/?$/, capability: "read", actionTokenRequired: false },
+  { method: "PUT", pattern: /^\/v1\/admin\/collection-defaults\/?$/, capability: "manageSettings", actionTokenRequired: true },
+  { method: "GET", pattern: /^\/v1\/admin\/setup-wizard\/?$/, capability: "read", actionTokenRequired: false },
+  { method: "POST", pattern: /^\/v1\/admin\/setup-wizard\/?$/, capability: "manageSettings", actionTokenRequired: true },
 ];
 
 function normalizePath(path: string): string {

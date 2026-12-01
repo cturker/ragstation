@@ -38,6 +38,11 @@ import type {
   CreateCollectionInput,
   ChatSettings,
   ChatSystemPrompt,
+  CollectionDefaults,
+  CollectionDefaultsInput,
+  CollectionDefaultsStore,
+  ServerStateEntry,
+  ServerStateStore,
   CreateServiceConnectionInput,
   ServiceConnection,
   UpdateServiceConnectionPatch,
@@ -66,7 +71,7 @@ import type {
   SystemOperationsAggregateSummary,
   UpdateCollectionPatch,
 } from "./types.js";
-import { DEFAULT_MAX_PARALLEL_REQUESTS } from "./types.js";
+import { DEFAULT_MAX_PARALLEL_REQUESTS, SETUP_WIZARD_PENDING, SETUP_WIZARD_STATE_KEY } from "./types.js";
 
 type SqliteRegistryOptions = {
   dbPath: string;
@@ -200,6 +205,18 @@ type ChatSettingsRow = {
   updated_at: string;
 };
 
+type CollectionDefaultsRow = {
+  tenant_id: string;
+  vector_store_id: string;
+  embedding_provider: EmbeddingProvider;
+  embedding_model: string;
+  embedding_service_id: string | null;
+  updated_by: string;
+  updated_at: string;
+};
+
+type ServerStateRow = { key: string; value: string; updated_by: string; updated_at: string };
+
 type IndexJobSummaryRow = IndexJobRow & {
   collection_snapshot_id: string | null;
   collection_snapshot_display_name: string | null;
@@ -261,8 +278,8 @@ type OperationalLogRow = {
 
 type SqliteDatabase = Database.Database;
 
-/** The SQLite registry: collections, jobs, services, the admin users and the server settings. */
-export type SqliteRegistry = CollectionRegistry & AdminUserStore & ServerSettingsStore & LocalModelStore;
+/** The SQLite registry: collections, jobs, services, the admin users, the server settings and state, the defaults. */
+export type SqliteRegistry = CollectionRegistry & AdminUserStore & ServerSettingsStore & LocalModelStore & CollectionDefaultsStore & ServerStateStore;
 
 export function createSqliteCollectionRegistry(options: SqliteRegistryOptions): SqliteRegistry {
   const db = openDatabase(options.dbPath);
@@ -466,6 +483,23 @@ function initializeSchema(db: SqliteDatabase): void {
       updated_at TEXT NOT NULL
     );
 
+    CREATE TABLE IF NOT EXISTS collection_defaults (
+      tenant_id TEXT PRIMARY KEY,
+      vector_store_id TEXT NOT NULL,
+      embedding_provider TEXT NOT NULL,
+      embedding_model TEXT NOT NULL,
+      embedding_service_id TEXT,
+      updated_by TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS server_state (
+      key TEXT PRIMARY KEY,
+      value TEXT NOT NULL,
+      updated_by TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
     CREATE TABLE IF NOT EXISTS admin_users (
       username TEXT PRIMARY KEY,
       password_hash TEXT NOT NULL,
@@ -606,7 +640,7 @@ function dropColumnIfExists(db: SqliteDatabase, tableName: string, columnName: s
   db.exec(`ALTER TABLE ${tableName} DROP COLUMN ${columnName}`);
 }
 
-class SqliteCollectionRegistry implements CollectionRegistry, AdminUserStore, ServerSettingsStore, LocalModelStore {
+class SqliteCollectionRegistry implements CollectionRegistry, AdminUserStore, ServerSettingsStore, LocalModelStore, CollectionDefaultsStore, ServerStateStore {
   constructor(private readonly db: SqliteDatabase) {}
 
   // ---- Server settings (admin panel: Settings; see src/settings.ts). A missing row means the default. ----
@@ -659,13 +693,23 @@ class SqliteCollectionRegistry implements CollectionRegistry, AdminUserStore, Se
 
   async createFirstAdminUser(input: { username: string; passwordHash: string; tenantId: string }): Promise<AdminUser | null> {
     const now = new Date().toISOString();
-    // One statement: only while there is no user at all, so two setup requests can never both succeed.
-    const result = this.db.prepare(`
-      INSERT INTO admin_users (username, password_hash, role, tenant_id, credential_epoch, created_at, created_by, updated_at)
-      SELECT @username, @passwordHash, 'admin', @tenantId, 0, @now, 'setup', @now
-      WHERE NOT EXISTS (SELECT 1 FROM admin_users)
-    `).run({ ...input, now });
-    return result.changes === 1 ? this.getAdminUser(input.username) : null;
+    const created = this.db.transaction(() => {
+      // One statement: only while there is no user at all, so two setup requests can never both succeed.
+      const result = this.db.prepare(`
+        INSERT INTO admin_users (username, password_hash, role, tenant_id, credential_epoch, created_at, created_by, updated_at)
+        SELECT @username, @passwordHash, 'admin', @tenantId, 0, @now, 'setup', @now
+        WHERE NOT EXISTS (SELECT 1 FROM admin_users)
+      `).run({ ...input, now });
+      if (result.changes !== 1) return false;
+      // The one-time setup wizard (defaults for new collections) is due from now on. Once per registry: a wizard
+      // that was finished before stays finished. Admins added any other way (tests, older releases) start none.
+      this.db.prepare(`
+        INSERT INTO server_state (key, value, updated_by, updated_at) VALUES (@key, @value, 'setup', @now)
+        ON CONFLICT(key) DO NOTHING
+      `).run({ key: SETUP_WIZARD_STATE_KEY, value: SETUP_WIZARD_PENDING, now });
+      return true;
+    })();
+    return created ? this.getAdminUser(input.username) : null;
   }
 
   async createAdminUser(input: { username: string; passwordHash: string; role: AdminRole; tenantId: string; createdBy: string }): Promise<AdminUser> {
@@ -998,6 +1042,60 @@ class SqliteCollectionRegistry implements CollectionRegistry, AdminUserStore, Se
 
   async clearChatSystemPrompt(context: RequestContext): Promise<void> {
     this.db.prepare("DELETE FROM chat_system_prompts WHERE tenant_id = ?").run(context.tenantId);
+  }
+
+  // ---- Defaults for new collections (setup wizard, Settings; see src/collections/defaults.ts) ----
+
+  async getCollectionDefaults(context: RequestContext): Promise<CollectionDefaults | null> {
+    const row = this.db
+      .prepare("SELECT * FROM collection_defaults WHERE tenant_id = ?")
+      .get(context.tenantId) as CollectionDefaultsRow | undefined;
+    return row ? mapCollectionDefaultsRow(row) : null;
+  }
+
+  async setCollectionDefaults(context: RequestContext, input: CollectionDefaultsInput): Promise<CollectionDefaults> {
+    this.db.prepare(`
+      INSERT INTO collection_defaults
+        (tenant_id, vector_store_id, embedding_provider, embedding_model, embedding_service_id, updated_by, updated_at)
+      VALUES (@tenantId, @vectorStoreId, @embeddingProvider, @embeddingModel, @embeddingServiceId, @updatedBy, @updatedAt)
+      ON CONFLICT(tenant_id) DO UPDATE SET
+        vector_store_id = excluded.vector_store_id,
+        embedding_provider = excluded.embedding_provider,
+        embedding_model = excluded.embedding_model,
+        embedding_service_id = excluded.embedding_service_id,
+        updated_by = excluded.updated_by,
+        updated_at = excluded.updated_at
+    `).run({
+      tenantId: context.tenantId,
+      vectorStoreId: input.vectorStoreId,
+      embeddingProvider: input.embeddingProvider,
+      embeddingModel: input.embeddingModel,
+      embeddingServiceId: normalizeEmbeddingServiceId(input.embeddingProvider, input.embeddingServiceId) ?? null,
+      updatedBy: context.userId,
+      updatedAt: new Date().toISOString(),
+    });
+    return (await this.getCollectionDefaults(context))!;
+  }
+
+  // ---- Server state (key/value, for example the setup wizard) ----
+
+  async getServerState(key: string): Promise<ServerStateEntry | null> {
+    const row = this.db.prepare("SELECT * FROM server_state WHERE key = ?").get(key) as ServerStateRow | undefined;
+    return row ? { key: row.key, value: row.value, updatedBy: row.updated_by, updatedAt: row.updated_at } : null;
+  }
+
+  async setServerState(key: string, value: string, updatedBy: string, expected?: string): Promise<boolean> {
+    const params = { key, value, updatedBy, now: new Date().toISOString(), expected: expected ?? null };
+    const result = expected === undefined
+      ? this.db.prepare(`
+        INSERT INTO server_state (key, value, updated_by, updated_at) VALUES (@key, @value, @updatedBy, @now)
+        ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_by = excluded.updated_by, updated_at = excluded.updated_at
+      `).run(params)
+      : this.db.prepare(`
+        UPDATE server_state SET value = @value, updated_by = @updatedBy, updated_at = @now
+        WHERE key = @key AND value = @expected
+      `).run(params);
+    return result.changes === 1;
   }
 
   async listAccessKeys(context: RequestContext, collectionId: string): Promise<AccessKey[]> {
@@ -3052,6 +3150,18 @@ function mapChatSystemPromptRow(row: ChatSystemPromptRow): ChatSystemPrompt {
   return {
     tenantId: row.tenant_id,
     prompt: row.prompt,
+    updatedBy: row.updated_by,
+    updatedAt: row.updated_at,
+  };
+}
+
+function mapCollectionDefaultsRow(row: CollectionDefaultsRow): CollectionDefaults {
+  return {
+    tenantId: row.tenant_id,
+    vectorStoreId: row.vector_store_id,
+    embeddingProvider: row.embedding_provider,
+    embeddingModel: row.embedding_model,
+    embeddingServiceId: row.embedding_service_id,
     updatedBy: row.updated_by,
     updatedAt: row.updated_at,
   };

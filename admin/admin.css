@@ -93,6 +93,18 @@
     color: #475569;
 }
 
+/* The one-time setup wizard looks like the sign-in page; its lists can be long, so the page scrolls. */
+.setup-wizard-shell {
+    height: 100vh;
+    overflow-y: auto;
+    align-items: flex-start;
+}
+
+.setup-wizard__content {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 560px);
+    margin: auto 0;
+}
+
 .auth-panel {
     border: 1px solid rgba(148, 163, 184, 0.45);
     border-radius: 1.5rem;
@@ -187,7 +199,8 @@
         align-items: flex-start;
     }
 
-    .auth-shell__content {
+    .auth-shell__content,
+    .setup-wizard__content {
         grid-template-columns: 1fr;
     }
 

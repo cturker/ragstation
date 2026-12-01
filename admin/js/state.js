@@ -3,6 +3,7 @@ import { emptyDefaultPromptState } from "./views/promptEditor.js";
 import { emptyModelDiscovery } from "./views/editor.js";
 import { emptyLocalModelsState } from "./views/localModels.js";
 import { emptyEmbeddingServicesState, emptyServiceViewState } from "./views/services.js";
+import { emptySetupWizardState } from "./views/setupWizard.js";
 
 /**
  * RAGStation admin panel (static).
@@ -62,6 +63,10 @@ export let state = {
     users: { loaded: false, loading: false, data: null, error: null },
     // GET /v1/admin/settings: the server's settings, by group.
     settings: { loaded: false, loading: false, data: null, error: null, saving: false },
+    // GET /v1/admin/collection-defaults: the vector database and embedding of new collections (Settings card).
+    collectionDefaults: { data: null, error: null, saving: false },
+    // GET /v1/admin/setup-wizard: the one-time setup after the first admin (only while it is shown).
+    setupWizard: emptySetupWizardState(),
     auth: {
         authenticated: false,
         // No user yet (GET /v1/admin/setup): the sign-in page shows the setup form.
@@ -175,6 +180,22 @@ export const elements = {
     authSessionTenant: document.getElementById("authSessionTenant"),
     authSessionExpiry: document.getElementById("authSessionExpiry"),
     dashboardShell: document.getElementById("dashboardShell"),
+    setupWizardShell: document.getElementById("setupWizardShell"),
+    setupWizardSteps: document.getElementById("setupWizardSteps"),
+    setupWizardError: document.getElementById("setupWizardError"),
+    setupWizardForm: document.getElementById("setupWizardForm"),
+    setupWizardStepStore: document.getElementById("setupWizardStepStore"),
+    setupWizardStepModel: document.getElementById("setupWizardStepModel"),
+    setupWizardStepFinish: document.getElementById("setupWizardStepFinish"),
+    setupWizardStores: document.getElementById("setupWizardStores"),
+    setupWizardModels: document.getElementById("setupWizardModels"),
+    setupWizardSummary: document.getElementById("setupWizardSummary"),
+    setupWizardSample: document.getElementById("setupWizardSample"),
+    setupWizardSampleNote: document.getElementById("setupWizardSampleNote"),
+    setupWizardBack: document.getElementById("setupWizardBack"),
+    setupWizardLater: document.getElementById("setupWizardLater"),
+    setupWizardNext: document.getElementById("setupWizardNext"),
+    setupWizardFinish: document.getElementById("setupWizardFinish"),
     authBar: document.getElementById("authBar"),
     authBadge: document.getElementById("authBadge"),
     navItems: document.querySelectorAll(".nav-item"),

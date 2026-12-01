@@ -60,6 +60,7 @@ export type ApiErrorCode =
   | "USER_NOT_FOUND"
   | "LAST_ADMIN"
   | "PASSWORD_INVALID"
+  | "VECTOR_STORE_NOT_INSTALLED"
   | "INTERNAL_ERROR";
 
 export type ApiErrorResponse = {

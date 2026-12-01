@@ -1,0 +1,119 @@
+import { DEFAULT_BUILTIN_EMBEDDING_MODEL, type EmbeddingProvider } from "../embeddings/models.js";
+import type { VectorStoreKind, VectorStoreResolver } from "../vectorstores/types.js";
+import {
+  isCollectionDefaultsStore,
+  isServerStateStore,
+  SETUP_WIZARD_DONE,
+  SETUP_WIZARD_PENDING,
+  SETUP_WIZARD_STATE_KEY,
+  type RequestContext,
+} from "./types.js";
+
+/**
+ * The defaults of new collections (the vector database and the embedding a create request gets when it names none)
+ * and the state of the one-time setup wizard that asks for them. Every rule about them lives here, so the HTTP API,
+ * the sample collection and the startup lines never disagree.
+ */
+
+/** An installed vector store as the defaults, the setup wizard and the panel list it. */
+export type InstalledVectorStore = { id: string; kind: VectorStoreKind; label: string };
+
+export const VECTOR_STORE_LABELS: Record<VectorStoreKind, string> = {
+  chroma: "Chroma",
+  qdrant: "Qdrant",
+  pgvector: "pgvector (PostgreSQL)",
+  weaviate: "Weaviate",
+  milvus: "Milvus",
+  lancedb: "LanceDB",
+  memory: "In memory (tests only)",
+};
+
+/** Without a vector store resolver (today's single-store setup): Chroma at RAG_CHROMA_URL. */
+export const FALLBACK_VECTOR_STORE_ID = "chroma";
+
+/**
+ * The vector databases this server has (installed on the machine and listed in its .env), in the configured order:
+ * the first one is the fallback default. Without a resolver, Chroma alone, as before there was a choice.
+ */
+export function installedVectorStores(resolver?: Pick<VectorStoreResolver, "list">): InstalledVectorStore[] {
+  const stores = resolver?.list() ?? [];
+  if (stores.length === 0) {
+    return [{ id: FALLBACK_VECTOR_STORE_ID, kind: "chroma", label: VECTOR_STORE_LABELS.chroma }];
+  }
+  return stores.map((store) => ({ id: store.id, kind: store.kind, label: VECTOR_STORE_LABELS[store.kind] ?? store.kind }));
+}
+
+/** The embedding a new collection gets when the request names none. */
+export type EmbeddingDefault = { provider: EmbeddingProvider; model: string; serviceId: string | null };
+
+/** Without stored defaults: the built-in model (no setup, nothing leaves the server). */
+export const FALLBACK_EMBEDDING_DEFAULT: Readonly<EmbeddingDefault> = Object.freeze({
+  provider: "builtin",
+  model: DEFAULT_BUILTIN_EMBEDDING_MODEL,
+  serviceId: null,
+});
+
+export type ResolvedCollectionDefaults = {
+  /** Always an installed store. */
+  vectorStoreId: string;
+  embedding: EmbeddingDefault;
+  /** "stored": chosen by an admin (setup wizard, Settings); "fallback": nothing chosen, the built-in fallbacks. */
+  source: "stored" | "fallback";
+  updatedBy: string | null;
+  updatedAt: string | null;
+};
+
+/**
+ * The tenant's defaults for new collections: the stored choice, else the built-in model and the first installed
+ * vector store. A stored store that is no longer installed (the machine changed) gives way to the first installed one.
+ */
+export async function resolveCollectionDefaults(
+  registry: unknown,
+  context: RequestContext,
+  stores: InstalledVectorStore[],
+): Promise<ResolvedCollectionDefaults> {
+  const fallbackStoreId = stores[0]?.id ?? FALLBACK_VECTOR_STORE_ID;
+  const stored = isCollectionDefaultsStore(registry) ? await registry.getCollectionDefaults(context) : null;
+  if (!stored) {
+    return {
+      vectorStoreId: fallbackStoreId,
+      embedding: { ...FALLBACK_EMBEDDING_DEFAULT },
+      source: "fallback",
+      updatedBy: null,
+      updatedAt: null,
+    };
+  }
+  return {
+    vectorStoreId: stores.some((store) => store.id === stored.vectorStoreId) ? stored.vectorStoreId : fallbackStoreId,
+    embedding: {
+      provider: stored.embeddingProvider,
+      model: stored.embeddingModel,
+      serviceId: stored.embeddingProvider === "openai-compatible" ? stored.embeddingServiceId : null,
+    },
+    source: "stored",
+    updatedBy: stored.updatedBy,
+    updatedAt: stored.updatedAt,
+  };
+}
+
+/** The defaults as the API returns them. */
+export function serializeCollectionDefaults(defaults: ResolvedCollectionDefaults) {
+  return {
+    vectorStoreId: defaults.vectorStoreId,
+    embedding: { ...defaults.embedding },
+    source: defaults.source,
+    updatedBy: defaults.updatedBy,
+    updatedAt: defaults.updatedAt,
+  };
+}
+
+export type SetupWizardState = "pending" | "done" | null;
+
+/** "pending" from the first admin until an admin finishes the wizard, "done" after; null when there is none. */
+export async function getSetupWizardState(registry: unknown): Promise<SetupWizardState> {
+  if (!isServerStateStore(registry)) return null;
+  const entry = await registry.getServerState(SETUP_WIZARD_STATE_KEY);
+  if (entry?.value === SETUP_WIZARD_PENDING) return "pending";
+  if (entry?.value === SETUP_WIZARD_DONE) return "done";
+  return null;
+}

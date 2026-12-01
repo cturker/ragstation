@@ -1940,6 +1940,8 @@ describe("v1 admin and rag api endpoints", () => {
       retrievalDistanceThreshold: config.collectionDefaults.retrievalDistanceThreshold,
       hybridSearch: true,
       neighbourPassages: true,
+      // No vector store resolver and no stored defaults: Chroma, as before there was a choice.
+      vectorStoreId: "chroma",
     });
     // New collections use the built-in model unless they name an embedding service.
     assert.deepEqual(body.modelDefaults, {

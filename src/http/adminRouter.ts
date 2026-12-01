@@ -10,6 +10,10 @@ import { HttpError } from "./errors.js";
 import { DISTANCE_METRICS, config, type ResolvedConfig } from "../config.js";
 import { isServerSettingsStore } from "../settings.js";
 import { registerSettingsRoutes } from "./settingsRoutes.js";
+import { registerCollectionDefaultsRoutes } from "./collectionDefaultsRoutes.js";
+import { registerSetupWizardRoutes } from "./setupWizardRoutes.js";
+import { installedVectorStores, resolveCollectionDefaults, type ResolvedCollectionDefaults } from "../collections/defaults.js";
+import { isCollectionDefaultsStore } from "../collections/types.js";
 import { startReindexJob } from "../indexing/jobs.js";
 import type { RequestContext } from "./requestContext.js";
 import type {
@@ -40,7 +44,6 @@ import {
   BUILTIN_EMBEDDING_SERVICE_ID,
   BUILTIN_EMBEDDING_SERVICE_NAME,
   builtinEmbeddingModelIds,
-  defaultEmbeddingTarget,
   desiredEmbeddingTarget,
   listConnectionModels,
   listEmbeddingModels,
@@ -569,7 +572,13 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
     next();
   });
 
-  function getConfigDefaults() {
+  /** The tenant's defaults for new collections (setup wizard, Settings), else the built-in model and first store. */
+  function collectionDefaultsFor(context: RequestContext): Promise<ResolvedCollectionDefaults> {
+    return resolveCollectionDefaults(deps.registry, context, installedVectorStores(deps.vectorStores));
+  }
+
+  async function getConfigDefaults(context: RequestContext) {
+    const defaults = await collectionDefaultsFor(context);
     return {
       collectionDefaults: {
         distanceMetric: runtimeConfig.chromaDistanceMetric,
@@ -579,11 +588,15 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
         retrievalDistanceThreshold: runtimeConfig.collectionDefaults.retrievalDistanceThreshold,
         hybridSearch: runtimeConfig.collectionDefaults.hybridSearch,
         neighbourPassages: runtimeConfig.collectionDefaults.neighbourPassages,
+        // The vector database of a NEW collection (GET/PUT /v1/admin/collection-defaults lists the installed ones).
+        vectorStoreId: defaults.vectorStoreId,
       },
-      // The embedding of a NEW collection that names none: the built-in model. Others come from /embedding-services.
+      // The embedding of a NEW collection that names none: the tenant's default (setup wizard, Settings), else the
+      // built-in model. Others come from /embedding-services.
       modelDefaults: {
-        embeddingProvider: defaultEmbeddingTarget().provider,
-        embeddingModel: defaultEmbeddingTarget().model,
+        embeddingProvider: defaults.embedding.provider,
+        embeddingModel: defaults.embedding.model,
+        ...(defaults.embedding.serviceId ? { embeddingServiceId: defaults.embedding.serviceId } : {}),
       },
     };
   }
@@ -599,6 +612,30 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
     runtimeConfig,
     jobRunner: deps.jobRunner,
   });
+
+  // ---- Defaults for new collections and the one-time setup wizard (/v1/admin/collection-defaults, /setup-wizard) ----
+
+  const defaultsRouteDeps = {
+    registry: deps.registry,
+    runtimeConfig,
+    vectorStores: deps.vectorStores,
+    chooseEmbeddingService: (context: RequestContext, provider: EmbeddingProvider, requested: string | null | undefined) =>
+      chooseEmbeddingService(context, provider, requested, "create"),
+  };
+  registerCollectionDefaultsRoutes(router, {
+    ...defaultsRouteDeps,
+    healthChecks: { checkEmbeddingTarget: deps.healthChecks?.checkEmbeddingTarget },
+  }, { middleware: [requireRegistry] });
+  registerSetupWizardRoutes(router, {
+    ...defaultsRouteDeps,
+    jobRunner: deps.jobRunner,
+    logEvent: deps.logEvent,
+    healthChecks: {
+      checkEmbeddingTarget: deps.healthChecks?.checkEmbeddingTarget,
+      checkChromaHealth: deps.healthChecks?.checkChromaHealth,
+      listEmbeddingModels: deps.healthChecks?.listEmbeddingModels,
+    },
+  }, { middleware: [requireRegistry] });
 
   // ---- Embedding services (/v1/admin/embedding-services, routes shared with chat services) ----
 
@@ -632,6 +669,23 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
           "EMBEDDING_SERVICE_IN_USE",
           `Embedding service ${serviceId} is used by ${users.length} collection(s); switch them to another service (and re-index) or delete them first.`,
           { collections: users },
+        );
+      }
+      const defaults = isCollectionDefaultsStore(deps.registry) ? await deps.registry.getCollectionDefaults(context) : null;
+      if (defaults?.embeddingProvider === "openai-compatible" && defaults.embeddingServiceId === serviceId) {
+        throw new HttpError(
+          409,
+          "EMBEDDING_SERVICE_IN_USE",
+          `Embedding service ${serviceId} is the default for new collections. Choose another default `
+            + "(Settings, or PUT /v1/admin/collection-defaults) first.",
+          {
+            collectionDefaults: {
+              vectorStoreId: defaults.vectorStoreId,
+              embeddingProvider: defaults.embeddingProvider,
+              embeddingModel: defaults.embeddingModel,
+              embeddingServiceId: defaults.embeddingServiceId,
+            },
+          },
         );
       }
     },
@@ -711,11 +765,14 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
   }, { middleware: [requireRegistry] });
 
   /**
-   * The embedding service a new openai-compatible collection gets when the request names none: the tenant's only
-   * service. null when the client must choose (several services) or when there is none. GET /v1/admin/models
-   * reports it, so clients never re-implement this rule.
+   * The embedding service a new openai-compatible collection gets when the request names none: the service of the
+   * tenant's default embedding (setup wizard, Settings) when that is one, else the tenant's only service. null when
+   * the client must choose (several services) or when there is none. GET /v1/admin/models reports it, so clients
+   * never re-implement this rule.
    */
   async function defaultEmbeddingServiceId(context: RequestContext): Promise<string | null> {
+    const defaults = await collectionDefaultsFor(context);
+    if (defaults.embedding.provider === "openai-compatible" && defaults.embedding.serviceId) return defaults.embedding.serviceId;
     const services = await deps.registry!.listEmbeddingServices(context);
     return services.length === 1 ? services[0].id : null;
   }
@@ -909,12 +966,14 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
 
       const context = res.locals.requestContext as RequestContext;
 
-      const input: CreateCollectionInput = buildCreateCollectionInput(parsed.data, runtimeConfig);
+      // What the request leaves out comes from the tenant's defaults (setup wizard, Settings).
+      const defaults = await collectionDefaultsFor(context);
+      const input: CreateCollectionInput = buildCreateCollectionInput(parsed.data, runtimeConfig, defaults.embedding);
       input.sourceFolder = await chosenSourceFolder(res, parsed.data.sourceFolder);
       input.systemPrompt = (await storedCollectionSystemPrompt(context, parsed.data.systemPrompt)) ?? undefined;
       assertChunkSettings(input);
-      const provider = input.embeddingProvider ?? defaultEmbeddingTarget().provider;
-      input.embeddingServiceId = (await chooseEmbeddingService(context, provider, parsed.data.embeddingServiceId, "create")) ?? undefined;
+      const provider = input.embeddingProvider ?? defaults.embedding.provider;
+      input.embeddingServiceId = (await chooseEmbeddingService(context, provider, input.embeddingServiceId, "create")) ?? undefined;
 
       await assertEmbeddingAvailable({
         runtimeConfig,
@@ -1059,7 +1118,7 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
 
   router.get("/config/defaults", async (_req, res, next) => {
     try {
-      res.json(getConfigDefaults());
+      res.json(await getConfigDefaults(res.locals.requestContext as RequestContext));
     } catch (error) {
       next(error);
     }
@@ -1075,12 +1134,13 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
           name: service.displayName,
         }))
         : [];
-      const [catalog, chatServices, defaultServiceId] = await Promise.all([
+      const [catalog, chatServices, defaultServiceId, defaults] = await Promise.all([
         (deps.healthChecks?.listEmbeddingModels ?? listEmbeddingModels)(runtimeConfig, { services }),
         // Models of every chat service of the tenant, for choosing the chat model (PUT /v1/admin/chat-settings).
         deps.registry ? chatRoutes.listChatServiceModels(context) : Promise.resolve([]),
         // The service a new openai-compatible collection gets without embeddingServiceId (null: the client must choose).
         deps.registry ? defaultEmbeddingServiceId(context) : Promise.resolve(null),
+        collectionDefaultsFor(context),
       ]);
       // The rerankers a collection can choose (rerankModel): the catalog, then the ready models added under Retrieval
       // models. Here and not in server-info, because an added model becomes ready while the panel is open.
@@ -1089,7 +1149,18 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
         approxDownloadMb: getBuiltinRerankModelSpec(id)?.approxDownloadMb ?? null,
         source: isCatalogRerankModel(id) ? "catalog" : "added",
       }));
-      res.json({ ...catalog, defaultEmbeddingServiceId: defaultServiceId, chatServices, rerankModels });
+      res.json({
+        ...catalog,
+        // The embedding a new collection gets when it names none: the tenant's default, else the built-in model.
+        default: {
+          provider: defaults.embedding.provider,
+          model: defaults.embedding.model,
+          ...(defaults.embedding.serviceId ? { serviceId: defaults.embedding.serviceId } : {}),
+        },
+        defaultEmbeddingServiceId: defaultServiceId,
+        chatServices,
+        rerankModels,
+      });
     } catch (error) {
       next(error);
     }
@@ -1194,11 +1265,12 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
       }
 
       const context = res.locals.requestContext as RequestContext;
-      const input = buildCreateCollectionInput(parsed.data, runtimeConfig);
+      const defaults = await collectionDefaultsFor(context);
+      const input = buildCreateCollectionInput(parsed.data, runtimeConfig, defaults.embedding);
       input.embeddingServiceId = (await chooseEmbeddingService(
         context,
-        input.embeddingProvider ?? defaultEmbeddingTarget().provider,
-        parsed.data.embeddingServiceId,
+        input.embeddingProvider ?? defaults.embedding.provider,
+        input.embeddingServiceId,
         "create",
       )) ?? undefined;
       const validation = await validateCollectionDraft(

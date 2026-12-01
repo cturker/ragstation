@@ -42,6 +42,7 @@ import type { IndexJobRunner } from "./indexing/jobRunner.js";
 import type { prepareRerankModel } from "./reranking/builtinReranker.js";
 import type { LocalModelService } from "./localModels/service.js";
 import type { KeywordIndex } from "./keywordIndex/index.js";
+import type { VectorStoreResolver } from "./vectorstores/types.js";
 
 // The admin panel and the browser example ship with the code (src/ or dist/ sits next to them), so they are found
 // wherever the server is started from; data paths (registry, documents) stay relative to the working directory.
@@ -91,6 +92,8 @@ export type AppDependencies = {
   documentIndex?: {
     deleteSourceChunks?: typeof deleteSourceChunks;
   };
+  /** The installed vector stores; without it Chroma alone (src/collections/defaults.ts installedVectorStores). */
+  vectorStores?: VectorStoreResolver;
 };
 
 type CheckStatus = "pass" | "fail" | "warn" | "skip";

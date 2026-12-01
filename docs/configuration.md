@@ -16,7 +16,7 @@ There is no config file. Every setting has a default, so a fresh server runs wit
 | `RAG_CHROMA_URL` | `http://localhost:8000` | Chroma address (`http://chroma:8000` in Docker, set by `docker-compose.yml`) |
 | `RAG_EMBEDDING_CACHE_DIR` | `models` | Where the built-in embedding model is downloaded; the reranker model and the [retrieval models](./admin_api_endpoints.md#retrieval-models) added in the panel are stored here too |
 | `RAG_EMBEDDING_BUILTIN_THREADS` | `0` | CPU threads of the built-in model; `0` = automatic |
-| `RAG_SAMPLE_COLLECTION` | `true` | `false` skips the "Sample documents" collection on the very first start |
+| `RAG_SAMPLE_COLLECTION` | `true` | `false` skips the "Sample documents" collection. On a new install it is created when the first admin finishes the setup page, with the defaults chosen there; installs from before that page get it on the very first start |
 | `RAG_SOURCE_FOLDERS_DIR` | empty | Root of the server folders a collection can read instead of uploads (folder sources). Empty = the feature is off. Only admins choose a subfolder, and only inside this root; it is read, never written |
 | `RAG_TRUST_PROXY` | empty | Behind a reverse proxy: which proxies' `X-Forwarded-For` names the client. Empty = off (the address is the one that connects). A number = that many proxies in front (`1`); otherwise a comma-separated list of `loopback`, `linklocal`, `uniquelocal`, addresses or CIDR ranges. `true` and `/0` ranges are refused, and a wrong value stops the server. See [Behind a reverse proxy](#behind-a-reverse-proxy) |
 
@@ -65,6 +65,8 @@ A collection normally reads the documents uploaded to its own folder. With `RAG_
 **Settings** shows every setting by group with its description, unit, limits, default and who changed it last. Everyone who is signed in can read them; admins change them. Save only what changed, or reset one setting to its default. The values are checked as a whole (for example the chunk overlap must stay smaller than the chunk size) and apply at once; waiting index jobs start when you raise the limit of jobs at once. Changes are written to the audit log (`settings_update`, naming the changed settings).
 
 API: `GET /v1/admin/settings` and `PUT /v1/admin/settings`, see [admin_api_endpoints.md](./admin_api_endpoints.md#server-settings).
+
+The card **Defaults for new collections** at the top of Settings sets the vector database (one of those installed on the server) and the embedding model a new collection gets when it names none. They are first chosen on the one-time setup page after the first admin; without a choice they are the built-in model and the first installed database. API: [collection defaults and the setup wizard](./admin_api_endpoints.md#defaults-for-new-collections-and-the-setup-wizard).
 
 | Group | Setting (key) | Default | Range / meaning |
 | ----- | ------------- | ------- | --------------- |

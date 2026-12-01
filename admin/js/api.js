@@ -104,6 +104,14 @@ export function adminSettingsUrl() {
     return `${API.admin}/settings`;
 }
 
+export function adminCollectionDefaultsUrl() {
+    return `${API.admin}/collection-defaults`;
+}
+
+export function adminSetupWizardUrl() {
+    return `${API.admin}/setup-wizard`;
+}
+
 export function adminAccountPasswordUrl() {
     return `${API.admin}/account/password`;
 }

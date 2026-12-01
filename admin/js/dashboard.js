@@ -20,6 +20,7 @@ import { SERVICE_VIEWS, closeServiceForm, emptyEmbeddingServicesState, emptyServ
 import { closeLocalModelForm, emptyLocalModelsState, hasDownloadingLocalModel, loadLocalModels, openLocalModelForm } from "./views/localModels.js";
 import { emptyUsersState, loadUsers } from "./views/users.js";
 import { emptySettingsState, loadSettings } from "./views/settings.js";
+import { emptySetupWizardState, openSetupWizardIfRequired } from "./views/setupWizard.js";
 
 export let dashboardPollingHandles = [];
 
@@ -105,6 +106,8 @@ export function resetDashboardState() {
     resetChatbotTab();
     state.users = emptyUsersState();
     state.settings = emptySettingsState();
+    state.collectionDefaults = { data: null, error: null, saving: false };
+    state.setupWizard = emptySetupWizardState();
     Object.values(SERVICE_VIEWS).forEach((view) => {
         closeServiceForm(view);
         clearNode(serviceEl(view, "TableBody"));
@@ -179,6 +182,15 @@ export async function initializeDashboard() {
     leaveLoginAddress();
     await serverInfoLoaded;
     await applyRoute();
+    // The one-time setup after the first admin (default vector database and embedding model), when it is pending.
+    return openSetupWizardIfRequired(() => {
+        // New collections use the chosen defaults; the sample collection may have been created.
+        loadConfigDefaults();
+        loadModelDiscovery();
+        loadSettings();
+        loadCollections();
+        loadJobs();
+    });
 }
 
 export function switchView(viewId) {

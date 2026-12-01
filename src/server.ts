@@ -11,10 +11,20 @@ import { STALE_JOB_THRESHOLD_MS } from "./indexing/jobs.js";
 import { assertNoRemovedSettings, config, type ResolvedConfig } from "./config.js";
 import { loadStoredSettings } from "./settings.js";
 import { ensureSampleCollection } from "./samples/sampleCollection.js";
-import { closeBuiltinModels, defaultEmbeddingTarget } from "./embeddings/index.js";
+import { closeBuiltinModels } from "./embeddings/index.js";
 import { closeRerankModels, prepareRerankModel, rerankModelState } from "./reranking/builtinReranker.js";
 import { createLocalModelService } from "./localModels/service.js";
 import { isLocalModelStore } from "./localModels/types.js";
+import {
+  FALLBACK_EMBEDDING_DEFAULT,
+  getSetupWizardState,
+  installedVectorStores,
+  resolveCollectionDefaults,
+  type EmbeddingDefault,
+  type InstalledVectorStore,
+} from "./collections/defaults.js";
+import { DEFAULT_TENANT_ID } from "./admin/users.js";
+import type { VectorStoreResolver } from "./vectorstores/types.js";
 import { closeParsingWorker } from "./ingestion/parsingWorkerHost.js";
 import { keywordIndexPath, SqliteKeywordIndex, type KeywordIndex } from "./keywordIndex/index.js";
 import {
@@ -184,12 +194,38 @@ export function formatSetupCode(runtimeConfig: Pick<ResolvedConfig, "port">, cod
   ].join("\n");
 }
 
-/** Startup lines: the embedding of new collections and where the chat LLM is chosen. */
-export function formatChatStatus(): string {
-  const embeddingLine = `  Embedding:     built-in / ${defaultEmbeddingTarget().model} for new collections (downloaded on first use); `
-    + "add embedding services in the admin panel";
+/**
+ * Startup lines: the vector database and embedding of new collections (the defaults chosen in the setup wizard or
+ * under Settings, else the built-in model) and where the chat LLM is chosen.
+ */
+export function formatChatStatus(
+  embedding: EmbeddingDefault = FALLBACK_EMBEDDING_DEFAULT,
+  vectorStore?: { id: string; label: string; installed: InstalledVectorStore[] },
+): string {
+  const embeddingLine = embedding.provider === "builtin"
+    ? `  Embedding:     built-in / ${embedding.model} for new collections (downloaded on first use); `
+      + "add embedding services in the admin panel"
+    : `  Embedding:     ${embedding.model} on embedding service ${embedding.serviceId ?? "-"} for new collections `
+      + "(the default chosen in the admin panel)";
+  const vectorLine = vectorStore
+    ? `  Vector DB:     ${vectorStore.label} for new collections (installed: ${vectorStore.installed.map((store) => store.id).join(", ")})`
+    : null;
   const chatLine = "  Chat LLM:      chosen in the admin panel (Chat services); without one, /query is off (retrieve-only)";
-  return ["Models:", embeddingLine, chatLine].join("\n");
+  return ["Models:", ...(vectorLine ? [vectorLine] : []), embeddingLine, chatLine].join("\n");
+}
+
+/**
+ * Whether the server creates the first-run sample collection at startup. Not while the first admin is still to be
+ * created or the setup wizard is pending (the wizard creates it with the chosen defaults, so a new install downloads
+ * nothing before the admin chose the model), and never once the wizard ran (it decided). Installs from before the
+ * wizard, which have an admin and no wizard state, keep the old behaviour.
+ */
+export async function shouldCreateSampleAtStartup(
+  registry: CollectionRegistry,
+  setup: { isRequired(): Promise<boolean> },
+): Promise<boolean> {
+  if (await setup.isRequired()) return false;
+  return (await getSetupWizardState(registry)) === null;
 }
 
 export async function startServer(input: {
@@ -206,6 +242,8 @@ export async function startServer(input: {
   startupMaintenance?: typeof runStartupMaintenance;
   /** First-run sample collection; injectable so tests can turn it off. */
   startupSampleCollection?: (input: Parameters<typeof ensureSampleCollection>[0]) => Promise<unknown>;
+  /** The installed vector stores; without it Chroma alone (see src/collections/defaults.ts). */
+  vectorStores?: VectorStoreResolver;
   /** How often the maintenance cycle (interrupted jobs, retired collections, old logs) runs while up (default 60 s; 0 turns it off, as in tests). */
   staleJobCheckIntervalMs?: number;
 } = {}) {
@@ -241,12 +279,20 @@ export async function startServer(input: {
   await localModels?.resumeInterrupted();
 
   const adminAuth = createAdminAuthService({ users: isAdminUserStore(registry) ? registry : NO_ADMIN_USERS });
-  const app = createApp({ registry, jobRunner, runtimeConfig, logEvent: rawLogEvent, adminAuth, localModels, keywordIndex });
+  const app = createApp({ registry, jobRunner, runtimeConfig, logEvent: rawLogEvent, adminAuth, localModels, keywordIndex, vectorStores: input.vectorStores });
+  // The defaults of new collections (one organisation per server: the default tenant's), for the startup lines.
+  const vectorStores = installedVectorStores(input.vectorStores);
+  const startupDefaults = await resolveCollectionDefaults(
+    registry,
+    { tenantId: DEFAULT_TENANT_ID, userId: "system", requestId: "startup" },
+    vectorStores,
+  );
+  const defaultStore = vectorStores.find((store) => store.id === startupDefaults.vectorStoreId) ?? vectorStores[0];
   const server = await new Promise<ReturnType<typeof app.listen>>((resolve) => {
     const startedServer = app.listen(runtimeConfig.port, () => {
       log.log(`RAGStation listening on http://localhost:${runtimeConfig.port}`);
       log.log(formatStartupLinks(runtimeConfig));
-      log.log(formatChatStatus());
+      log.log(formatChatStatus(startupDefaults.embedding, { id: defaultStore.id, label: defaultStore.label, installed: vectorStores }));
       log.log("  Settings:      admin panel → Settings (only the machine settings are in .env)");
       resolve(startedServer);
     });
@@ -267,7 +313,8 @@ export async function startServer(input: {
   }
 
   // Maintenance first (fails stale running jobs), then the jobs still queued from before the restart are queued
-  // again (in their order), then the first-run sample collection. None of it blocks serving.
+  // again (in their order), then the first-run sample collection (unless the setup wizard creates it, see
+  // shouldCreateSampleAtStartup). None of it blocks serving.
   const startupMaintenancePromise = Promise.resolve()
     .then(() => startupMaintenance({ registry, runtimeConfig, log, logEvent, keywordIndex }))
     .catch((error) => {
@@ -277,7 +324,10 @@ export async function startServer(input: {
     .catch((error) => {
       log.error("Resuming queued index jobs failed:", error);
     })
-    .then(() => startupSampleCollection({ registry, jobRunner, runtimeConfig, log, logEvent }))
+    .then(async () => {
+      if (!(await shouldCreateSampleAtStartup(registry, adminAuth.setup))) return;
+      await startupSampleCollection({ registry, jobRunner, runtimeConfig, log, logEvent });
+    })
     .catch((error) => {
       log.error("Creating the sample collection failed:", error);
     });

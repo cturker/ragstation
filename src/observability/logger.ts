@@ -280,6 +280,10 @@ export function getHttpOperationTarget(req: Request): { operation: string; colle
       return { operation: "admin_setup" };
     }
 
+    if (/^\/v1\/admin\/setup-wizard$/.test(req.path)) {
+      return { operation: "setup_wizard_complete" };
+    }
+
     const jobDeleteMatch = /^\/v1\/admin\/jobs\/bulk-delete$/.exec(req.path);
     if (jobDeleteMatch) {
       return {
@@ -329,6 +333,10 @@ export function getHttpOperationTarget(req: Request): { operation: string; colle
 
   if (req.method === "PUT" && /^\/v1\/admin\/settings$/.test(req.path)) {
     return { operation: "settings_update" };
+  }
+
+  if (req.method === "PUT" && /^\/v1\/admin\/collection-defaults$/.test(req.path)) {
+    return { operation: "collection_defaults_update" };
   }
 
   if (req.method === "DELETE") {

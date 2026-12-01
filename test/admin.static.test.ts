@@ -144,6 +144,23 @@ describe("admin panel static contract", () => {
     assert.ok(!js.includes("services[0]?.id || \"\";"));
   });
 
+  it("shows the one-time setup wizard and the defaults for new collections through their APIs", async () => {
+    const [html, js] = await Promise.all([readAdminFile("index.html"), readAdminScripts()]);
+    const wizard = await readAdminFile("js/views/setupWizard.js");
+
+    // A page of its own in place of the dashboard, not a dashboard view (no menu entry, no help topic).
+    assert.ok(html.includes('id="setupWizardShell"'));
+    assert.ok(!html.includes('data-view="setup-wizard"'));
+    assert.ok(html.includes('<label for="setupWizardSample"'));
+    // Whether it shows and what it offers come from the server; the choice is saved only there, with an action token.
+    assert.ok(js.includes("return `${API.admin}/setup-wizard`;"));
+    assert.ok(js.includes("return `${API.admin}/collection-defaults`;"));
+    assert.ok(wizard.includes('canAdminAction("manageSettings")'));
+    assert.ok(wizard.includes("adminMutationRequest(adminSetupWizardUrl(), {"));
+    assert.ok(js.includes("return openSetupWizardIfRequired("), "checked whenever the dashboard opens");
+    assert.ok(js.includes("adminMutationRequest(adminCollectionDefaultsUrl(), {"), "Settings changes the defaults later");
+  });
+
   it("manages chat services and the tenant's chat choice through the API in their own view", async () => {
     const [html, js] = await Promise.all([
       readAdminFile("index.html"),
