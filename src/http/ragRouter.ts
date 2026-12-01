@@ -11,6 +11,7 @@ import { activeEmbeddingTarget } from "../embeddings/index.js";
 import { resolveEmbeddingTarget } from "../embeddings/services.js";
 import { chatNotConfiguredMessage, isChatTargetReady } from "../chat.js";
 import { resolveChatTarget } from "../chatServices.js";
+import { loadCollectionSystemPrompt } from "../systemPrompts.js";
 import { buildCollectionReadinessPayload } from "./collectionReadiness.js";
 import type { RagCollection } from "../collections/types.js";
 import { openStageStream, wantsStageStream, type StageStream } from "./stageStream.js";
@@ -248,6 +249,8 @@ export function createRagRouter(deps: AppDependencies, runtimeConfig: ResolvedCo
         context,
         target: activeEmbeddingTarget(collection),
       });
+      // The collection's character: its own prompt, else the tenant's default, else the built-in one.
+      const systemPrompt = await loadCollectionSystemPrompt(deps.registry, context, collection);
       if (wantsStageStream(req)) stream = openStageStream(res);
 
       const result = await answer(parsed.data.question, {
@@ -259,6 +262,7 @@ export function createRagRouter(deps: AppDependencies, runtimeConfig: ResolvedCo
         embeddingModel: embedding.model,
         embeddingTarget: embedding,
         chatTarget,
+        systemPrompt: systemPrompt.text,
         retrievalDistanceThreshold: collection.retrievalDistanceThreshold,
         context,
         abortSignal,

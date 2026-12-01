@@ -19,6 +19,7 @@ import {
   stripNoAnswerSignal,
   type RagSource,
 } from "../src/rag.js";
+import { BUILTIN_SYSTEM_PROMPT } from "../src/systemPrompts.js";
 
 // Query embedding is stubbed: these tests never download the built-in model.
 mock.method(BuiltinEmbeddings.prototype, "embedQuery", async () => [0.1, 0.2, 0.3]);
@@ -216,6 +217,24 @@ describe("answer generation with the optional chat LLM", () => {
     assert.equal(result.sources.length, 1);
   });
 
+  it("sends the collection's system prompt first, then the retrieved context; the built-in one by default", async (t) => {
+    mockRetrieval(t);
+    const invoke = t.mock.method(ChatOpenAICompletions.prototype, "invoke", async () => ({ content: "Arr, he is a professor." }) as any);
+
+    await answerQuestion("Who is Murat Karakaya?", {
+      collectionName: "c", ...EMBEDDING, ...CHAT, runtimeConfig: chatEnabledConfig,
+      systemPrompt: "You are a pirate. Always answer like one.",
+    });
+    const custom = (invoke.mock.calls[0]!.arguments[0] as Array<{ constructor: { name: string }; content: string }>)[0]!;
+    assert.equal(custom.constructor.name, "SystemMessage");
+    assert.ok(custom.content.startsWith("You are a pirate. Always answer like one."));
+    assert.match(custom.content, /# Retrieved context\n[\s\S]*Murat Karakaya is a professor\./);
+
+    await answerQuestion("Who is Murat Karakaya?", { collectionName: "c", ...EMBEDDING, ...CHAT, runtimeConfig: chatEnabledConfig });
+    const builtin = (invoke.mock.calls[1]!.arguments[0] as Array<{ content: string }>)[0]!;
+    assert.ok(builtin.content.startsWith(BUILTIN_SYSTEM_PROMPT));
+  });
+
   it("maps provider and connection failures to clear errors without leaking the API key", async (t) => {
     mockRetrieval(t);
     const invoke = t.mock.method(ChatOpenAICompletions.prototype, "invoke", async () => {
@@ -255,6 +274,21 @@ describe("generation context and prompt", () => {
     const capped = { ...chatEnabledConfig, chat: { ...chatEnabledConfig.chat, maxContextTokens: 700 } };
     const selected = selectSourcesForGeneration(sources, capped);
     assert.ok(selected.length >= 1 && selected.length < 5);
+  });
+
+  it("builds the system message from custom instructions followed by the retrieved context", () => {
+    const prompt = buildSystemPrompt(sources.slice(0, 1), "  You are a pirate.  ");
+    assert.ok(prompt.startsWith("You are a pirate.\n\n# Retrieved context\n"));
+    assert.ok(prompt.endsWith("x".repeat(400)));
+    assert.doesNotMatch(prompt, /__NO_ANSWER_FROM_CONTEXT__/, "the signal belongs to the prompt text, not the builder");
+  });
+
+  it("a long custom prompt leaves room for fewer sources than the built-in one", () => {
+    const capped = { ...chatEnabledConfig, chat: { ...chatEnabledConfig.chat, maxContextTokens: 1500 } };
+    const builtin = selectSourcesForGeneration(sources, capped);
+    const long = selectSourcesForGeneration(sources, capped, "y".repeat(2500));
+    assert.ok(long.length < builtin.length, `${long.length} < ${builtin.length}`);
+    assert.ok(long.length >= 1, "the best source is always kept");
   });
 
   it("uses a domain-neutral grounding prompt", () => {

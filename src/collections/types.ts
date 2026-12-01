@@ -121,6 +121,11 @@ export type RagCollection = {
   chunkOverlap: number;
   retrievalK: number;
   retrievalDistanceThreshold: number;
+  /**
+   * The collection's own system prompt for answers (its chatbot's character); absent = it follows the tenant's
+   * default, else the built-in prompt (systemPrompts.ts). Never part of the public /v1/rag DTO.
+   */
+  systemPrompt?: string;
   /** Embedding the active index was built with; queries must use it. */
   activeEmbeddingProvider?: EmbeddingProvider;
   activeEmbeddingModel?: string;
@@ -297,6 +302,7 @@ export type CreateCollectionInput = {
   chunkOverlap: number;
   retrievalK: number;
   retrievalDistanceThreshold: number;
+  systemPrompt?: string;
 };
 
 export type UpdateCollectionPatch = {
@@ -312,6 +318,8 @@ export type UpdateCollectionPatch = {
   chunkOverlap?: RagCollection["chunkOverlap"];
   retrievalK?: RagCollection["retrievalK"];
   retrievalDistanceThreshold?: RagCollection["retrievalDistanceThreshold"];
+  /** null: back to the default (the tenant's, else the built-in one). */
+  systemPrompt?: RagCollection["systemPrompt"] | null;
   activeEmbeddingProvider?: RagCollection["activeEmbeddingProvider"] | null;
   activeEmbeddingModel?: RagCollection["activeEmbeddingModel"] | null;
   activeEmbeddingServiceId?: RagCollection["activeEmbeddingServiceId"] | null;
@@ -450,6 +458,17 @@ export type ChatSettings = {
 };
 
 /**
+ * A tenant's default system prompt for answer generation (Chat services); collections without their own prompt
+ * follow it (systemPrompts.ts). Kept apart from ChatSettings so that turning answers off does not lose it.
+ */
+export type ChatSystemPrompt = {
+  tenantId: string;
+  prompt: string;
+  updatedBy: string;
+  updatedAt: string;
+};
+
+/**
  * A collection access key: lets an app read one collection through /v1/rag (list, detail, ready, retrieve, query)
  * with `Authorization: Bearer <key>`. It is a publishable key (a web page that uses it shows it), so it is stored
  * and shown in plain text; what protects it is its scope: one collection, read only, the websites it may be used
@@ -516,6 +535,11 @@ export interface CollectionRegistry {
   getChatSettings(context: RequestContext): Promise<ChatSettings | null>;
   setChatSettings(context: RequestContext, input: { serviceId: string; model: string }): Promise<ChatSettings>;
   clearChatSettings(context: RequestContext): Promise<void>;
+  /** The tenant's default system prompt, or null when it follows the built-in one. Not touched by clearChatSettings. */
+  getChatSystemPrompt(context: RequestContext): Promise<ChatSystemPrompt | null>;
+  setChatSystemPrompt(context: RequestContext, prompt: string): Promise<ChatSystemPrompt>;
+  /** Back to the built-in prompt; a no-op when none is stored. */
+  clearChatSystemPrompt(context: RequestContext): Promise<void>;
   /** The access keys of a collection of the tenant, oldest first. */
   listAccessKeys(context: RequestContext, collectionId: string): Promise<AccessKey[]>;
   /** One of the tenant's access keys, or null. */

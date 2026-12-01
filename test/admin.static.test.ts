@@ -71,7 +71,7 @@ describe("admin panel static contract", () => {
     assert.ok(html.includes('data-tab="use"'));
     assert.ok(html.includes('id="tab-use" role="tabpanel"'));
     assert.ok(js.includes('use: "use-in-your-app"'), "the tab has its own route");
-    assert.ok(js.includes("elements.playgroundTabBtn, elements.useTabBtn]"), "hidden while a collection is being created");
+    assert.ok(js.includes("elements.playgroundTabBtn, elements.useTabBtn, elements.chatbotTabBtn]"), "hidden while a collection is being created");
     // A client of the access keys API and of the snippets API: the code comes from the server, never built here.
     assert.ok(js.includes("`${API.admin}/collections/${encodeURIComponent(id)}/access-keys`"));
     assert.ok(js.includes("`${API.admin}/access-keys/${encodeURIComponent(keyId)}`"));
@@ -89,6 +89,25 @@ describe("admin panel static contract", () => {
     assert.ok(html.includes('id="useCodeMode"'));
     assert.ok(view.includes("adminCollectionSnippetsUrl(collectionId, keyId || undefined, mode || undefined)"));
     assert.ok(view.includes("query.disabled = !data?.queryAvailable;"));
+  });
+
+  it("edits the system prompt in the Chatbot tab and the Chat services card through the API", async () => {
+    const [html, js] = await Promise.all([readAdminFile("index.html"), readAdminScripts()]);
+    const tab = await readAdminFile("js/views/chatbot.js");
+    const card = await readAdminFile("js/views/chatSettings.js");
+
+    // The tab sits between "Use in your app" and Settings and has its own route and help topic.
+    assert.ok(html.indexOf('data-tab="use"') < html.indexOf('data-tab="chatbot"') && html.indexOf('data-tab="chatbot"') < html.indexOf('data-tab="editor"'));
+    assert.ok(html.includes('id="tab-chatbot" role="tabpanel"'));
+    assert.ok(js.includes('chatbot: "chatbot"'), "the tab has its own route");
+    // A client of the collection PATCH: the text shown is what the server says applies; null goes back to the default.
+    assert.ok(tab.includes("effectiveSystemPrompt") && tab.includes("systemPromptSource"));
+    assert.ok(tab.includes("{ systemPrompt: null }"));
+    assert.ok(tab.includes('canAdminAction("updateCollection")'));
+    // The default prompt card reads and writes the tenant default; signal and limit come from the API, not from the panel.
+    assert.ok(js.includes("/chat-settings/system-prompt"));
+    assert.ok(card.includes('canAdminAction("manageChatServices")') && card.includes('method: "DELETE"'));
+    assert.ok(!js.includes("__NO_ANSWER_FROM_CONTEXT__"), "the no-answer signal comes from the API");
   });
 
   it("manages embedding services through the embedding services API in their own view", async () => {
