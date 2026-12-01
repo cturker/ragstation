@@ -244,7 +244,9 @@ if [ -n "$opt_stores" ]; then
 else
   say "Vector databases (one or more, e.g. 1,3):"
   say "  1) Chroma   2) Qdrant   3) pgvector (PostgreSQL)   4) Weaviate   5) Milvus   6) LanceDB (no container)"
-  if [ -n "$installed" ]; then say "  Installed: $(join_by , $installed)"; fi
+  if [ -n "$installed" ]; then
+    say "  Chosen earlier (saved in .env, kept): $(join_by , $installed). To start over, delete .env and run this again."
+  fi
   while :; do
     ask "> " "$(join_by , ${installed:-chroma})"
     if parse_stores "$REPLY"; then break; fi
