@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
 import path from "node:path";
 import { describe, it } from "node:test";
 import { loadConfig, MACHINE_ENV } from "../src/config.js";
@@ -62,6 +63,24 @@ describe("RAG_VECTOR_STORES and the store connections (machine settings)", () =>
       { id: "weaviate", kind: "weaviate", label: "Weaviate", url: "http://weaviate:8080", grpcUrl: "http://weaviate:50051" },
       { id: "milvus", kind: "milvus", label: "Milvus", address: "milvus:19530", token: "root:Milvus" },
     ]);
+  });
+
+  it("accepts the addresses docker-compose.yml gives the backend, for every store at once", () => {
+    const compose = fs.readFileSync(path.resolve(process.cwd(), "docker-compose.yml"), "utf8");
+    const env: Record<string, string> = { RAG_VECTOR_STORES: "chroma,qdrant,pgvector,weaviate,milvus,lancedb" };
+    for (const match of compose.matchAll(/^ {6}(RAG_[A-Z_]+(?:URL|ADDRESS|DIR)): (\S+)$/gm)) {
+      env[match[1]!] = match[2]!.replace(/\$\{[A-Z_]+:-([^}]*)\}/g, "$1");
+    }
+    assert.equal(env.RAG_WEAVIATE_GRPC_URL, "http://weaviate:50051");
+    assert.deepEqual(loadConfig(env, cwd).vectorStores.map((store) => store.kind), ["chroma", "qdrant", "pgvector", "weaviate", "milvus", "lancedb"]);
+  });
+
+  it("starts Milvus with the settings file of its embedded etcd (without the file it crashes at start)", () => {
+    const compose = fs.readFileSync(path.resolve(process.cwd(), "docker-compose.yml"), "utf8");
+    const configPath = /ETCD_CONFIG_PATH: (\S+)/.exec(compose)?.[1];
+    assert.ok(configPath);
+    assert.ok(compose.includes(`cat > ${configPath} <<'EOF'`), "the command writes the file ETCD_CONFIG_PATH names");
+    assert.match(compose, /exec milvus run standalone/);
   });
 
   it("stops the start for an unknown store or a listed store without its address", () => {

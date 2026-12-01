@@ -101,7 +101,19 @@ services:
   milvus:
     image: milvusdb/milvus:v2.6.27
     profiles: [milvus]
-    command: ["milvus", "run", "standalone"]
+    # The embedded etcd reads its settings from a file the image does not have; without it Milvus crashes at start.
+    command:
+      - sh
+      - -c
+      - |
+        cat > /milvus/configs/embedEtcd.yaml <<'EOF'
+        listen-client-urls: http://0.0.0.0:2379
+        advertise-client-urls: http://0.0.0.0:2379
+        quota-backend-bytes: 4294967296
+        auto-compaction-mode: revision
+        auto-compaction-retention: '1000'
+        EOF
+        exec milvus run standalone
     security_opt:
       - seccomp:unconfined
     environment:
@@ -143,7 +155,7 @@ services:
       RAG_QDRANT_URL: http://qdrant:6333
       RAG_PGVECTOR_URL: postgres://ragstation:${PGVECTOR_PASSWORD:-}@pgvector:5432/ragstation
       RAG_WEAVIATE_URL: http://weaviate:8080
-      RAG_WEAVIATE_GRPC_URL: weaviate:50051
+      RAG_WEAVIATE_GRPC_URL: http://weaviate:50051
       RAG_MILVUS_ADDRESS: milvus:19530
       RAG_LANCEDB_DIR: /app/data/lancedb
       # The Ollama install.sh set up: http://ollama:11434/v1 (the service above) or
