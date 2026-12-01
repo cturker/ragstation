@@ -21,8 +21,8 @@ import type {
  *   original name, the metric and the dimensions.
  * - Each chunk is an object whose id is the chunk id's UUIDv5. The chunk id, the text and the metadata (as JSON, so
  *   numbers and booleans keep their types) are unindexed text properties; `sourcePath` is also a filterable property
- *   with "field" tokenization (the whole value is one case-sensitive token, trimmed: exact for our paths, whose file
- *   names are trimmed and end in an extension) for `deleteWhereEquals`.
+ *   with "field" tokenization (the whole value is one case-sensitive token) for `deleteWhereEquals`; it holds the path
+ *   in brackets, because Weaviate trims the white space around a token (see `sourcePathToken`).
  * - Distances: "l2" is Weaviate's "l2-squared" and "cosine" its "cosine", both already on Chroma's scale; "ip" is
  *   "dot", which Weaviate reports as -dot, so the Chroma distance 1 - dot is 1 + d.
  * - Writes go to the REST batch endpoint, not the client's insertMany: insertMany serializes one object per timer tick
@@ -99,9 +99,18 @@ function parseMetadata(value: unknown): ChunkMetadata {
   }
 }
 
+/**
+ * The value kept in the filterable `sourcePath` property. "field" tokenization trims the white space around a value,
+ * so "a.md " and "a.md" would be one token and deleting one file would delete the other's chunks: the brackets keep
+ * every character of the path inside the token.
+ */
+function sourcePathToken(sourcePath: string): string {
+  return `[${sourcePath}]`;
+}
+
 function propertiesOf(chunk: VectorStoreChunk): Record<string, string> {
   const properties: Record<string, string> = { rsId: chunk.id, rsText: chunk.text, rsMetadata: JSON.stringify(chunk.metadata) };
-  if (typeof chunk.metadata.sourcePath === "string") properties.sourcePath = chunk.metadata.sourcePath;
+  if (typeof chunk.metadata.sourcePath === "string") properties.sourcePath = sourcePathToken(chunk.metadata.sourcePath);
   return properties;
 }
 
@@ -401,7 +410,7 @@ export function createWeaviateVectorStore(options: WeaviateVectorStoreOptions): 
         // offset grows past Weaviate's result cap however many chunks a file has.
         for (;;) {
           const page = await collection.query.fetchObjects({
-            filters: collection.filter.byProperty("sourcePath").equal(value),
+            filters: collection.filter.byProperty("sourcePath").equal(sourcePathToken(value)),
             limit: DELETE_PAGE,
             returnProperties: ["rsId", "rsMetadata"],
           });

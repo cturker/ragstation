@@ -20,4 +20,7 @@ async function answers(): Promise<boolean> {
 
 const skip = configuredUrl || (await answers()) ? false : `Weaviate does not answer at ${url} (set RAG_TEST_WEAVIATE_URL)`;
 
-describeVectorStoreConformance("weaviate", () => createWeaviateVectorStore({ url, grpcUrl }), { skip });
+describeVectorStoreConformance("weaviate", () => createWeaviateVectorStore({ url, grpcUrl }), {
+  skip,
+  makeUnreachable: () => createWeaviateVectorStore({ url: "http://127.0.0.1:1", grpcUrl: "http://127.0.0.1:2" }),
+});

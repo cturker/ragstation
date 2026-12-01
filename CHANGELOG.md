@@ -20,6 +20,7 @@ Before 1.0, a release may change the API or settings in ways that need action; i
 - **A VPN that covers Docker's network (Linux).** The installer compares the containers' network with this computer's routes; on an overlap it pins a free one in `docker-compose.network.yml` (`bash install.sh --subnet CIDR` names it yourself).
 - **`bash install.sh --build` builds the tag `.env` names.** With a `RAGSTATION_IMAGE` of your own in `.env`, that tag is built instead of `ragstation:local`.
 - **Only the chosen databases run.** Qdrant, pgvector, Weaviate, Milvus and Ollama are compose profiles (`COMPOSE_PROFILES`); Chroma that was not chosen is taken away by `docker-compose.no-chroma.yml` (added to `COMPOSE_FILE` by the installer), so its image is not downloaded either. Nothing to do when updating: without these Chroma runs as before. The new `docker-compose.yml` needs Docker Compose 2.20 or newer (`docker compose version`).
+- **LanceDB indexes are compacted after a build.** Every write to LanceDB adds a fragment file; after its last write a build merges them and removes the older table versions, so searches open few files and the table is not on disk twice.
 - **Company networks with TLS inspection.** The installer notices a proxy that re-signs HTTPS, also one that re-signs only some connections, and gives the containers your computer's CA bundle (`docker-compose.ca.yml`, `EXTRA_CA_CERTS`). The bundle is added to what the containers trust, so model downloads work with TLS verification on.
 
 ## 0.10.1 (2026-12-06)

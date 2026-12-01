@@ -14,7 +14,10 @@ import { describeVectorStoreConformance } from "../helpers/vectorStoreConformanc
 const url = process.env.RAG_TEST_PGVECTOR_URL ?? "";
 const skip = url ? false : "RAG_TEST_PGVECTOR_URL is not set";
 
-describeVectorStoreConformance("pgvector", () => createPgvectorVectorStore({ connectionString: url }), { skip });
+describeVectorStoreConformance("pgvector", () => createPgvectorVectorStore({ connectionString: url }), {
+  skip,
+  makeUnreachable: () => createPgvectorVectorStore({ connectionString: "postgres://ragstation:test@127.0.0.1:1/ragstation" }),
+});
 
 const DIMENSIONS = 8;
 

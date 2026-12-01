@@ -813,6 +813,12 @@ export async function buildPhysicalCollection(input: {
       await reportProgress("CHUNKS_WRITTEN", progressed);
     };
     await runSlices(total, WRITE_SLICE_SIZE, () => documentCallsAtOnce(embeddings), processSlice);
+    // Once, after the last write and before the index is checked: the store's own tidying (LanceDB merges the
+    // fragments of its many appends); most stores have none. Nothing written = no index to tidy.
+    if (written > 0) {
+      if (signal?.aborted) throw new Error("Build aborted");
+      await vectorStore.finalize?.({ signal });
+    }
     if (fellBack > 0) {
       // Copies that were embedded instead do not count as reused.
       reusedChunkCount -= fellBack;

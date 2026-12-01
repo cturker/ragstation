@@ -11,7 +11,9 @@ import { describeVectorStoreConformance } from "../helpers/vectorStoreConformanc
  */
 const url = process.env.RAG_TEST_CHROMA_URL ?? config.chromaUrl;
 
-describeVectorStoreConformance(`chroma (${url})`, () => createChromaVectorStore({ url }));
+describeVectorStoreConformance(`chroma (${url})`, () => createChromaVectorStore({ url }), {
+  makeUnreachable: () => createChromaVectorStore({ url: "http://127.0.0.1:1" }),
+});
 
 describe("chroma adapter specifics", () => {
   it("reports the server version on ping", async () => {

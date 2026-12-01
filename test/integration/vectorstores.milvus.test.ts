@@ -11,7 +11,10 @@ import { describeVectorStoreConformance } from "../helpers/vectorStoreConformanc
 const address = process.env.RAG_TEST_MILVUS_URL;
 const skip = address ? false : "RAG_TEST_MILVUS_URL is not set";
 
-describeVectorStoreConformance("milvus", () => createMilvusVectorStore({ address: address ?? "" }), { skip });
+describeVectorStoreConformance("milvus", () => createMilvusVectorStore({ address: address ?? "" }), {
+  skip,
+  makeUnreachable: () => createMilvusVectorStore({ address: "127.0.0.1:1" }),
+});
 
 describe("milvus adapter", { skip }, () => {
   const DIMENSIONS = 4;

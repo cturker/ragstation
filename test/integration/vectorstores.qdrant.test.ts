@@ -16,7 +16,10 @@ const url = process.env.RAG_TEST_QDRANT_URL ?? "";
 const apiKey = process.env.RAG_TEST_QDRANT_API_KEY || undefined;
 const skip = !url && "set RAG_TEST_QDRANT_URL (e.g. http://localhost:6333) to run against a Qdrant server";
 
-describeVectorStoreConformance("qdrant", () => createQdrantVectorStore({ url, apiKey }), { skip });
+describeVectorStoreConformance("qdrant", () => createQdrantVectorStore({ url, apiKey }), {
+  skip,
+  makeUnreachable: () => createQdrantVectorStore({ url: "http://127.0.0.1:1" }),
+});
 
 describe("qdrant adapter", () => {
   it("keeps the original chunk id in the payload and indexes metadata.sourcePath", { skip }, async () => {

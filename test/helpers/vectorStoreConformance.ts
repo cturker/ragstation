@@ -78,7 +78,41 @@ export type ConformanceOptions = {
   skip?: string | false;
   /** Called after each write when the store needs time before reads (should be unnecessary: count must be exact). */
   settle?: () => Promise<void>;
+  /** The same kind of store at an address where nothing listens (a closed port): calls must fail as "unreachable". */
+  makeUnreachable?: () => Promise<VectorStore> | VectorStore;
 };
+
+/** Values a file name can hold that are syntax in some store's filter language (SQL, Milvus expressions, GraphQL). */
+const HOSTILE_SOURCE_PATHS = [
+  "/data/it's \"quoted\" `back`.md",
+  "/data/back\\slash\\n and \\'quote\\\".md",
+  "/data/{brace} [bracket] (paren) $1 ${x} %s {{y}}.md",
+  "/data/ünïcödé-語-😀-İı-é.md",
+  "/data/line\nbreak\ttab\rreturn.md",
+  "/data/' OR '1'='1",
+  "/data/\" || sourcePath != \"",
+  "/data/like_%wild*?.md",
+  "/data/ends with a backslash\\",
+  "/data/padded.md ",
+  " /data/leading.md",
+  "/data/ends with a newline.md\n",
+  "/data/Case.MD",
+  "/data/caf\u00e9.md",
+];
+/** Look-alikes that a wrong escape or a pattern match would delete too. */
+const DECOY_SOURCE_PATHS = [
+  "/data/its quoted back.md",
+  "/data/likeX_wild__.md",
+  "/data/like_AwildBC.md",
+  "/data/line break tab return.md",
+  "/data/ends with a backslash",
+  "/data/unicode-語.md",
+  "/data/padded.md",
+  "/data/leading.md",
+  "/data/ends with a newline.md",
+  "/data/case.md",
+  "/data/cafe\u0301.md",
+];
 
 export function describeVectorStoreConformance(
   label: string,
@@ -260,6 +294,125 @@ export function describeVectorStoreConformance(
       await store.upsert(name, Array.from({ length: size }, (_, i) => chunk(i, false)));
       await settle();
       assert.equal(await store.count(name), size);
+    });
+
+    it("deletes by a sourcePath with quotes, backslashes, braces, unicode and newlines, and nothing else", async () => {
+      const name = await createIndex("hostile", "l2");
+      const paths = [...HOSTILE_SOURCE_PATHS, ...DECOY_SOURCE_PATHS];
+      const chunks = paths.flatMap((sourcePath, p) => [0, 1].map((n) => {
+        const i = p * 2 + n;
+        const base = chunk(i, false);
+        return { ...base, id: `hostile:${i}`, metadata: { ...base.metadata, sourcePath } };
+      }));
+      await store.upsert(name, chunks);
+      await settle();
+      const listed = await collect(store.scan(name));
+      for (const c of chunks) {
+        const label = JSON.stringify(c.metadata.sourcePath);
+        assert.equal(listed.find((l) => l.id === c.id)?.metadata.sourcePath, c.metadata.sourcePath, `stored exactly: ${label}`);
+      }
+      let left = chunks.length;
+      for (const sourcePath of HOSTILE_SOURCE_PATHS) {
+        const label = JSON.stringify(sourcePath);
+        const expected = chunks.filter((c) => c.metadata.sourcePath === sourcePath).map((c) => c.id).sort();
+        const deleted = await store.deleteWhereEquals(name, "sourcePath", sourcePath);
+        await settle();
+        assert.deepEqual([...deleted.ids].sort(), expected, `deleted ids for ${label}`);
+        assert.ok(deleted.metadatas.every((m) => m.sourcePath === sourcePath), `returned metadata for ${label}`);
+        left -= expected.length;
+        assert.equal(await store.count(name), left, `count after deleting ${label}`);
+      }
+      const remaining = (await collect(store.scan(name))).map((c) => c.metadata.sourcePath as string).sort();
+      assert.deepEqual(remaining, DECOY_SOURCE_PATHS.flatMap((path) => [path, path]).sort(), "only the look-alikes are left");
+    });
+
+    it("writes every chunk of an upsert larger than limits.maxWriteBatch and reads more ids than limits.maxIdsPerGet", async () => {
+      const name = await createIndex("oversize", "l2");
+      const size = Math.max(store.limits.maxWriteBatch, store.limits.maxIdsPerGet) + 7;
+      const chunks = Array.from({ length: size }, (_, i) => ({ ...chunk(i, false), id: `oversize:${i}` }));
+      await store.upsert(name, chunks);
+      await settle();
+      assert.equal(await store.count(name), size, "no chunk of the oversized upsert is dropped");
+      const stored = await store.getByIds(name, chunks.map((c) => c.id));
+      assert.equal(stored.size, size, "no id of the oversized getByIds is dropped");
+      const last = stored.get(`oversize:${size - 1}`);
+      assert.equal(last?.text, chunks[size - 1].text);
+      assert.equal(last?.vector?.length, DIMENSIONS);
+    });
+
+    it("returns exactly the 150 nearest of 200 chunks for topK = 150", async () => {
+      const name = await createIndex("topk150", "l2");
+      const chunks = Array.from({ length: 200 }, (_, i) => ({ ...chunk(i, false), id: `topk:${i}` }));
+      for (let start = 0; start < chunks.length; start += 100) await store.upsert(name, chunks.slice(start, start + 100));
+      await settle();
+      const queryVector = vectorFor(4242, false);
+      const results = await store.query(name, queryVector, 150);
+      assert.equal(results.length, 150, "150 results");
+      assert.equal(new Set(results.map((r) => r.id)).size, 150, "no result twice");
+      for (let i = 1; i < results.length; i++) {
+        assert.ok(results[i].distance >= results[i - 1].distance - ABSOLUTE_TOLERANCE, "ascending");
+      }
+      const reference = chunks
+        .map((c) => ({ id: c.id, distance: referenceDistance("l2", queryVector, c.vector) }))
+        .sort((a, b) => a.distance - b.distance)
+        .slice(0, 150);
+      assert.deepEqual(results.map((r) => r.id).sort(), reference.map((r) => r.id).sort(), "the 150 nearest, none missing");
+    });
+
+    it("has an optional finalize that keeps the index readable and reports a missing index as not_found", async () => {
+      const name = await createIndex("finalize", "cosine");
+      for (let start = 0; start < 12; start += 4) {
+        await store.upsert(name, Array.from({ length: 4 }, (_, i) => chunk(start + i, false)));
+      }
+      await store.finalize?.(name);
+      await store.finalize?.(name);
+      assert.equal(await store.count(name), 12);
+      assert.equal((await store.query(name, chunk(5, false).vector, 1))[0]?.id, chunk(5, false).id);
+      if (store.finalize) await expectKind(store.finalize(indexName("finalize_missing")), ["not_found"], "finalize");
+    });
+
+    it("reports a closed port as unreachable, within the time budget", { skip: options.makeUnreachable ? false : "no unreachable store" }, async () => {
+      const offline = await options.makeUnreachable!();
+      const budget = 5_000;
+      const name = "rag_default_offline_1";
+      try {
+        const calls: Array<[string, () => Promise<unknown>]> = [
+          ["ping", () => offline.ping({ timeoutMs: budget })],
+          ["hasIndex", () => offline.hasIndex(name, { timeoutMs: budget })],
+          ["count", () => offline.count(name, { timeoutMs: budget })],
+          ["query", () => offline.query(name, vectorFor(1, true), 3, { timeoutMs: budget })],
+          ["upsert", () => offline.upsert(name, [chunk(0, true)], { timeoutMs: budget })],
+          ["createIndex", () => offline.createIndex({ name, metric: "l2", dimensions: DIMENSIONS }, { timeoutMs: budget })],
+        ];
+        for (const [label, call] of calls) {
+          const started = Date.now();
+          await expectKind(call(), ["unreachable"], label);
+          const elapsed = Date.now() - started;
+          assert.ok(elapsed <= budget + 500, `${label} answered after ${elapsed} ms (budget ${budget} ms)`);
+        }
+      } finally {
+        await offline.close?.();
+      }
+    });
+
+    it("reports a written vector of the wrong length as dimension_mismatch and writes nothing of it", async () => {
+      const name = await createIndex("dimensions_write", "cosine");
+      await store.upsert(name, [chunk(0, false)]);
+      await settle();
+      await expectKind(store.upsert(name, [{ ...chunk(1, false), vector: [1, 2, 3] }]), ["dimension_mismatch"], "too short");
+      await expectKind(
+        store.upsert(name, [{ ...chunk(2, false), vector: [...vectorFor(3, false), 0.5] }]),
+        ["dimension_mismatch"],
+        "too long",
+      );
+      await expectKind(
+        store.upsert(name, [chunk(3, false), { ...chunk(4, false), vector: [1, 2, 3] }]),
+        ["dimension_mismatch"],
+        "one wrong vector in a batch",
+      );
+      await expectKind(store.query(name, [...vectorFor(3, false), 0.5], 1), ["dimension_mismatch"], "query, too long");
+      await settle();
+      assert.equal(await store.count(name), 1, "nothing of a refused batch is written");
     });
 
     it("reports a query vector of the wrong length as dimension_mismatch", async () => {

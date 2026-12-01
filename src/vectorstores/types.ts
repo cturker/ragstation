@@ -121,6 +121,13 @@ export interface VectorStore {
     options?: VectorStoreCallOptions,
   ): Promise<{ ids: string[]; metadatas: ChunkMetadata[] }>;
 
+  /**
+   * Optional: called once by an index build after its last write, before the index is checked and activated. A store
+   * whose writes leave work behind does it here (LanceDB merges the fragment files of its many appends into few);
+   * the others have no such method. A missing index is `not_found`. Reads give the same results before and after.
+   */
+  finalize?(name: string, options?: VectorStoreCallOptions): Promise<void>;
+
   /** Releases clients and pools (server shutdown, tests). */
   close?(): Promise<void>;
 }

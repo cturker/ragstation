@@ -253,6 +253,20 @@ export function createLanceDbVectorStore(options: LanceDbVectorStoreOptions): Ve
         }), true);
     },
 
+    /**
+     * Every upsert is a commit that adds a fragment file and a table version, and a search opens every fragment. After
+     * a build's last write the fragments are merged into few, and the versions before that (which nothing reads: the
+     * index is not active yet) are removed, so the table does not stay on disk twice. The cutoff lies after the
+     * merge's own commit: with "now" the version just before the merge survives (same millisecond as the last write)
+     * and keeps every old fragment file. LanceDB always keeps the latest version.
+     */
+    async finalize(name: string, callOptions?: VectorStoreCallOptions) {
+      await call(name, callOptions, () =>
+        withIndex(name, async ({ table }) => {
+          await table.optimize({ cleanupOlderThan: new Date(Date.now() + 60_000) });
+        }), true);
+    },
+
     async query(name: string, vector: number[], topK: number, callOptions?: VectorStoreCallOptions): Promise<VectorStoreMatch[]> {
       return call(name, callOptions, () =>
         withIndex(name, async (index) => {

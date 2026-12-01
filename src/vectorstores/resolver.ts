@@ -215,6 +215,11 @@ class LazyVectorStore implements VectorStore {
     return this.call((store) => store.deleteWhereEquals(name, field, value, options));
   }
 
+  /** Nothing to do for a store without `finalize`. */
+  finalize(name: string, options?: VectorStoreCallOptions) {
+    return this.call(async (store) => { await store.finalize?.(name, options); });
+  }
+
   async close() {
     const store = this.loaded;
     this.loaded = null;

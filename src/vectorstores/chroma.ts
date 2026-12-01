@@ -168,6 +168,15 @@ export class ChromaVectorStore implements VectorStore {
     await this.call(name, options, async () => {
       const collection = await this.collection(name);
       if (chunks.length === 0) return;
+      // The client refuses vectors of different lengths itself, as a plain value error: name it for what it is.
+      const odd = chunks.find((chunk) => chunk.vector.length !== chunks[0].vector.length);
+      if (odd) {
+        throw new VectorStoreError(
+          "dimension_mismatch",
+          `The vectors of one write have different lengths (${chunks[0].vector.length} and ${odd.vector.length}).`,
+          { storeId: this.id, index: name, expectedDimensions: chunks[0].vector.length, gotDimensions: odd.vector.length },
+        );
+      }
       await collection.upsert({
         ids: chunks.map((chunk) => chunk.id),
         embeddings: chunks.map((chunk) => chunk.vector),

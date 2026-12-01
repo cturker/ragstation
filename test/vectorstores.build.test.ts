@@ -97,6 +97,35 @@ describe("building in a selected vector store", () => {
     assert.equal(await b.count("rag_default_col-stores_v2"), 3);
   });
 
+  it("calls the store's finalize once, after its last write and before the index is checked", async () => {
+    const memory = createMemoryVectorStore({ id: "a" });
+    const calls: string[] = [];
+    const store: VectorStore = {
+      ...memory,
+      upsert: async (name, chunks, options) => { calls.push(`upsert ${chunks.length}`); await memory.upsert(name, chunks, options); },
+      count: async (name, options) => { calls.push("count"); return memory.count(name, options); },
+      query: async (name, vector, topK, options) => { calls.push("query"); return memory.query(name, vector, topK, options); },
+      finalize: async (name) => { calls.push(`finalize ${name}`); },
+    };
+    await build({ stores: [store], targetVectorStoreId: "a", documentCount: 300 });
+    const writes = calls.filter((call) => call.startsWith("upsert"));
+    assert.ok(writes.length >= 2, `several writes (${writes.length})`);
+    const finalized = calls.indexOf("finalize rag_default_col-stores_v2");
+    assert.equal(calls.filter((call) => call.startsWith("finalize")).length, 1, "exactly once");
+    assert.equal(finalized, calls.lastIndexOf(writes.at(-1)!) + 1, "right after the last write");
+    assert.ok(calls.slice(0, finalized).every((call) => call.startsWith("upsert")), "no read of the index before it");
+    assert.ok(calls.length > finalized + 1, "the index is checked after it");
+  });
+
+  it("builds in a store without finalize, and does not call it when nothing was written", async () => {
+    const memory = createMemoryVectorStore({ id: "a" });
+    assert.equal(memory.finalize, undefined);
+    let finalized = 0;
+    const store: VectorStore = { ...memory, finalize: async () => { finalized += 1; } };
+    await build({ stores: [store], targetVectorStoreId: "a", documentCount: 0 }).catch(() => undefined);
+    assert.equal(finalized, 0);
+  });
+
   it("fails with a clear message when the job's store is not installed, before reading any file", async () => {
     let analyzed = false;
     const deleted: string[] = [];

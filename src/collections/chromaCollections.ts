@@ -7,7 +7,7 @@ import { isVectorStoreError } from "../vectorstores/errors.js";
 import { vectorStoresFor } from "../vectorstores/resolver.js";
 import { LEGACY_VECTOR_STORE_ID } from "../vectorstores/settings.js";
 import { flattenChunkMetadata, referenceDistance } from "../vectorstores/shared.js";
-import type { ChunkMetadata, VectorStore, VectorStoreStoredChunk } from "../vectorstores/types.js";
+import type { ChunkMetadata, VectorStore, VectorStoreCallOptions, VectorStoreStoredChunk } from "../vectorstores/types.js";
 
 /**
  * Physical collections (one index version of a RAGStation collection) in a vector store. Everything here goes
@@ -106,6 +106,8 @@ export async function deleteSourceChunks(input: StoreInput & {
 /** Writes embedded chunks into one physical collection (the build's step 5). */
 export type ChunkWriter = {
   addVectors(vectors: number[][], documents: Document[], options: { ids: string[] }): Promise<unknown>;
+  /** Called once by the build after its last write (the store's optional `finalize`). */
+  finalize?(options?: VectorStoreCallOptions): Promise<void>;
 };
 
 /**
@@ -133,6 +135,9 @@ export function createChunkWriter(input: StoreInput & { collectionName: string }
         await store.upsert(input.collectionName, chunks);
       }
       return options.ids;
+    },
+    async finalize(options) {
+      await store.finalize?.(input.collectionName, options);
     },
   };
 }
