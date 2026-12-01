@@ -9,6 +9,8 @@ pgvector_data/
 weaviate_data/
 milvus_data/
 ollama_data/
+# The containers' network install.sh pins when a VPN's routes cover Docker's choice
+docker-compose.network.yml
 # CA bundle install.sh exports on macOS (docker-compose.ca.yml)
 ca-bundle.pem
 npm-debug.log*

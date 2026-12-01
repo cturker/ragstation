@@ -9,7 +9,8 @@
 #   docker compose up -d          # backend + Chroma, plus what .env turns on (COMPOSE_PROFILES)
 #   docker compose up -d chroma   # only Chroma, for running the backend with `npm run dev`
 #
-# Vector databases: only the ones you choose run. Chroma runs unless CHROMA_REPLICAS=0. Qdrant, pgvector, Weaviate
+# Vector databases: only the ones you choose run, and only their images are downloaded. Chroma runs unless
+# docker-compose.no-chroma.yml is among the compose files (COMPOSE_FILE in .env). Qdrant, pgvector, Weaviate
 # and Milvus each have a profile of the same name and start only when COMPOSE_PROFILES in .env names them; the
 # backend offers the databases in RAG_VECTOR_STORES (empty = Chroma only). install.sh writes all three. LanceDB
 # needs no container (./data/lancedb). The `ollama` profile runs Ollama in Docker (CPU). Every database keeps its
@@ -45,9 +46,7 @@ services:
       - "${CHROMA_HOST_PORT:-8000}:8000"
     volumes:
       - ./chroma_data:/data
-    # CHROMA_REPLICAS=0 in .env turns Chroma off (install.sh writes it when Chroma is not chosen).
-    deploy:
-      replicas: ${CHROMA_REPLICAS:-1}
+    # Not chosen: docker-compose.no-chroma.yml takes this service away (install.sh adds it to COMPOSE_FILE).
     restart: unless-stopped
 
   qdrant:
@@ -167,7 +166,7 @@ services:
       - ${RAG_SOURCE_FOLDERS_HOST_DIR:-./source-folders}:/app/source-folders:ro
     extra_hosts:
       - "host.docker.internal:host-gateway"
-    # Started first when they run; a database that is not chosen (or turned off) is skipped.
+    # Started first when they run; a database that is not chosen is skipped.
     depends_on:
       chroma:
         condition: service_started

@@ -96,8 +96,10 @@ jobs:
           flags="--latest"
           case "$TAG" in *-*) flags="--prerelease --latest=false" ;; esac
           # The compose files and the installer are attached, so README's releases/latest/download links always match
-          # the latest image. install.sh finds the model catalog next to itself (embedding-models.json). .env.example
-          # too, as env.example (GitHub renames assets that start with a dot), which the install steps download as .env.
+          # the latest image. install.sh finds the model catalogs next to itself (embedding-models.json, chat-models.json).
+          # .env.example too, as env.example (GitHub renames assets that start with a dot), which the install steps download
+          # as .env.
           cp .env.example env.example
           gh release create "$TAG" --verify-tag --title "RAGStation ${TAG#v}" --notes-file release-notes.md $flags \
-            docker-compose.yml docker-compose.ca.yml install.sh catalog/embedding-models.json env.example
+            docker-compose.yml docker-compose.ca.yml docker-compose.no-chroma.yml install.sh \
+            catalog/embedding-models.json catalog/chat-models.json env.example

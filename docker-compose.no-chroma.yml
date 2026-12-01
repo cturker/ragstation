@@ -1,0 +1,14 @@
+# Chroma was not chosen: this file takes it away from Docker, so `docker compose pull` downloads no Chroma image and
+# `docker compose up -d` starts no Chroma container. It puts the service in a profile that nothing turns on.
+#
+# install.sh turns this file on when Chroma is not among the chosen vector databases, with these lines in .env:
+#
+#   COMPOSE_FILE=docker-compose.yml:docker-compose.no-chroma.yml
+#   COMPOSE_PATH_SEPARATOR=:
+#
+# By hand: add the same lines to .env (RAG_VECTOR_STORES must name the databases you use instead) and run
+# `docker compose up -d`. Without this file in COMPOSE_FILE, Chroma runs as before.
+
+services:
+  chroma:
+    profiles: ["chroma-off"]

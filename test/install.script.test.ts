@@ -33,7 +33,7 @@ async function makeFolder(): Promise<string> {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "ragstation-install-"));
   folders.push(dir);
   await fs.mkdir(path.join(dir, "catalog"));
-  for (const file of ["install.sh", "docker-compose.yml", "docker-compose.ca.yml", "catalog/embedding-models.json"]) {
+  for (const file of ["install.sh", "docker-compose.yml", "docker-compose.ca.yml", "catalog/embedding-models.json", "catalog/chat-models.json"]) {
     await fs.copyFile(path.join(root, file), path.join(dir, file));
   }
   return dir;
@@ -98,7 +98,7 @@ describe("install.sh (dry run)", { skip: hasBash ? false : "bash is not availabl
     const { stdout, env } = dryRun(dir, ["--stores", "chroma,pgvector", "--models", "1,2", "--ollama", "docker"]);
     assert.equal(env.get("RAG_VECTOR_STORES"), "chroma,pgvector");
     assert.equal(env.get("COMPOSE_PROFILES"), "pgvector,ollama");
-    assert.equal(env.get("CHROMA_REPLICAS"), "1");
+    assert.equal(env.has("CHROMA_REPLICAS"), false);
     assert.match(env.get("PGVECTOR_PASSWORD") ?? "", /^[0-9a-f]{32}$/);
     assert.equal(env.get("RAG_OLLAMA_URL"), "http://ollama:11434/v1");
     assert.equal(env.has("EXTRA_CA_CERTS"), false);
@@ -123,7 +123,12 @@ describe("install.sh (dry run)", { skip: hasBash ? false : "bash is not availabl
     const { stdout, env } = dryRun(dir, ["--stores", "2,6", "--models", "none"]);
     assert.equal(env.get("RAG_VECTOR_STORES"), "qdrant,lancedb");
     assert.equal(env.get("COMPOSE_PROFILES"), "qdrant");
-    assert.equal(env.get("CHROMA_REPLICAS"), "0");
+    // Chroma that was not chosen is taken away from Docker (no image pull, no container); the file is written when missing.
+    assert.equal(env.get("COMPOSE_FILE"), "docker-compose.yml:docker-compose.no-chroma.yml");
+    assert.equal(env.get("COMPOSE_PATH_SEPARATOR"), ":");
+    assert.equal(env.has("CHROMA_REPLICAS"), false);
+    assert.match(stdout, /^\+ \(write docker-compose\.no-chroma\.yml\)$/m);
+    assert.match(stdout, /^\+ docker compose pull$/m);
     assert.equal(env.has("PGVECTOR_PASSWORD"), false);
     assert.equal(env.has("RAG_OLLAMA_URL"), false);
     assert.doesNotMatch(stdout, /ollama pull/);
@@ -145,7 +150,8 @@ describe("install.sh (dry run)", { skip: hasBash ? false : "bash is not availabl
     assert.match(stdout, /Keeping chroma weaviate/);
     assert.equal(env.get("RAG_VECTOR_STORES"), "chroma,pgvector,weaviate");
     assert.equal(env.get("COMPOSE_PROFILES"), "mine,pgvector,weaviate");
-    assert.equal(env.get("CHROMA_REPLICAS"), "1");
+    assert.equal(env.has("CHROMA_REPLICAS"), false);
+    assert.equal(env.has("COMPOSE_FILE"), false, "Chroma is chosen: the plain compose file");
     assert.equal(env.get("PGVECTOR_PASSWORD"), "keepme");
     assert.equal(env.get("BACKEND_HOST_PORT"), "3020");
     assert.match(stdout, /^# mine$/m);
@@ -158,7 +164,8 @@ describe("install.sh (dry run)", { skip: hasBash ? false : "bash is not availabl
     await fs.writeFile(path.join(dir, "data/registry.sqlite"), "");
     const { env } = dryRun(dir, ["--stores", "pgvector", "--models", "none"]);
     assert.equal(env.get("RAG_VECTOR_STORES"), "chroma,pgvector");
-    assert.equal(env.get("CHROMA_REPLICAS"), "1");
+    assert.equal(env.has("CHROMA_REPLICAS"), false);
+    assert.equal(env.has("COMPOSE_FILE"), false, "Chroma is chosen: the plain compose file");
   });
 
   it("turns on docker-compose.ca.yml for a CA bundle, keeping an override file", async () => {
@@ -201,9 +208,84 @@ describe("install.sh (dry run)", { skip: hasBash ? false : "bash is not availabl
     assert.equal(result.status, 0, result.stderr);
     const env = dryRunEnv(result.stdout);
     assert.equal(env.get("RAG_VECTOR_STORES"), "chroma");
-    assert.equal(env.get("CHROMA_REPLICAS"), "1");
+    assert.equal(env.has("CHROMA_REPLICAS"), false);
+    assert.equal(env.has("COMPOSE_FILE"), false, "Chroma is chosen: the plain compose file");
     assert.equal(env.get("COMPOSE_PROFILES"), "");
     assert.doesNotMatch(result.stdout, /ollama pull/);
+  });
+
+  it("moves the Chroma switch of an earlier install.sh (CHROMA_REPLICAS=0) to the override file, and back when Chroma is chosen", async () => {
+    const dir = await makeFolder();
+    await fs.copyFile(path.join(root, "docker-compose.no-chroma.yml"), path.join(dir, "docker-compose.no-chroma.yml"));
+    await fs.writeFile(path.join(dir, ".env"), "RAG_VECTOR_STORES=qdrant\nCOMPOSE_PROFILES=qdrant\nCHROMA_REPLICAS=0\n");
+    const old = dryRun(dir, ["--models", "none"]);
+    assert.equal(old.env.get("RAG_VECTOR_STORES"), "qdrant");
+    assert.equal(old.env.has("CHROMA_REPLICAS"), false);
+    assert.equal(old.env.get("COMPOSE_FILE"), "docker-compose.yml:docker-compose.no-chroma.yml");
+    assert.doesNotMatch(old.stdout, /write docker-compose\.no-chroma\.yml/, "the file of the release is kept");
+
+    await fs.writeFile(path.join(dir, ".env"), [
+      "RAG_VECTOR_STORES=qdrant", "COMPOSE_PROFILES=qdrant", "EXTRA_CA_CERTS=/etc/ca.pem",
+      "COMPOSE_FILE=docker-compose.yml:docker-compose.no-chroma.yml:docker-compose.ca.yml", "COMPOSE_PATH_SEPARATOR=:", "",
+    ].join("\n"));
+    const added = dryRun(dir, ["--stores", "chroma", "--models", "none"]);
+    assert.equal(added.env.get("RAG_VECTOR_STORES"), "chroma,qdrant");
+    assert.equal(added.env.get("COMPOSE_FILE"), "docker-compose.yml:docker-compose.ca.yml");
+  });
+
+  it("offers chat models as an optional choice: none pulls nothing and starts no Ollama", async () => {
+    const dir = await makeFolder();
+    const chat = JSON.parse(await fs.readFile(path.join(root, "catalog/chat-models.json"), "utf8")) as { models: { id: string; model: string; label: string }[] };
+    const first = chat.models[0];
+    assert.ok(first);
+
+    const asked = install(dir, ["--dry-run"]);
+    assert.equal(asked.status, 0, asked.stderr);
+    assert.match(asked.stdout, /Chat model for written answers \(Enter = none: search only\)/);
+    for (const model of chat.models) assert.ok(asked.stdout.includes(model.label), model.label);
+    assert.ok(asked.stdout.indexOf("Embedding models") < asked.stdout.indexOf("Chat model for written answers"), "the third question");
+    assert.doesNotMatch(asked.stdout, /ollama pull/);
+    assert.equal(dryRunEnv(asked.stdout).get("COMPOSE_PROFILES"), "");
+
+    const none = dryRun(dir, ["--stores", "chroma", "--models", "1", "--chat-models", "none"]);
+    assert.equal(none.env.get("COMPOSE_PROFILES"), "");
+    assert.equal(none.env.has("RAG_OLLAMA_URL"), false);
+    assert.doesNotMatch(none.stdout, /ollama pull/);
+
+    // One chat model, no Ollama embedding model: Ollama starts for it and only that model is pulled.
+    const one = dryRun(dir, ["--stores", "chroma", "--models", "1", "--chat-models", "1"]);
+    assert.equal(one.env.get("COMPOSE_PROFILES"), "ollama");
+    assert.equal(one.env.get("RAG_OLLAMA_URL"), "http://ollama:11434/v1");
+    assert.deepEqual(one.stdout.match(/ollama pull \S+/g), [`ollama pull ${first.model}`]);
+
+    // By id, with an Ollama embedding model, on this computer's Ollama: both are pulled there, no container.
+    const host = dryRun(dir, ["--stores", "chroma", "--models", "2", "--chat-models", first.id, "--ollama", "host"]);
+    assert.equal(host.env.get("COMPOSE_PROFILES"), "");
+    assert.equal(host.env.get("RAG_OLLAMA_URL"), "http://host.docker.internal:11434/v1");
+    assert.doesNotMatch(host.stdout, /docker compose exec (-T )?ollama/);
+    assert.ok(host.stdout.includes("bge-m3") && host.stdout.includes(first.model), host.stdout);
+
+    // A later run that names no chat model keeps the Ollama that was set up, and pulls nothing.
+    await fs.writeFile(path.join(dir, ".env"), "RAG_VECTOR_STORES=chroma\nCOMPOSE_PROFILES=ollama\nRAG_OLLAMA_URL=http://ollama:11434/v1\n");
+    const later = dryRun(dir, ["--models", "none"]);
+    assert.equal(later.env.get("COMPOSE_PROFILES"), "ollama");
+    assert.doesNotMatch(later.stdout, /ollama pull/);
+
+    const unknown = install(dir, ["--dry-run", "--yes", "--stores", "chroma", "--models", "none", "--chat-models", "nope"]);
+    assert.notEqual(unknown.status, 0);
+    assert.match(unknown.stderr, /Unknown chat model: nope/);
+  });
+
+  it("--subnet pins the network of the containers in docker-compose.network.yml", async () => {
+    const dir = await makeFolder();
+    const { stdout, env } = dryRun(dir, ["--stores", "chroma", "--models", "none", "--subnet", "10.231.5.0/24"]);
+    assert.equal(env.get("COMPOSE_FILE"), "docker-compose.yml:docker-compose.network.yml");
+    assert.match(stdout, /^\+ \(write docker-compose\.network\.yml\)$/m);
+    for (const bad of ["10.231.5.0", "10.231.5.0/33", "300.1.1.0/24", "a.b.c.d/24"]) {
+      const result = install(dir, ["--dry-run", "--yes", "--stores", "chroma", "--models", "none", "--subnet", bad]);
+      assert.notEqual(result.status, 0, bad);
+      assert.match(result.stderr, /--subnet needs a network like/);
+    }
   });
 
   it("--build builds ragstation:local, never the official name, and .env keeps it for later runs", async () => {
@@ -229,6 +311,17 @@ describe("install.sh (dry run)", { skip: hasBash ? false : "bash is not availabl
     const pinned = dryRun(dir, ["--stores", "chroma", "--models", "none"]);
     assert.equal(pinned.env.get("RAGSTATION_IMAGE"), "ghcr.io/kmkarakaya/ragstation:0.2.1");
     assert.match(pinned.stdout, /^\+ docker compose pull$/m);
+
+    // --build with a name of its own in .env: that tag is built, and stays.
+    await fs.writeFile(path.join(dir, ".env"), "RAGSTATION_IMAGE=registry.example/team/ragstation:dev\n");
+    const named = dryRun(dir, ["--build", "--stores", "chroma", "--models", "none"]);
+    assert.equal(named.env.get("RAGSTATION_IMAGE"), "registry.example/team/ragstation:dev");
+    assert.match(named.stdout, /^\+ docker build --network host --tag registry\.example\/team\/ragstation:dev \.$/m);
+    assert.doesNotMatch(named.stdout, /ragstation:local/);
+
+    await fs.writeFile(path.join(dir, ".env"), "RAGSTATION_IMAGE=ghcr.io/kmkarakaya/ragstation:0.2.1\n");
+    const official = dryRun(dir, ["--build", "--stores", "chroma", "--models", "none"]);
+    assert.equal(official.env.get("RAGSTATION_IMAGE"), "ragstation:local");
   });
 
   it("refuses unknown databases, models and options", async () => {
@@ -350,6 +443,95 @@ describe("install.sh (a real run with stand-ins for docker and curl)", { skip: h
     assert.match(calls, /^\}\)\(\); https:\/\/huggingface\.co\/api\/models\?limit=1 https:\/\/huggingface\.co\/onnx-community\/embeddinggemma-2-ONNX\/resolve\/main\/onnx\/model_quantized\.onnx https:\/\/registry\.ollama\.ai\/v2\/$/m);
   });
 
+  it("pulls and starts nothing of Chroma when it is not chosen, and writes the override file when it is missing", async () => {
+    const dir = await makeFolder();
+    const env = await makeStandIns(dir, ["ok"]);
+    const result = install(dir, ["--yes", "--no-ca", "--stores", "qdrant", "--models", "none"], "", env);
+    assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
+    const override = await fs.readFile(path.join(dir, "docker-compose.no-chroma.yml"), "utf8");
+    assert.match(override, /\nservices:\n {2}chroma:\n {4}profiles: \["chroma-off"\]\n$/);
+    const written = await fs.readFile(path.join(dir, ".env"), "utf8");
+    assert.match(written, /^COMPOSE_FILE=docker-compose\.yml:docker-compose\.no-chroma\.yml$/m);
+    assert.match(written, /^COMPOSE_PROFILES=qdrant$/m);
+    const calls = (await fs.readFile(path.join(dir, "docker-calls"), "utf8")).trim().split("\n");
+    // Every image comes through `docker compose pull`, which reads the profiles and the override of .env.
+    assert.deepEqual(calls.filter((call) => /\bpull\b/.test(call)), ["compose pull"]);
+    assert.equal(calls.some((call) => /chroma/i.test(call)), false);
+    assert.ok(calls.indexOf("compose pull") < calls.indexOf("compose up -d"));
+  });
+
+  it("moves the containers to a free network when a route of this computer covers the one Docker chose", async () => {
+    const dir = await makeFolder();
+    const env = await makeStandIns(dir, ["ok"]);
+    const id = "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789";
+    // Docker chose 172.20.0.0/16; a VPN (ppp0) routes 172.20.0.0/14 and the first candidate, 10.231.0.0/24.
+    await fs.writeFile(path.join(dir, "stand-ins", "docker"), [
+      "#!/bin/sh",
+      `echo "$*" >> "${dir}/docker-calls"`,
+      'case "$*" in',
+      '  "compose version --short") echo 2.29.1 ;;',
+      '  "compose config") echo "name: ragtest" ;;',
+      `  "network ls "*) echo ${id} ;;`,
+      '  "network inspect "*) echo "172.20.0.0/16 " ;;',
+      "esac",
+      "exit 0",
+      "",
+    ].join("\n"), { mode: 0o755 });
+    await fs.writeFile(path.join(dir, "stand-ins", "ip"), [
+      "#!/bin/sh",
+      "cat <<'EOF'",
+      "default via 192.168.1.1 dev eth0 proto dhcp metric 100",
+      "0.0.0.0/1 dev ppp0 scope link",
+      "10.231.0.0/24 dev ppp0 scope link",
+      "172.20.0.0/14 dev ppp0 scope link",
+      "172.20.0.0/16 dev br-abcdef012345 proto kernel scope link src 172.20.0.1",
+      "192.168.1.0/24 dev eth0 proto kernel scope link src 192.168.1.20",
+      "EOF",
+      "",
+    ].join("\n"), { mode: 0o755 });
+    const result = install(dir, ["--yes", "--no-ca", "--stores", "chroma", "--models", "none"], "", env);
+    assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
+    assert.match(result.stdout, /network 172\.20\.0\.0\/16 overlaps the route 172\.20\.0\.0\/14 \(ppp0\)/);
+    assert.match(result.stdout, /Using 10\.232\.0\.0\/24 instead/);
+    assert.match(await fs.readFile(path.join(dir, "docker-compose.network.yml"), "utf8"), /\nnetworks:\n {2}default:\n {4}ipam:\n {6}config:\n {8}- subnet: 10\.232\.0\.0\/24\n$/);
+    assert.match(await fs.readFile(path.join(dir, ".env"), "utf8"), /^COMPOSE_FILE=docker-compose\.yml:docker-compose\.network\.yml$/m);
+    const calls = (await fs.readFile(path.join(dir, "docker-calls"), "utf8")).trim().split("\n");
+    const down = calls.indexOf("compose down --remove-orphans");
+    assert.ok(down > calls.indexOf("compose pull") && down < calls.indexOf("compose up -d"), calls.join("\n"));
+    assert.equal(calls.some((call) => /--volumes|volume rm| -v\b/.test(call)), false, "data is never removed");
+  });
+
+  it("leaves a network alone that no route covers, and takes --subnet as given", async () => {
+    const dir = await makeFolder();
+    const env = await makeStandIns(dir, ["ok"]);
+    const id = "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789";
+    await fs.writeFile(path.join(dir, "stand-ins", "docker"), [
+      "#!/bin/sh",
+      `echo "$*" >> "${dir}/docker-calls"`,
+      'case "$*" in',
+      '  "compose version --short") echo 2.29.1 ;;',
+      '  "compose config") echo "name: ragtest" ;;',
+      `  "network ls "*) echo ${id} ;;`,
+      '  "network inspect "*) echo "172.20.0.0/16 " ;;',
+      "esac",
+      "exit 0",
+      "",
+    ].join("\n"), { mode: 0o755 });
+    // The network's own bridge route is not a clash.
+    await fs.writeFile(path.join(dir, "stand-ins", "ip"),
+      "#!/bin/sh\necho 'default via 192.168.1.1 dev eth0'\necho '172.20.0.0/16 dev br-abcdef012345 proto kernel scope link src 172.20.0.1'\n", { mode: 0o755 });
+    const free = install(dir, ["--yes", "--no-ca", "--stores", "chroma", "--models", "none"], "", env);
+    assert.equal(free.status, 0, `${free.stdout}\n${free.stderr}`);
+    await assert.rejects(fs.access(path.join(dir, "docker-compose.network.yml")));
+    assert.doesNotMatch(await fs.readFile(path.join(dir, "docker-calls"), "utf8"), /compose down/);
+
+    const pinned = install(dir, ["--yes", "--no-ca", "--stores", "chroma", "--models", "none", "--subnet", "10.240.7.0/24"], "", env);
+    assert.equal(pinned.status, 0, `${pinned.stdout}\n${pinned.stderr}`);
+    assert.match(pinned.stdout, /Moving the containers to the network 10\.240\.7\.0\/24 \(it was 172\.20\.0\.0\/16\)/);
+    assert.match(await fs.readFile(path.join(dir, "docker-compose.network.yml"), "utf8"), /- subnet: 10\.240\.7\.0\/24\n$/);
+    assert.match(await fs.readFile(path.join(dir, "docker-calls"), "utf8"), /^compose down --remove-orphans$/m);
+  });
+
   it("reports the backend that does not answer instead of saying that it runs", async () => {
     const dir = await makeFolder();
     const env = await makeStandIns(dir, ["ok"]);
@@ -381,10 +563,33 @@ describe("docker-compose files", () => {
     }
     const chroma = /\n {2}chroma:\n((?: {4}.*\n|\s*\n)*)/.exec(compose)?.[1] ?? "";
     assert.doesNotMatch(chroma, /profiles:/);
-    assert.match(chroma, /replicas: \$\{CHROMA_REPLICAS:-1\}/);
+    assert.doesNotMatch(compose, /CHROMA_REPLICAS|replicas:/);
+    // Chroma not chosen: an override puts it in a profile that nothing turns on, so pull and up leave it alone.
+    const noChroma = await fs.readFile(path.join(root, "docker-compose.no-chroma.yml"), "utf8");
+    assert.match(noChroma, /\nservices:\n {2}chroma:\n {4}profiles: \["chroma-off"\]\n/);
+    assert.match(compose, /\n {6}chroma:\n {8}condition: service_started\n {8}required: false\n/);
     assert.match(compose, /RAG_VECTOR_STORES: \$\{RAG_VECTOR_STORES:-\}/);
     // The official image unless .env names another one (install.sh --build: ragstation:local).
     assert.match(compose, /\n {4}image: \$\{RAGSTATION_IMAGE:-ghcr\.io\/kmkarakaya\/ragstation:latest\}\n/);
+  });
+
+  it("ships in a release what install.sh reads next to itself", { skip: hasBash ? false : "bash is not available" }, async () => {
+    const files = ["install.sh", "docker-compose.yml", "docker-compose.ca.yml", "docker-compose.no-chroma.yml", "catalog/embedding-models.json", "catalog/chat-models.json"];
+    const ci = await fs.readFile(path.join(root, ".github/workflows/ci.yml"), "utf8");
+    const readme = await fs.readFile(path.join(root, "README.md"), "utf8");
+    const download = /releases\/latest\/download\/\{([^}]+)\}/.exec(readme)?.[1]?.split(",") ?? [];
+    // A release folder is flat: the catalogs are next to install.sh, not in catalog/.
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "ragstation-install-"));
+    folders.push(dir);
+    for (const file of files) {
+      assert.match(ci, new RegExp(`\\s${file.replace(/[.\/]/g, "\\$&")}(\\s|$)`), `${file} is a release asset`);
+      assert.ok(download.includes(path.basename(file)), `README downloads ${file}`);
+      await fs.copyFile(path.join(root, file), path.join(dir, path.basename(file)));
+    }
+    const { stdout, env } = dryRun(dir, ["--stores", "qdrant", "--models", "none", "--chat-models", "1"]);
+    assert.equal(env.get("COMPOSE_FILE"), "docker-compose.yml:docker-compose.no-chroma.yml");
+    assert.equal(env.get("COMPOSE_PROFILES"), "qdrant,ollama");
+    assert.match(stdout, /ollama pull \S+/);
   });
 
   it("keeps the CA bundle in its own file", async () => {

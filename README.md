@@ -65,11 +65,11 @@ The guide below goes from the quickest start to the more advanced setups. Stop a
 
 Check it in a terminal: `docker --version` and `docker compose version` must both print a version (Compose 2.20 or newer).
 
-macOS / Linux (Terminal): the installer asks which vector databases and embedding models you want (Enter = Chroma and the built-in model), starts only those, downloads the models and prints the setup code at the end. It downloads nothing before you answered, and never a database image or a model you did not choose.
+macOS / Linux (Terminal): the installer asks which vector databases and embedding models you want (Enter = Chroma and the built-in model) and, optionally, a chat model for written answers (Enter = none: search only), starts only those, downloads the models and prints the setup code at the end. It downloads nothing before you answered, and never a database image or a model you did not choose.
 
 ```bash
 mkdir ragstation && cd ragstation
-curl -fL --remote-name-all https://github.com/kmkarakaya/ragstation/releases/latest/download/{install.sh,docker-compose.yml,docker-compose.ca.yml,embedding-models.json}
+curl -fL --remote-name-all https://github.com/kmkarakaya/ragstation/releases/latest/download/{install.sh,docker-compose.yml,docker-compose.ca.yml,docker-compose.no-chroma.yml,embedding-models.json,chat-models.json}
 bash install.sh
 ```
 
@@ -106,7 +106,7 @@ The second line downloads the settings file and saves it as `.env`; if a `.env` 
 Good to know:
 
 - Everything lives next to `docker-compose.yml`: your uploaded documents (`./data/collections`) and the registry in `./data`, the vectors in `./chroma_data` (the other databases: `./qdrant_data`, `./pgvector_data`, `./weaviate_data`, `./milvus_data`; LanceDB in `./data/lancedb`), the downloaded models in `./models` (Ollama in Docker: `./ollama_data`). `docker compose down` stops the stack and keeps all of it; `docker compose up -d` starts it again in seconds.
-- More databases or models later? Run `bash install.sh` again: it shows what is installed, adds what you choose and never removes a database. Your choices are in `.env` (`RAG_VECTOR_STORES`, `COMPOSE_PROFILES`, `CHROMA_REPLICAS`); [docs/configuration.md](docs/configuration.md#vector-databases-ollama-and-a-company-ca-docker) explains them.
+- More databases or models later? Run `bash install.sh` again: it shows what is installed, adds what you choose and never removes a database. Your choices are in `.env` (`RAG_VECTOR_STORES`, `COMPOSE_PROFILES`, `COMPOSE_FILE`); [docs/configuration.md](docs/configuration.md#vector-databases-ollama-and-a-company-ca-docker) explains them.
 - Ollama: the installer runs it in Docker (CPU), or uses the Ollama already running on your computer (with a GPU, for example). On Linux that Ollama must listen on more than `127.0.0.1` (`OLLAMA_HOST=0.0.0.0`); the installer checks it and says how.
 - Company network that inspects HTTPS (downloads fail with certificate errors)? The installer notices it and gives the containers your computer's CA bundle (`docker-compose.ca.yml`).
 - A new version is out? See [Update to a new version](#update-to-a-new-version) below.
