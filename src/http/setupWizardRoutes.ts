@@ -10,11 +10,13 @@ import {
   type InstalledVectorStore,
   type ResolvedCollectionDefaults,
 } from "../collections/defaults.js";
+import { loadChatCatalog } from "../chatCatalog.js";
 import {
   isServerStateStore,
   SETUP_WIZARD_DONE,
   SETUP_WIZARD_PENDING,
   SETUP_WIZARD_STATE_KEY,
+  type ChatService,
   type EmbeddingService,
 } from "../collections/types.js";
 import { loadEmbeddingCatalog, type EmbeddingCatalogModel } from "../embeddings/catalog.js";
@@ -31,9 +33,11 @@ import {
   OLLAMA_SERVICE_NAME,
   ollamaEndpoints,
   ollamaModelKey,
+  type OllamaModelList,
 } from "../embeddings/ollama.js";
 import { serviceConnection } from "../embeddings/services.js";
 import type { IndexJobRunner } from "../indexing/jobRunner.js";
+import { withoutModelsOfKind, type ModelKindResolver } from "../modelKinds.js";
 import type { OperationalLogSink } from "../observability/logger.js";
 import { checkChromaHealth } from "../rag.js";
 import {
@@ -55,8 +59,8 @@ import type { RequestContext } from "./requestContext.js";
 
 /**
  * GET/POST /v1/admin/setup-wizard: the one-time page after the first admin (POST /v1/admin/setup) that asks which
- * installed vector database and which embedding model new collections use by default, and whether to create the
- * sample collection with them. Its state is on the server ("pending" is stored with the first admin), so it shows
+ * installed vector database and which embedding model new collections use by default, optionally which chat model
+ * of the server's Ollama writes the answers of Query, and whether to create the sample collection with them. Its state is on the server ("pending" is stored with the first admin), so it shows
  * once, in any browser, and never again once an admin finished it; Settings changes the defaults later.
  */
 
@@ -67,6 +71,18 @@ export type SetupWizardRouteDeps = CollectionDefaultsRouteDeps & {
     checkChromaHealth?: typeof checkChromaHealth;
     listEmbeddingModels?: typeof listEmbeddingModels;
   };
+  /** What a model can do (chat, embedding); without it every listed model is offered. */
+  modelKinds?: ModelKindResolver;
+  /**
+   * The Ollama of RAG_OLLAMA_URL as the tenant's chat service (the chat routes'): `checkOllamaModel` applies the
+   * rules of PUT /v1/admin/chat-settings and stores nothing, `chooseOllamaModel` creates the service when the tenant
+   * has none (named "Ollama", never a second one) and saves the choice.
+   */
+  chat?: {
+    findOllamaService(context: RequestContext): Promise<ChatService | null>;
+    checkOllamaModel(context: RequestContext, model: string): Promise<string[]>;
+    chooseOllamaModel(context: RequestContext, model: string): Promise<{ serviceId: string; serviceName: string; model: string }>;
+  };
   /** Creates the first-run sample collection (injectable for tests). */
   ensureSampleCollection?: typeof ensureSampleCollection;
 };
@@ -74,6 +90,14 @@ export type SetupWizardRouteDeps = CollectionDefaultsRouteDeps & {
 const setupWizardBodySchema = collectionDefaultsBodySchema.extend({
   /** Default true: create the "Sample documents" collection with the chosen defaults (first start only). */
   createSample: z.boolean().optional(),
+  /**
+   * The chat model that writes the answers of Query: a model of the Ollama of RAG_OLLAMA_URL, as GET lists it under
+   * chatModels. Absent or null: no answers (search only); a chat service can be added later.
+   */
+  chat: z.object({
+    model: z.string().trim().min(1).max(200),
+    source: z.literal("ollama"),
+  }).strict().nullable().optional(),
 }).strict();
 
 export type SetupWizardSampleResult = SampleCollectionResult | { status: "declined" } | { status: "failed"; reason: string };
@@ -130,14 +154,14 @@ export function registerSetupWizardRoutes(
    * command, never a default). An Ollama that does not answer is a note, never an error. `serviceId` is the tenant's
    * embedding service at that address, or null: POST then creates it.
    */
-  async function describeOllama(stored: EmbeddingService[], catalog: { models: EmbeddingCatalogModel[]; error?: string }) {
-    if (!runtimeConfig.ollamaUrl) return { ollama: { configured: false as const }, models: [] };
+  async function describeOllama(
+    stored: EmbeddingService[],
+    catalog: { models: EmbeddingCatalogModel[]; error?: string },
+    listing: OllamaModelList | null,
+  ) {
+    if (!runtimeConfig.ollamaUrl || !listing) return { ollama: { configured: false as const }, models: [] };
     const { rootUrl, baseUrl } = ollamaEndpoints(runtimeConfig.ollamaUrl);
     const service = findServiceByBaseUrl(stored, baseUrl);
-    const listing = await listOllamaModels(
-      runtimeConfig.ollamaUrl,
-      { timeoutMs: Math.min(runtimeConfig.readyTimeoutMs, OLLAMA_LIST_TIMEOUT_MS) },
-    );
     const state = { configured: true as const, baseUrl, serviceId: service?.id ?? null, reachable: listing.reachable };
     if (!listing.reachable) {
       const note = `Ollama at ${rootUrl} does not answer (${listing.error ?? "no answer"}), so its models are not listed. `
@@ -171,6 +195,44 @@ export function registerSetupWizardRoutes(
   }
 
   /**
+   * What the "Answers" step offers: the chat catalog's models, each pulled into the Ollama of RAG_OLLAMA_URL
+   * (`installed`) or not (with its pull command), and the other pulled models Ollama itself calls chat models.
+   * Installed ones first. Empty without RAG_OLLAMA_URL; an Ollama that does not answer has nothing installed.
+   * `serviceId` is the tenant's chat service at that address, or null: POST then creates it.
+   */
+  async function describeChatModels(context: RequestContext, listing: OllamaModelList | null) {
+    if (!runtimeConfig.ollamaUrl || !listing) return [];
+    const [catalog, service] = await Promise.all([
+      loadChatCatalog(runtimeConfig.projectRoot).catch(() => []),
+      deps.chat?.findOllamaService(context) ?? null,
+    ]);
+    const serviceId = service?.id ?? null;
+    const pulled = new Set(listing.models.map(ollamaModelKey));
+    const listed = catalog.map((entry) => {
+      const installed = pulled.has(ollamaModelKey(entry.model));
+      return {
+        model: entry.model,
+        label: entry.label,
+        downloadMb: entry.downloadMb,
+        note: entry.note,
+        source: "ollama" as const,
+        serviceId,
+        installed,
+        ...(installed ? {} : { pullCommand: `ollama pull ${entry.model}` }),
+      };
+    });
+    // Pulled models outside the catalog: only those Ollama itself calls chat-only (POST /api/show).
+    const inCatalog = new Set(catalog.map((entry) => ollamaModelKey(entry.model)));
+    const others = listing.models.filter((model) => !inCatalog.has(ollamaModelKey(model)));
+    const kinds = deps.modelKinds && others.length > 0
+      ? await deps.modelKinds({ baseUrl: ollamaEndpoints(runtimeConfig.ollamaUrl).baseUrl, cacheKey: `ollama|${serviceId ?? ""}` }, others)
+      : new Map<string, string>();
+    const extra = others.filter((model) => kinds.get(model) === "chat")
+      .map((model) => ({ model, label: model, source: "ollama" as const, serviceId, installed: true }));
+    return [...listed.filter((model) => model.installed), ...extra, ...listed.filter((model) => !model.installed)];
+  }
+
+  /**
    * What the model step offers: the built-in models (size, downloaded or not), the pulled Ollama models of the
    * catalog, the models every embedding service of the tenant lists, and last the catalog's Ollama models that are
    * not pulled yet. `installed`: the model is on this machine already (built-in: its files are in the model cache;
@@ -180,9 +242,14 @@ export function registerSetupWizardRoutes(
     const stored = deps.registry ? await deps.registry.listEmbeddingServices(context) : [];
     const services = stored.map((service) => ({ connection: serviceConnection(service), name: service.displayName }));
     const facts = await readModelCatalog();
-    const [catalog, ollama] = await Promise.all([
+    // Asked once: the embedding step and the "Answers" step list the models of the same Ollama.
+    const listing = runtimeConfig.ollamaUrl
+      ? listOllamaModels(runtimeConfig.ollamaUrl, { timeoutMs: Math.min(runtimeConfig.readyTimeoutMs, OLLAMA_LIST_TIMEOUT_MS) })
+      : Promise.resolve(null);
+    const [catalog, ollama, chatModels] = await Promise.all([
       (deps.healthChecks?.listEmbeddingModels ?? listEmbeddingModels)(runtimeConfig, { services }),
-      describeOllama(stored, facts),
+      listing.then((models) => describeOllama(stored, facts, models)),
+      listing.then((models) => describeChatModels(context, models)),
     ]);
     const builtin = catalog.providers.builtin.models.map((model) => {
       const spec = getBuiltinEmbeddingModelSpec(model);
@@ -205,7 +272,14 @@ export function registerSetupWizardRoutes(
     const listedAsOllama = new Set(ollama.models
       .filter((model) => model.installed && model.serviceId)
       .map((model) => `${model.serviceId}|${ollamaModelKey(model.model)}`));
-    const offered = catalog.embeddingServices.flatMap((service) => service.models
+    // A chat-only model cannot make vectors: it is not offered as embedding model.
+    const embeddingOnly = await Promise.all(catalog.embeddingServices.map(async (service) => {
+      const connection = services.find((item) => item.connection.serviceId === service.id)?.connection;
+      if (!deps.modelKinds || !connection) return service;
+      const kindService = { baseUrl: connection.baseUrl, cacheKey: `${connection.serviceId}|${connection.version}` };
+      return { ...service, models: await withoutModelsOfKind(deps.modelKinds, kindService, service.models, "chat") };
+    }));
+    const offered = embeddingOnly.flatMap((service) => service.models
       .filter((model) => !listedAsOllama.has(`${service.id}|${ollamaModelKey(model)}`))
       .map((model) => ({
         provider: "openai-compatible" as const,
@@ -223,6 +297,7 @@ export function registerSetupWizardRoutes(
       ],
       embeddingServices: catalog.embeddingServices.map(({ models, ...service }) => ({ ...service, modelCount: models.length })),
       ollama: ollama.ollama,
+      chatModels,
     };
   }
 
@@ -296,11 +371,13 @@ export function registerSetupWizardRoutes(
       const body = parseBody(
         setupWizardBodySchema,
         req.body,
-        "Send { vectorStoreId, embedding: { provider, model, serviceId?, source? }, createSample? }.",
+        "Send { vectorStoreId, embedding: { provider, model, serviceId?, source? }, chat?: { model, source: \"ollama\" } | null, createSample? }.",
       );
       if ((await getSetupWizardState(deps.registry)) !== SETUP_WIZARD_PENDING) throw notPending();
-
       const context = res.locals.requestContext as RequestContext;
+      // The chat model first: this check stores nothing, so a refused one leaves no embedding service behind.
+      if (body.chat && !deps.chat) throw new HttpError(500, "INTERNAL_ERROR", "Chat settings are not available.");
+      const chatWarnings = body.chat ? await deps.chat!.checkOllamaModel(context, body.chat.model) : [];
       const input = await validateCollectionDefaultsChoice(deps, context, body);
       // One step from "pending" to "done": of two requests at once, only one gets here (the other: 409).
       if (!(await stateStore.setServerState(SETUP_WIZARD_STATE_KEY, SETUP_WIZARD_DONE, context.userId, SETUP_WIZARD_PENDING))) {
@@ -308,10 +385,17 @@ export function registerSetupWizardRoutes(
       }
       await defaultsStore.setCollectionDefaults(context, input);
       const defaults = await resolveCollectionDefaults(deps.registry, context, installedVectorStores(deps.vectorStores));
+      // Absent or null: search only (no chat service is created, an earlier choice is not touched).
+      const chat = body.chat
+        ? { ...await deps.chat!.chooseOllamaModel(context, body.chat.model), warnings: chatWarnings }
+        : null;
       const sample = await createSample(context, defaults, body.createSample !== false);
-
-      res.locals.auditDetails = { ...defaultsAuditDetails(input), sample: sample.status };
-      res.json({ required: false, defaults: serializeCollectionDefaults(defaults), sample });
+      res.locals.auditDetails = {
+        ...defaultsAuditDetails(input),
+        sample: sample.status,
+        ...(chat ? { chatServiceId: chat.serviceId, chatModel: chat.model } : {}),
+      };
+      res.json({ required: false, defaults: serializeCollectionDefaults(defaults), chat, sample });
     } catch (error) {
       next(error);
     }

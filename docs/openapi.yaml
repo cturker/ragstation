@@ -911,8 +911,10 @@ paths:
         required is true from the first admin's creation (POST /v1/admin/setup) until an admin finishes the wizard;
         servers from before the wizard, and admins added any other way, never have one. Lists the installed vector
         databases with a reachability check, the built-in models (size, downloaded or not) and the models every
-        embedding service of the tenant offers, the current defaults and whether finishing it creates the sample
-        collection. Needs the read capability; only manageSettings can finish it.
+        embedding service of the tenant offers, the chat models of the server's Ollama (chatModels, for the
+        optional "Answers" step), the current defaults and whether finishing it creates the sample collection. An
+        Ollama that does not answer is never an error: nothing of it is installed then. Needs the read capability;
+        only manageSettings can finish it.
       security:
         - AdminSessionCookie: []
       responses:
@@ -932,7 +934,10 @@ paths:
         Saves the defaults for new collections (checked as in PUT /v1/admin/collection-defaults), marks the wizard
         done (once: a second request gets 409) and, unless createSample is false, creates the "Sample documents"
         collection with these defaults and starts indexing it (first start only; RAG_SAMPLE_COLLECTION=false turns it
-        off). The audit log records setup_wizard_complete.
+        off). With chat, the model of the Ollama of RAG_OLLAMA_URL also becomes the tenant's chat choice, checked as
+        in PUT /v1/admin/chat-settings before anything is stored; the tenant's chat service at that address is used,
+        or one named "Ollama" is created (audited as chat_service_create). Without chat (or null) the server stays
+        search only. The audit log records setup_wizard_complete.
       security:
         - AdminSessionCookie: []
       parameters:
@@ -969,7 +974,10 @@ paths:
               schema:
                 $ref: "#/components/schemas/ApiErrorResponse"
         "422":
-          description: VECTOR_STORE_NOT_INSTALLED, UNAVAILABLE_MODEL or EMBEDDING_PROVIDER_NOT_CONFIGURED
+          description: >-
+            VECTOR_STORE_NOT_INSTALLED, UNAVAILABLE_MODEL or EMBEDDING_PROVIDER_NOT_CONFIGURED; with chat:
+            CHAT_MODEL_MISSING (not pulled; details.availableModels), CHAT_MODEL_EMBEDDING_ONLY (an embedding model)
+            or CHAT_NOT_CONFIGURED (RAG_OLLAMA_URL is not set). Nothing is stored.
           content:
             application/json:
               schema:
@@ -2473,8 +2481,10 @@ paths:
       operationId: setChatSettings
       summary: Choose the chat service and model for the tenant (admin; takes effect at once)
       description: >-
-        Refuses a model the service does not list (422 CHAT_MODEL_MISSING). When the service is unreachable or
-        rejects the key, the choice is still saved and warnings says why it cannot be used yet.
+        Refuses a model the service does not list (422 CHAT_MODEL_MISSING) and an embedding-only model (422
+        CHAT_MODEL_EMBEDDING_ONLY: Ollama's POST /api/show names its capabilities; else a model of
+        catalog/embedding-models.json). When the service is unreachable or rejects the key, the choice is still
+        saved and warnings says why it cannot be used yet.
       security:
         - AdminSessionCookie: []
       parameters:
@@ -2508,7 +2518,9 @@ paths:
               schema:
                 $ref: "#/components/schemas/ApiErrorResponse"
         "422":
-          description: CHAT_MODEL_MISSING (details.availableModels)
+          description: >-
+            CHAT_MODEL_MISSING, or CHAT_MODEL_EMBEDDING_ONLY (the model makes vectors and cannot write answers; pull
+            or choose a chat model). details.availableModels lists the models that can be chosen.
           content:
             application/json:
               schema:
@@ -3143,6 +3155,7 @@ components:
             - CHAT_SERVICE_IN_USE
             - CHAT_SERVICE_READ_ONLY
             - CHAT_MODEL_MISSING
+            - CHAT_MODEL_EMBEDDING_ONLY
             - ACCESS_KEY_INVALID
             - ACCESS_KEY_REQUIRED
             - ACCESS_KEY_ORIGIN_NOT_ALLOWED
@@ -6483,7 +6496,7 @@ components:
             $ref: "#/components/schemas/InstalledVectorStore"
     SetupWizardResponse:
       type: object
-      required: [required, vectorStores, embeddingModels, embeddingServices, ollama, defaults, sample]
+      required: [required, vectorStores, embeddingModels, embeddingServices, ollama, chatModels, defaults, sample]
       properties:
         required:
           type: boolean
@@ -6606,6 +6619,38 @@ components:
                 type: integer
               error:
                 type: string
+        chatModels:
+          type: array
+          description: >-
+            The "Answers" step: chat models of the Ollama of RAG_OLLAMA_URL. The installed ones first (the models of
+            catalog/chat-models.json that are pulled, then other pulled models Ollama itself calls chat-only), then
+            the catalog's models that are not pulled, with their pull command; those cannot be chosen. Empty without
+            RAG_OLLAMA_URL; nothing is installed while Ollama does not answer. Embedding models are never listed.
+          items:
+            type: object
+            required: [model, label, source, serviceId, installed]
+            properties:
+              model:
+                type: string
+              label:
+                type: string
+              source:
+                type: string
+                enum: [ollama]
+              serviceId:
+                type: ["string", "null"]
+                description: The tenant's chat service at the Ollama address; null when POST will create it.
+              installed:
+                type: boolean
+                description: Pulled into that Ollama.
+              downloadMb:
+                type: integer
+                description: Download size (catalog models).
+              note:
+                type: string
+              pullCommand:
+                type: string
+                description: Only when not installed, e.g. "ollama pull gemma3:4b".
         defaults:
           $ref: "#/components/schemas/CollectionDefaults"
         sample:
@@ -6626,19 +6671,49 @@ components:
           type: string
         embedding:
           $ref: "#/components/schemas/EmbeddingChoice"
+        chat:
+          type: ["object", "null"]
+          additionalProperties: false
+          required: [model, source]
+          description: >-
+            The chat model that writes the answers of /query: an installed model of chatModels. Absent or null: no
+            answers (search only); nothing about chat is created or changed.
+          properties:
+            model:
+              type: string
+              maxLength: 200
+            source:
+              type: string
+              enum: [ollama]
         createSample:
           type: boolean
           default: true
           description: Create the "Sample documents" collection with these defaults (first start only).
     SetupWizardCompleteResponse:
       type: object
-      required: [required, defaults, sample]
+      required: [required, defaults, chat, sample]
       properties:
         required:
           type: boolean
           enum: [false]
         defaults:
           $ref: "#/components/schemas/CollectionDefaults"
+        chat:
+          type: ["object", "null"]
+          required: [serviceId, serviceName, model, warnings]
+          description: The saved chat choice; null when the request named none.
+          properties:
+            serviceId:
+              type: string
+            serviceName:
+              type: string
+            model:
+              type: string
+            warnings:
+              type: array
+              items:
+                type: string
+              description: As in PUT /v1/admin/chat-settings (for example Ollama could not be reached).
         sample:
           type: object
           required: [status]

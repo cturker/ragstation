@@ -94,7 +94,8 @@
                 <ol id="setupWizardSteps" class="mt-6 space-y-1 text-sm text-slate-600">
                     <li data-step="store">1. Default vector database</li>
                     <li data-step="model">2. Default embedding model</li>
-                    <li data-step="finish">3. Finish</li>
+                    <li data-step="answers">3. Answers (optional)</li>
+                    <li data-step="finish">4. Finish</li>
                 </ol>
             </div>
             <div class="auth-panel">
@@ -109,6 +110,11 @@
                         <legend class="text-xl font-semibold text-slate-900">Default embedding model</legend>
                         <p class="text-sm text-slate-500">The model that turns documents and questions into vectors. A collection keeps the model it was indexed with.</p>
                         <div id="setupWizardModels" class="max-h-96 space-y-2 overflow-y-auto pr-1"></div>
+                    </fieldset>
+                    <fieldset id="setupWizardStepAnswers" class="hidden space-y-3">
+                        <legend class="text-xl font-semibold text-slate-900">Answers (optional)</legend>
+                        <p class="text-sm text-slate-500">A chat model writes an answer from the passages a search finds. Without one RAGStation is search only; a chat service can be added at any time.</p>
+                        <div id="setupWizardChatModels" class="max-h-96 space-y-2 overflow-y-auto pr-1"></div>
                     </fieldset>
                     <fieldset id="setupWizardStepFinish" class="hidden space-y-3">
                         <legend class="text-xl font-semibold text-slate-900">Finish</legend>

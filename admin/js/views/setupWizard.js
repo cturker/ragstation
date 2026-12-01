@@ -1,15 +1,22 @@
 import { adminMutationRequest, adminSetupWizardUrl, apiRequest, normalizeError } from "../api.js";
 import { canAdminAction } from "../auth.js";
 import { clearNode, createEl, setButtonLoading, showToast } from "../dom.js";
-import { isSelectable, modelKey, nothingInstalled, preselectedModelKey } from "../setupWizardModels.js";
+import {
+    isChatModelSelectable,
+    isSelectable,
+    modelKey,
+    nothingInstalled,
+    preselectedChatModel,
+    preselectedModelKey,
+} from "../setupWizardModels.js";
 import { elements, state } from "../state.js";
 
 // The one-time setup wizard after the first admin (GET/POST /v1/admin/setup-wizard): which of the vector databases
-// installed on this server and which embedding model new collections use by default, and whether the sample
-// collection is created with them. Everything it lists comes from the server, and only the server stores the choice,
+// installed on this server and which embedding model new collections use by default, optionally which chat model of
+// the server's Ollama writes the answers of Query, and whether the sample collection is created with them. Everything it lists comes from the server, and only the server stores the choice,
 // so the wizard shows once, in any browser; Settings changes the defaults later.
 
-const STEPS = ["store", "model", "finish"];
+const STEPS = ["store", "model", "answers", "finish"];
 const OPTION = "flex cursor-pointer items-start gap-3 rounded-xl border border-slate-200 bg-white px-4 py-3 shadow-sm hover:border-indigo-300";
 const OPTION_DISABLED = "flex items-start gap-3 rounded-xl border border-slate-200 bg-slate-50 px-4 py-3";
 const NOTE = "text-xs text-slate-500";
@@ -21,12 +28,18 @@ const TURKISH = {
 };
 
 export function emptySetupWizardState() {
-    return { data: null, step: 0, storeId: "", modelKey: "", createSample: false, finishing: false, onDone: null };
+    return { data: null, step: 0, storeId: "", modelKey: "", chatModel: "", createSample: false, finishing: false, onDone: null };
 }
 
 function selectedModel() {
     return (state.setupWizard.data?.embeddingModels || [])
         .find((model) => isSelectable(model) && modelKey(model) === state.setupWizard.modelKey) || null;
+}
+
+/** The chosen chat model of the "Answers" step; null: no answers (search only). */
+function selectedChatModel() {
+    return (state.setupWizard.data?.chatModels || [])
+        .find((model) => isChatModelSelectable(model) && model.model === state.setupWizard.chatModel) || null;
 }
 
 function selectedStore() {
@@ -49,12 +62,15 @@ export async function openSetupWizardIfRequired(onDone) {
     if (!data?.required) return false;
     const models = Array.isArray(data.embeddingModels) ? data.embeddingModels : [];
     const stores = Array.isArray(data.vectorStores) ? data.vectorStores : [];
+    const chatModels = Array.isArray(data.chatModels) ? data.chatModels : [];
     state.setupWizard = {
         ...emptySetupWizardState(),
-        data: { ...data, embeddingModels: models, vectorStores: stores },
+        data: { ...data, embeddingModels: models, vectorStores: stores, chatModels },
         storeId: stores.some((store) => store.id === data.defaults?.vectorStoreId) ? data.defaults.vectorStoreId : stores[0]?.id || "",
         // A model that is on the server already comes first: nothing nobody chose is downloaded.
         modelKey: preselectedModelKey(models, data.defaults),
+        // The first chat model that is pulled already, else "No answers": nothing nobody chose is downloaded.
+        chatModel: preselectedChatModel(chatModels),
         createSample: Boolean(data.sample?.willCreate),
         onDone,
     };
@@ -200,14 +216,65 @@ function renderModels() {
     }
 }
 
+function megabytes(value) {
+    return value >= 1000 ? `${(value / 1000).toFixed(1)} GB` : `${value} MB`;
+}
+
+/** The "Answers (optional)" step: the chat models of the server's Ollama, and "No answers (search only)". */
+function renderAnswers() {
+    const list = clearNode(elements.setupWizardChatModels);
+    if (!list) return;
+    const data = state.setupWizard.data;
+    const models = data?.chatModels || [];
+    const chosen = selectedChatModel();
+    const onSelect = (value) => { state.setupWizard.chatModel = value; };
+    models.forEach((model, index) => {
+        const installed = isChatModelSelectable(model);
+        const size = Number.isFinite(model.downloadMb) ? ` (a ${megabytes(model.downloadMb)} download)` : "";
+        list.appendChild(radioOption({
+            name: "setupWizardChatModel",
+            id: `setupWizardChatModel-${index}`,
+            value: model.model,
+            checked: chosen?.model === model.model,
+            title: model.label && model.label !== model.model ? `${model.label} (${model.model})` : model.model,
+            details: [
+                installed
+                    ? { text: "In Ollama on this server: nothing to download.", className: "text-xs text-emerald-700" }
+                    : { text: `Not pulled yet${size}. To use it, run on the server: ${model.pullCommand || `ollama pull ${model.model}`}`, className: "text-xs text-amber-700" },
+                model.note ? { text: model.note } : null,
+            ],
+            onSelect,
+            disabled: !installed,
+        }));
+    });
+    list.appendChild(radioOption({
+        name: "setupWizardChatModel",
+        id: "setupWizardChatModel-none",
+        value: "",
+        checked: !chosen,
+        title: "No answers (search only)",
+        details: [{ text: "Search works without a chat model. Add one later under Chat services." }],
+        onSelect,
+    }));
+    if (!data?.ollama?.configured) {
+        list.appendChild(createEl("p", NOTE, "This server has no Ollama address (RAG_OLLAMA_URL), so no chat model is offered here. To get answers, add a chat service (Ollama, OpenAI or another one) under Chat services afterwards."));
+    } else if (data.ollama.reachable === false) {
+        list.appendChild(createEl("p", "text-xs text-amber-700", "Ollama does not answer right now, so no chat model can be chosen here. Add one later under Chat services."));
+    } else if (!models.some(isChatModelSelectable)) {
+        list.appendChild(createEl("p", NOTE, "No chat model is pulled into Ollama yet. Pull one on the server and open the panel again (Later), or choose a model under Chat services afterwards."));
+    }
+}
+
 function renderFinish() {
     const summary = clearNode(elements.setupWizardSummary);
     if (summary) {
         const store = selectedStore();
         const model = selectedModel();
+        const chat = selectedChatModel();
         [
             ["Vector database", store ? `${store.label || store.id} (${store.id})` : "-"],
             ["Embedding model", model ? `${model.model} (${model.provider === "builtin" ? "built in" : model.serviceName || model.serviceId})` : "-"],
+            ["Answers", chat ? `${chat.model} (Ollama)` : "No answers (search only)"],
         ].forEach(([term, value]) => {
             summary.appendChild(createEl("dt", "text-xs font-semibold uppercase tracking-wider text-slate-500", term));
             summary.appendChild(createEl("dd", "mb-2 text-sm text-slate-900 break-all-words", value));
@@ -231,6 +298,7 @@ export function renderSetupWizard() {
     const step = STEPS[wizard.step] || STEPS[0];
     elements.setupWizardStepStore?.classList.toggle("hidden", step !== "store");
     elements.setupWizardStepModel?.classList.toggle("hidden", step !== "model");
+    elements.setupWizardStepAnswers?.classList.toggle("hidden", step !== "answers");
     elements.setupWizardStepFinish?.classList.toggle("hidden", step !== "finish");
     elements.setupWizardBack?.classList.toggle("invisible", wizard.step === 0);
     elements.setupWizardNext?.classList.toggle("hidden", step === "finish");
@@ -244,6 +312,7 @@ export function renderSetupWizard() {
     });
     if (step === "store") renderStores();
     if (step === "model") renderModels();
+    if (step === "answers") renderAnswers();
     if (step === "finish") renderFinish();
 }
 
@@ -283,6 +352,7 @@ async function finishSetupWizard(event) {
     if (wizard.finishing) return;
     const store = selectedStore();
     const model = selectedModel();
+    const chat = selectedChatModel();
     if (!store || !model) {
         showWizardError("Choose a vector database and an embedding model.");
         return;
@@ -302,11 +372,13 @@ async function finishSetupWizard(event) {
                     model: model.model,
                     ...(model.serviceId ? { serviceId: model.serviceId } : model.source === "ollama" ? { source: "ollama" } : {}),
                 },
+                // No chat model: search only. The server adds the chat service of its Ollama when there is none.
+                chat: chat ? { model: chat.model, source: "ollama" } : null,
                 createSample: Boolean(elements.setupWizardSample?.checked),
             }),
         });
         closeSetupWizard();
-        showToast(`Setup finished: new collections use ${store.label || store.id} and ${model.model}. ${describeSample(result?.sample)}`.trim(), "success");
+        showToast(`Setup finished: new collections use ${store.label || store.id} and ${model.model}${result?.chat ? `; answers are written by ${result.chat.model}` : ""}. ${describeSample(result?.sample)}`.trim(), "success");
         onDone?.(result);
     } catch (error) {
         const normalized = normalizeError(error);

@@ -8,7 +8,9 @@ type Defaults = { source: "stored" | "fallback"; embedding: Model };
 
 // The panel module is plain browser JavaScript without types; loaded by URL so the test type-check does not need them.
 const panelModule = pathToFileURL(path.resolve(process.cwd(), "admin", "js", "setupWizardModels.js")).href;
-const { isSelectable, modelKey, nothingInstalled, preselectedModelKey } = (await import(panelModule)) as {
+const { isChatModelSelectable, isSelectable, modelKey, nothingInstalled, preselectedChatModel, preselectedModelKey } = (await import(panelModule)) as {
+  isChatModelSelectable: (model: Model) => boolean;
+  preselectedChatModel: (chatModels?: Model[]) => string;
   isSelectable: (model: Model) => boolean;
   modelKey: (model: Model) => string;
   nothingInstalled: (models: Model[]) => boolean;
@@ -57,5 +59,21 @@ describe("setup page: which embedding model is preselected", () => {
     assert.equal(isSelectable(ollama("bge-m3", true)), true);
     assert.equal(isSelectable(service), true);
     assert.equal(isSelectable(ollama("bge-m3", false)), false);
+  });
+});
+
+describe("setup page: which chat model is preselected (Answers step)", () => {
+  const chat = (model: string, installed: boolean): Model => ({ model, label: model, source: "ollama", serviceId: null, installed });
+
+  it("is the first installed chat model, never one that would have to be pulled", () => {
+    assert.equal(preselectedChatModel([chat("gemma3:1b", false), chat("gemma3:4b", true), chat("mistral:latest", true)]), "gemma3:4b");
+    assert.equal(isChatModelSelectable(chat("gemma3:4b", true)), true);
+    assert.equal(isChatModelSelectable(chat("gemma3:1b", false)), false);
+  });
+
+  it("is \"No answers\" (the empty choice) when no chat model is installed or none is listed", () => {
+    assert.equal(preselectedChatModel([chat("gemma3:4b", false)]), "");
+    assert.equal(preselectedChatModel([]), "");
+    assert.equal(preselectedChatModel(undefined), "");
   });
 });

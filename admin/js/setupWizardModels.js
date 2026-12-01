@@ -40,3 +40,16 @@ export function preselectedModelKey(models, defaults) {
         || list.find((model) => model.provider === "builtin")
         || list.find(isSelectable));
 }
+
+/** A chat model of the "Answers" step can be chosen when it is pulled into the server's Ollama. */
+export function isChatModelSelectable(model) {
+    return Boolean(model?.model) && model.installed === true;
+}
+
+/**
+ * The preselected option of the "Answers" step: the first installed chat model in the server's order, else ""
+ * ("No answers (search only)"). A chat model that is not pulled is never preselected: nothing nobody chose downloads.
+ */
+export function preselectedChatModel(chatModels) {
+    return (Array.isArray(chatModels) ? chatModels : []).find(isChatModelSelectable)?.model || "";
+}

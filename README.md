@@ -315,6 +315,8 @@ The backend can also write an answer from the retrieved passages (`POST /v1/rag/
 
 In the admin panel, open **Chat services** in the left menu: **Add service** (with Ollama on your computer, click **Ollama on this computer**; run `ollama pull gemma3:4b` first) → **Test connection** → **Save**, then pick the service and the model under **Answer generation** and **Save**. For a cloud provider, add its `apiKey` to the service; it is stored on the server and never shown again.
 
+With an Ollama the installer set up (`RAG_OLLAMA_URL`), the one-time setup page does this for you: its step **Answers (optional)** lists the chat models that are pulled into that Ollama (pull one first, for example `ollama pull gemma3:4b`; in Docker: `docker compose exec ollama ollama pull gemma3:4b`), adds the chat service and saves the choice, or leaves the server search only. An embedding model such as `bge-m3` cannot write answers: it is not offered as chat model and refused (`422 CHAT_MODEL_EMBEDDING_ONLY`).
+
 The same over the API (admin calls need the session cookie and an action token as in [Level 2](#level-2--search-your-own-documents); the requests, in order):
 
 ```text

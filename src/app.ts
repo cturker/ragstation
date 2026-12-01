@@ -21,6 +21,7 @@ import {
   type OperationalLogSink,
 } from "./observability/logger.js";
 import { checkChatProvider, listChatConnectionModels, noChatTarget } from "./chat.js";
+import type { ModelKindResolver } from "./modelKinds.js";
 import { resolveChatTarget } from "./chatServices.js";
 import {
   capabilitySummary,
@@ -98,6 +99,8 @@ export type AppDependencies = {
     checkChatProvider?: typeof checkChatProvider;
     /** Free GET /models check of one chat service (POST /v1/admin/chat-services/test, GET /v1/admin/models). */
     checkChatConnection?: typeof listChatConnectionModels;
+    /** What a model of a service can do (chat, embedding): Ollama's POST /api/show, else the model catalogs. */
+    modelKinds?: ModelKindResolver;
   };
   /** Removes a deleted document's chunks from the active index (Chroma). */
   documentIndex?: {

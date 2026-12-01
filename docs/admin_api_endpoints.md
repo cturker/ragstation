@@ -233,7 +233,7 @@ Example response:
 }
 ```
 
-`chatServices` lists every chat service of the tenant with its models.
+`chatServices` lists every chat service of the tenant with its models. Embedding-only models are left out there, and chat-only models are left out of `embeddingServices`, when the kind is known: an Ollama (the one of `RAG_OLLAMA_URL`, or a service whose root answers `GET /api/tags`) is asked with `POST /api/show` (`capabilities`: `completion` = chat, `embedding` = embedding; free, cached for 30 seconds per service); otherwise a model of `catalog/embedding-models.json` is an embedding model and one of `catalog/chat-models.json` a chat model. A model nothing is known about is listed in both.
 
 `rerankModels` lists the rerankers a collection can choose (`rerankModel`) with their approximate download size: first those that come with RAGStation (`source: "catalog"`), then the ready models added under Retrieval models (`source: "added"`). Server-wide, the same for every tenant.
 
@@ -457,6 +457,10 @@ Capability: `read`. The one-time setup that follows the first admin: `required` 
     { "id": "openai-7b1c2d3e4f", "name": "OpenAI", "reachable": true, "authOk": true, "modelCount": 1 }
   ],
   "ollama": { "configured": true, "baseUrl": "http://ollama:11434/v1", "serviceId": null, "reachable": true },
+  "chatModels": [
+    { "model": "gemma3:4b", "label": "Gemma 3 4B", "downloadMb": 3350, "note": "a good default: quality for its size", "source": "ollama", "serviceId": null, "installed": true },
+    { "model": "gemma3:1b", "label": "Gemma 3 1B", "downloadMb": 815, "note": "...", "source": "ollama", "serviceId": null, "installed": false, "pullCommand": "ollama pull gemma3:1b" }
+  ],
   "defaults": { "vectorStoreId": "chroma", "embedding": { "provider": "builtin", "model": "onnx-community/embeddinggemma-2-ONNX", "serviceId": null }, "source": "fallback", "updatedBy": null, "updatedAt": null },
   "sample": { "name": "Sample documents", "willCreate": true }
 }
@@ -465,6 +469,8 @@ Capability: `read`. The one-time setup that follows the first admin: `required` 
 `vectorStores` are pinged (reachability only; nothing is created). `embeddingModels` lists, in this order: the built-in models (`source: "builtin"`, with their size and whether they are downloaded already), the Ollama models that are pulled (`source: "ollama"`, `installed: true`), every model the tenant's embedding services list (`source: "service"`; a free `GET /models`; an unreachable service has `reachable: false` in `embeddingServices` and no models) and the Ollama models still to pull (`installed: false` with their `pullCommand`; they cannot be a default).
 
 The Ollama entries exist when `RAG_OLLAMA_URL` is set (`install.sh` writes it). The server asks that Ollama which models it has (`GET /api/tags`, else the OpenAI-compatible `GET /v1/models`; the address works with and without `/v1` and a trailing slash) and matches them with the Ollama models of `catalog/embedding-models.json` (`bge-m3` is `bge-m3:latest`); models outside the catalog, such as chat models, are not offered. The catalog gives `label`, `downloadMb`, `dimensions`, `contextTokens` (the longest input) and `turkish`: `focused` (built for Turkish), `supported` (a multilingual model) or `no` (an English model); the built-in model has `label`, `contextTokens` and `turkish` from it too. `serviceId` is the tenant's embedding service with that base URL, or `null` while there is none: send such a choice as `{ "provider": "openai-compatible", "model": "bge-m3", "source": "ollama" }` and the server adds the service (see `PUT /v1/admin/collection-defaults`); a model listed once as an Ollama entry is not repeated among its service's models. `ollama` is `{ "configured": false }` without `RAG_OLLAMA_URL`. A model that nobody selected is never downloaded: `installed` is `true` for a built-in model whose files are in the model cache and for a pulled Ollama model, and while no default is stored `defaults.embedding` (here, in `GET /v1/admin/collection-defaults` and for a new collection that names no embedding) is the first installed model, the built-in one first, then Ollama's (using it adds the Ollama service); the built-in model is the default only when it is installed or when nothing is, and it is then downloaded on its first use (the panel says so and preselects by the same rule). An Ollama that does not answer is never an error: `ollama.reachable` is `false`, `ollama.note` says why, and no Ollama model is listed (the built-in model and the services stay). `sample.willCreate` says whether finishing creates the sample collection (first start, sample documents present, `RAG_SAMPLE_COLLECTION` not `false`).
+
+`chatModels` is the optional **Answers** step: the chat models of the same Ollama. First the installed ones (the models of `catalog/chat-models.json` that are pulled, then other pulled models Ollama itself calls chat-only), then the catalog's models that are not pulled, with `installed: false` and their `pullCommand`; those cannot be chosen, and nothing is ever pulled by the server. `serviceId` is the tenant's chat service at that address (`null`: `POST` creates it). The list is empty without `RAG_OLLAMA_URL`, and nothing is installed while Ollama does not answer (never an error). Embedding models are not listed.
 
 ### `POST /v1/admin/setup-wizard`
 
@@ -477,6 +483,8 @@ Capability: `manageSettings`, action token. Body: like `PUT /v1/admin/collection
   "sample": { "status": "created-and-indexing", "collectionId": "sample-documents-3k9x", "jobId": "6f1c..." }
 }
 ```
+
+Optional `"chat": { "model": "gemma3:4b", "source": "ollama" }` also chooses the chat model that writes the answers of `/query`: an installed model of `chatModels`. It is checked exactly as [`PUT /v1/admin/chat-settings`](#put-v1adminchat-settings) checks one, before anything is stored (`422 CHAT_MODEL_MISSING` when it is not pulled, `422 CHAT_MODEL_EMBEDDING_ONLY` for an embedding model, `422 CHAT_NOT_CONFIGURED` without `RAG_OLLAMA_URL`). Then the tenant's chat service at the Ollama address is used, or one named "Ollama" is created (once; audited as `chat_service_create`), and the choice is saved. The response has `"chat": { "serviceId", "serviceName", "model", "warnings" }`. Without `chat` (or with `null`) the response has `"chat": null`, the server stays search only and nothing about chat is created or changed.
 
 `sample.status`: `created-and-indexing` (`collectionId`, `jobId`), `created-not-indexed` (`collectionId`, `reason`), `declined` (`createSample: false`), `not-first-start` (collections exist), `no-sample-documents`, `disabled` (`RAG_SAMPLE_COLLECTION=false`) or `failed` (`reason`; the defaults are saved anyway). `409 SETUP_DONE` once the wizard is done (also for a second request at the same time); change the defaults with `PUT /v1/admin/collection-defaults` then. The audit log records `setup_wizard_complete`.
 
@@ -1206,6 +1214,7 @@ The tenant's effective chat LLM, with a free, cached availability check (never a
 
 - Unknown service or another tenant's service: `404 CHAT_SERVICE_NOT_FOUND`.
 - The service lists its models and `model` is not among them: `422 CHAT_MODEL_MISSING` with `details.availableModels`; nothing is saved.
+- `model` is an embedding-only model (for example `bge-m3`): `422 CHAT_MODEL_EMBEDDING_ONLY` with `details.availableModels` (the service's models without the embedding ones); nothing is saved. Pull or choose a chat model. How the kind is known: see [`GET /v1/admin/models`](#get-v1adminmodels); a model nothing is known about is allowed.
 - The service is unreachable or rejects the key: the choice **is saved** (chat is optional and can be set up before the service runs) and `warnings` says why it cannot be used yet. `status` and `/query` report the problem until it is fixed.
 
 ### `DELETE /v1/admin/chat-settings`
@@ -1704,7 +1713,8 @@ Rules:
 | `NOT_ENOUGH_DISK_SPACE` | `507` | Not enough free disk space to download the retrieval model |
 | `CHAT_SERVICE_NOT_FOUND` | `404` | The chat service does not exist for this tenant (also `PUT /chat-settings` with an unknown `serviceId`) |
 | `CHAT_SERVICE_IN_USE` | `409` | The chat service is the tenant's chat choice (`details.chatSettings`) |
-| `CHAT_MODEL_MISSING` | `422` | `PUT /chat-settings`: the chat service does not offer the model (`details.availableModels`) |
+| `CHAT_MODEL_MISSING` | `422` | `PUT /chat-settings`, `POST /setup-wizard` with `chat`: the chat service does not offer the model (`details.availableModels`) |
+| `CHAT_MODEL_EMBEDDING_ONLY` | `422` | `PUT /chat-settings`, `POST /setup-wizard` with `chat`: the model is an embedding model and cannot write answers; pull or choose a chat model (`details.availableModels`) |
 | `ACCESS_KEY_NOT_FOUND` | `404` | The access key does not exist for this tenant (or, for snippets, not for this collection) |
 | `COLLECTION_STORAGE_INCONSISTENT` | `503` | Document delete: the document's chunks could not be removed from the search index (its vector store is unreachable, `details.vectorStoreId`); nothing was deleted, retry later |
 | `VECTOR_STORE_NOT_INSTALLED` | `422` or `503` | `422`: create, update or validate names a `vectorStoreId` that is not installed (`details.installedVectorStores`). `503`: the active index is in a store that is not installed any more (document delete, searches); add it to `RAG_VECTOR_STORES` again or move the collection and re-index |

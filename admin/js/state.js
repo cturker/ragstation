@@ -190,6 +190,8 @@ export const elements = {
     setupWizardStepFinish: document.getElementById("setupWizardStepFinish"),
     setupWizardStores: document.getElementById("setupWizardStores"),
     setupWizardModels: document.getElementById("setupWizardModels"),
+    setupWizardStepAnswers: document.getElementById("setupWizardStepAnswers"),
+    setupWizardChatModels: document.getElementById("setupWizardChatModels"),
     setupWizardSummary: document.getElementById("setupWizardSummary"),
     setupWizardSample: document.getElementById("setupWizardSample"),
     setupWizardSampleNote: document.getElementById("setupWizardSampleNote"),

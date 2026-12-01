@@ -107,6 +107,7 @@ import { NEIGHBOUR_WINDOW_DEFAULT, NEIGHBOUR_WINDOW_MAX, NEIGHBOUR_WINDOW_MIN } 
 import { externalEmbeddingQueueStates } from "../embeddings/index.js";
 import { waitingForSlotMessage } from "../indexing/jobRunner.js";
 import { LLM_CONCURRENCY_NOTE } from "../chat.js";
+import { createModelKindResolver, withoutModelsOfKind } from "../modelKinds.js";
 import { EMBEDDING_PROVIDERS } from "../embeddings/models.js";
 import { servicePresetsFor } from "../providers/presets.js";
 import { describeRelease } from "../release.js";
@@ -643,6 +644,9 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
 
   // ---- Defaults for new collections and the one-time setup wizard (/v1/admin/collection-defaults, /setup-wizard) ----
 
+  // What a model of a service can do (chat, embedding): asked once per service and model, then cached.
+  const modelKinds = deps.healthChecks?.modelKinds ?? createModelKindResolver({ runtimeConfig });
+
   const defaultsRouteDeps = {
     registry: deps.registry,
     runtimeConfig,
@@ -661,6 +665,13 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
     ...defaultsRouteDeps,
     jobRunner: deps.jobRunner,
     logEvent: deps.logEvent,
+    modelKinds,
+    // The chat routes are registered below; these run per request.
+    chat: {
+      findOllamaService: (context) => chatRoutes.findOllamaService(context),
+      checkOllamaModel: (context, model) => chatRoutes.checkOllamaChatModel(context, model),
+      chooseOllamaModel: (context, model) => chatRoutes.chooseOllamaChatModel(context, model),
+    },
     healthChecks: {
       checkEmbeddingTarget: deps.healthChecks?.checkEmbeddingTarget,
       checkChromaHealth: deps.healthChecks?.checkChromaHealth,
@@ -818,6 +829,8 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
   const chatRoutes = registerChatRoutes(router, {
     registry: deps.registry!,
     runtimeConfig,
+    modelKinds,
+    logEvent: deps.logEvent,
     healthChecks: deps.healthChecks,
   }, { middleware: [requireRegistry] });
 
@@ -1269,8 +1282,18 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
           name: service.displayName,
         }))
         : [];
+      /** A chat-only model cannot make vectors: it is not suggested as embedding model. */
+      const withoutChatModels = async <T extends { embeddingServices: Array<{ id: string; models: string[] }> }>(listed: T): Promise<T> => ({
+        ...listed,
+        embeddingServices: await Promise.all(listed.embeddingServices.map(async (service) => {
+          const connection = services.find((item) => item.connection.serviceId === service.id)?.connection;
+          if (!connection) return service;
+          const kindService = { baseUrl: connection.baseUrl, cacheKey: `${connection.serviceId}|${connection.version}` };
+          return { ...service, models: await withoutModelsOfKind(modelKinds, kindService, service.models, "chat") };
+        })),
+      });
       const [catalog, chatServices, defaultServiceId, defaults] = await Promise.all([
-        (deps.healthChecks?.listEmbeddingModels ?? listEmbeddingModels)(runtimeConfig, { services }),
+        (deps.healthChecks?.listEmbeddingModels ?? listEmbeddingModels)(runtimeConfig, { services }).then(withoutChatModels),
         // Models of every chat service of the tenant, for choosing the chat model (PUT /v1/admin/chat-settings).
         deps.registry ? chatRoutes.listChatServiceModels(context) : Promise.resolve([]),
         // The service a new openai-compatible collection gets without embeddingServiceId (null: the client must choose).
