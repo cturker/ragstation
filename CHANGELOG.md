@@ -4,6 +4,12 @@ What each release changed. The Docker image `ghcr.io/kmkarakaya/ragstation:lates
 
 Before 1.0, a release may change the API or settings in ways that need action; its notes then say what to do (for example re-index a collection).
 
+## Unreleased
+
+- **Installer.** `bash install.sh` (macOS, Linux) asks which vector databases (Chroma, Qdrant, pgvector, Weaviate, Milvus, LanceDB) and embedding models (the built-in one and Ollama models, from `catalog/embedding-models.json`) you want, writes `.env`, starts only those, downloads the models and prints the setup code. Run it again to add more. Ollama runs in Docker (CPU) or is the one on your computer; on Linux the installer checks that the containers reach it (`OLLAMA_HOST=0.0.0.0`).
+- **Only the chosen databases run.** Qdrant, pgvector, Weaviate, Milvus and Ollama are compose profiles (`COMPOSE_PROFILES`); `CHROMA_REPLICAS=0` turns Chroma off. Nothing to do when updating: without these variables Chroma runs as before.
+- **Company networks with TLS inspection.** The installer notices a proxy that re-signs HTTPS and gives the containers your computer's CA bundle (`docker-compose.ca.yml`, `EXTRA_CA_CERTS`), so model downloads work with TLS verification on.
+
 ## 0.10.1 (2026-12-06)
 
 Two small fixes, no action after updating.

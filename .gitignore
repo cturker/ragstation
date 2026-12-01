@@ -3,6 +3,14 @@ dist/
 .chroma/
 .rag_index/
 chroma_data/
+# Data of the other vector databases and of Ollama in Docker (see docker-compose.yml)
+qdrant_data/
+pgvector_data/
+weaviate_data/
+milvus_data/
+ollama_data/
+# CA bundle install.sh exports on macOS (docker-compose.ca.yml)
+ca-bundle.pem
 npm-debug.log*
 *.log
 data/*.sqlite

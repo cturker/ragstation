@@ -39,7 +39,7 @@ Who it is for:
 - **Fair under load.** Searches go ahead of indexing and share model calls, index jobs queue and take turns, and every request reports where its time went (`timings`, live stages); `GET /v1/admin/runtime` shows what the server is busy with. Details and measured numbers: [docs/concurrency.md](docs/concurrency.md).
 - **Settings in the panel, applied at once.** Limits, upload size, chunking defaults and answer parameters change without a restart; only the machine settings (port, folders) are in `.env`.
 - **Your data stays with you.** Self-hosted: with the built-in embedding model and a local chat model (for example Ollama), documents and questions never leave your machine.
-- **One command to run.** `docker compose up -d` starts RAGStation and Chroma (amd64 and arm64), and a sample collection is ready to search on the first start. The few machine settings (ports, the shared folder) come as a ready `.env` file, every value optional.
+- **One command to run.** `bash install.sh` asks which vector databases (Chroma, Qdrant, pgvector, Weaviate, Milvus, LanceDB) and embedding models you want and starts only those; `docker compose up -d` alone starts RAGStation and Chroma (amd64 and arm64). A sample collection is ready to search on the first start. The few machine settings (ports, the shared folder) come as a ready `.env` file, every value optional.
 - **A documented API.** REST with an OpenAPI description, step-by-step HTTP examples and a guide for building apps with AI coding agents ([docs/](docs/README.md)).
 - **Open source** under the Apache-2.0 license.
 
@@ -64,7 +64,15 @@ The guide below goes from the quickest start to the more advanced setups. Stop a
 
 Check it in a terminal: `docker --version` and `docker compose version` must both print a version.
 
-macOS / Linux (Terminal):
+macOS / Linux (Terminal): the installer asks which vector databases and embedding models you want (Enter = Chroma and the built-in model), starts only those, downloads the models and prints the setup code at the end.
+
+```bash
+mkdir ragstation && cd ragstation
+curl -fL --remote-name-all https://github.com/kmkarakaya/ragstation/releases/latest/download/{install.sh,docker-compose.yml,docker-compose.ca.yml,embedding-models.json}
+bash install.sh
+```
+
+Without the installer (and on Windows) Chroma is the vector database:
 
 ```bash
 mkdir ragstation && cd ragstation
@@ -88,7 +96,7 @@ In Windows PowerShell, `curl` (without `.exe`) is a different command and `&&` d
 
 The second line downloads the settings file and saves it as `.env`; if a `.env` is already there, it is kept and the new file is saved as `.env.1`. The file holds the ports, a folder to search and CPU threads; every value in it is empty, which means the default, so the stack runs unchanged. Fill in only what you need; everything else is set in the admin panel.
 
-1. A new server has no user yet, so it prints a one-time **setup code** under "No admin user yet" (the last command above shows it; the first start takes a few seconds). Later, `docker compose logs backend` shows it again until the first admin exists.
+1. A new server has no user yet, so it prints a one-time **setup code** under "No admin user yet" (the installer, or the last command above, shows it; the first start takes a few seconds). Later, `docker compose logs backend` shows it again until the first admin exists.
 2. Open `http://localhost:3010/admin`. The sign-in page shows **Create the first admin**: enter the setup code, a username and a password (at least 12 characters), and you are in. A collection called **Sample documents** is created and indexed on the first start. The first indexing downloads the built-in embedding model (about 350 MB, once), so it can take a few minutes; **Jobs** shows the progress.
 3. When the collection is `ready`, open it, go to the **Playground** tab, type `What is a chunk?` and click **Retrieve**.
 4. You get the passages (chunks) closest in meaning to your question, each with its source file and a distance: the smaller the distance, the closer the match. This is retrieval, the core of RAG. The sample documents explain the rest of the concepts.
@@ -96,10 +104,13 @@ The second line downloads the settings file and saves it as `.env`; if a `.env` 
 
 Good to know:
 
-- Everything lives next to `docker-compose.yml`: your uploaded documents (`./data/collections`) and the registry in `./data`, the vectors in `./chroma_data`, the downloaded model in `./models`. `docker compose down` stops the stack and keeps all of it; `docker compose up -d` starts it again in seconds.
+- Everything lives next to `docker-compose.yml`: your uploaded documents (`./data/collections`) and the registry in `./data`, the vectors in `./chroma_data` (the other databases: `./qdrant_data`, `./pgvector_data`, `./weaviate_data`, `./milvus_data`; LanceDB in `./data/lancedb`), the downloaded models in `./models` (Ollama in Docker: `./ollama_data`). `docker compose down` stops the stack and keeps all of it; `docker compose up -d` starts it again in seconds.
+- More databases or models later? Run `bash install.sh` again: it shows what is installed, adds what you choose and never removes a database. Your choices are in `.env` (`RAG_VECTOR_STORES`, `COMPOSE_PROFILES`, `CHROMA_REPLICAS`); [docs/configuration.md](docs/configuration.md#vector-databases-ollama-and-a-company-ca-docker) explains them.
+- Ollama: the installer runs it in Docker (CPU), or uses the Ollama already running on your computer (with a GPU, for example). On Linux that Ollama must listen on more than `127.0.0.1` (`OLLAMA_HOST=0.0.0.0`); the installer checks it and says how.
+- Company network that inspects HTTPS (downloads fail with certificate errors)? The installer notices it and gives the containers your computer's CA bundle (`docker-compose.ca.yml`).
 - A new version is out? See [Update to a new version](#update-to-a-new-version) below.
 - Port already in use? Open the `.env` next to `docker-compose.yml` and set `BACKEND_HOST_PORT=3020` (and/or `CHROMA_HOST_PORT=8020`) and open that port instead. The startup log still prints `localhost:3010`, its port inside the container.
-- Prefer the source code? `git clone https://github.com/kmkarakaya/ragstation.git`, `cd ragstation`, `docker compose up -d`. `docker compose up -d --build` builds the image from your working copy.
+- Prefer the source code? `git clone https://github.com/kmkarakaya/ragstation.git`, `cd ragstation`, `docker compose up -d` (or `bash install.sh`). `docker compose up -d --build` (or `bash install.sh --build`) builds the image from your working copy.
 - Don't want the sample collection? Delete it in the admin panel (it is not recreated), or put `RAG_SAMPLE_COLLECTION=false` in `.env` before the first start.
 
 ### Update to a new version
@@ -148,7 +159,7 @@ cd ragstation
 docker compose down
 ```
 
-**Remove it completely.** This deletes your documents, users, collections, vectors and the downloaded model, and cannot be undone. To keep anything, copy the `data` folder first. All data lives in the folder of `docker-compose.yml` (`./data`, `./chroma_data`, `./models`; there are no separate Docker volumes), so deleting the folder deletes it; `--rmi all` also removes the RAGStation and Chroma images (about 1-2 GB).
+**Remove it completely.** This deletes your documents, users, collections, vectors and the downloaded model, and cannot be undone. To keep anything, copy the `data` folder first. All data lives in the folder of `docker-compose.yml` (`./data`, `./chroma_data`, `./models`, and the folders of the other databases and Ollama you installed; there are no separate Docker volumes), so deleting the folder deletes it; `--rmi all` also removes the images of RAGStation and the databases (about 1-2 GB for RAGStation and Chroma).
 
 macOS / Linux (Terminal; `sudo`, because the files the containers wrote belong to root on Linux):
 

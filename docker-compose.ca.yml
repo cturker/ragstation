@@ -1,0 +1,30 @@
+# This computer's CA bundle for the containers, for networks with TLS inspection: a proxy that re-signs HTTPS with a
+# company certificate (huggingface.co, registry.ollama.ai, ...). Without it, downloads from inside the containers fail
+# ("fetch failed", "unable to get local issuer certificate", "certificate signed by unknown authority").
+#
+# install.sh turns this file on when it finds TLS inspection, with these lines in .env:
+#
+#   EXTRA_CA_CERTS=/etc/ssl/certs/ca-certificates.crt
+#   COMPOSE_FILE=docker-compose.yml:docker-compose.ca.yml
+#   COMPOSE_PATH_SEPARATOR=:
+#
+# By hand: add the same lines to .env and run `docker compose up -d`. EXTRA_CA_CERTS is the FULL bundle of this computer
+# (the public CAs and the company CA, as the system trusts them), not only the company certificate: Ollama uses it
+# instead of its own list. Typical places: /etc/ssl/certs/ca-certificates.crt (Debian, Ubuntu),
+# /etc/pki/tls/certs/ca-bundle.crt (Fedora, RHEL); on macOS install.sh exports the keychains into ./ca-bundle.pem.
+# TLS verification stays on.
+
+services:
+  backend:
+    environment:
+      # Added to Node's own CA list.
+      NODE_EXTRA_CA_CERTS: /etc/ragstation/ca-bundle.pem
+    volumes:
+      - ${EXTRA_CA_CERTS:?set EXTRA_CA_CERTS in .env to this computer's CA bundle file}:/etc/ragstation/ca-bundle.pem:ro
+
+  ollama:
+    environment:
+      # Replaces the CA list of Ollama (Go), so it must be the full bundle.
+      SSL_CERT_FILE: /etc/ragstation/ca-bundle.pem
+    volumes:
+      - ${EXTRA_CA_CERTS:?set EXTRA_CA_CERTS in .env to this computer's CA bundle file}:/etc/ragstation/ca-bundle.pem:ro

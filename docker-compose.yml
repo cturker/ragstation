@@ -1,12 +1,22 @@
-# Stack: backend + Chroma. Embeddings run inside the backend by default (built-in model, downloaded on
-# the first indexing into ./models); no Ollama is needed.
+# Stack: backend + Chroma, plus the vector databases and the Ollama you choose. Embeddings run inside the backend by
+# default (built-in model, downloaded on the first indexing into ./models); no Ollama is needed.
 #
 # This file works on its own: download it into an empty folder and run `docker compose up -d`; the
 # prebuilt backend image is pulled from ghcr.io. In a clone of the repo, `docker compose up -d --build`
 # builds the image from your working copy instead.
 #
-#   docker compose up -d          # everything
+#   bash install.sh               # macOS / Linux: choose vector databases and models; writes .env and starts it all
+#   docker compose up -d          # backend + Chroma, plus what .env turns on (COMPOSE_PROFILES)
 #   docker compose up -d chroma   # only Chroma, for running the backend with `npm run dev`
+#
+# Vector databases: only the ones you choose run. Chroma runs unless CHROMA_REPLICAS=0. Qdrant, pgvector, Weaviate
+# and Milvus each have a profile of the same name and start only when COMPOSE_PROFILES in .env names them; the
+# backend offers the databases in RAG_VECTOR_STORES (empty = Chroma only). install.sh writes all three. LanceDB
+# needs no container (./data/lancedb). The `ollama` profile runs Ollama in Docker (CPU). Every database keeps its
+# data in a folder next to this file (./chroma_data, ./qdrant_data, ...); only Chroma has a port on this computer.
+#
+# Behind a proxy that inspects TLS (re-signs HTTPS), docker-compose.ca.yml gives the backend and Ollama this
+# computer's CA bundle; install.sh turns it on in .env (EXTRA_CA_CERTS, COMPOSE_FILE).
 #
 # First start: `docker compose logs backend` shows a setup code. Open http://localhost:3010/admin and create the
 # first admin with it. A "Sample documents" collection is created and indexed on the first start. Create your own
@@ -18,8 +28,8 @@
 #
 # Two places for settings:
 #   - .env next to this file (the install steps download it as .env, release asset env.example): only the
-#     machine, e.g. BACKEND_HOST_PORT / CHROMA_HOST_PORT (default 3010 / 8000). After a change run
-#     `docker compose up -d` again.
+#     machine, e.g. BACKEND_HOST_PORT / CHROMA_HOST_PORT (default 3010 / 8000) and the databases above. After a
+#     change run `docker compose up -d` again.
 #   - the admin panel (Settings, Users, Embedding services, Chat services): everything else, applied at once.
 #
 # Embedding and chat services (Ollama, OpenAI, ...) are added in the admin panel (Embedding services, Chat services),
@@ -34,6 +44,89 @@ services:
       - "${CHROMA_HOST_PORT:-8000}:8000"
     volumes:
       - ./chroma_data:/data
+    # CHROMA_REPLICAS=0 in .env turns Chroma off (install.sh writes it when Chroma is not chosen).
+    deploy:
+      replicas: ${CHROMA_REPLICAS:-1}
+    restart: unless-stopped
+
+  qdrant:
+    image: qdrant/qdrant:v1.20.2
+    profiles: [qdrant]
+    volumes:
+      - ./qdrant_data:/qdrant/storage
+    restart: unless-stopped
+
+  pgvector:
+    image: pgvector/pgvector:0.8.7-pg17-bookworm
+    profiles: [pgvector]
+    environment:
+      POSTGRES_USER: ragstation
+      POSTGRES_DB: ragstation
+      # Made by install.sh (random). The database keeps the password of its first start; changing it here later
+      # does not change it there.
+      POSTGRES_PASSWORD: ${PGVECTOR_PASSWORD:-}
+    volumes:
+      - ./pgvector_data:/var/lib/postgresql/data
+    # Room for parallel vector index builds (the default 64 MB is too small for large HNSW indexes).
+    shm_size: 256mb
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "ragstation", "-d", "ragstation"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+    restart: unless-stopped
+
+  weaviate:
+    image: semitechnologies/weaviate:1.39.17
+    profiles: [weaviate]
+    environment:
+      AUTHENTICATION_ANONYMOUS_ACCESS_ENABLED: "true"
+      PERSISTENCE_DATA_PATH: /var/lib/weaviate
+      DEFAULT_VECTORIZER_MODULE: none
+      CLUSTER_HOSTNAME: node1
+      DISABLE_TELEMETRY: "true"
+      # Classes are made only by the backend: a write never re-creates a class that was just dropped.
+      AUTOSCHEMA_ENABLED: "false"
+    # HTTP on 8080 and gRPC on 50051, both reachable only inside this stack (the backend uses both).
+    volumes:
+      - ./weaviate_data:/var/lib/weaviate
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://localhost:8080/v1/.well-known/ready"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+    restart: unless-stopped
+
+  # Milvus standalone with its embedded etcd and local storage: one container, no MinIO. Needs 2 GB of RAM or more.
+  milvus:
+    image: milvusdb/milvus:v2.6.27
+    profiles: [milvus]
+    command: ["milvus", "run", "standalone"]
+    security_opt:
+      - seccomp:unconfined
+    environment:
+      DEPLOY_MODE: STANDALONE
+      ETCD_USE_EMBED: "true"
+      ETCD_DATA_DIR: /var/lib/milvus/etcd
+      ETCD_CONFIG_PATH: /milvus/configs/embedEtcd.yaml
+      COMMON_STORAGETYPE: local
+    volumes:
+      - ./milvus_data:/var/lib/milvus
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9091/healthz"]
+      interval: 10s
+      start_period: 90s
+      timeout: 20s
+      retries: 6
+    restart: unless-stopped
+
+  # Ollama in Docker (CPU), for the embedding models install.sh downloads. Ollama already running on this computer
+  # (with a GPU, for example) is used without this service: http://host.docker.internal:11434/v1.
+  ollama:
+    image: ollama/ollama:0.40.19
+    profiles: [ollama]
+    volumes:
+      - ./ollama_data:/root/.ollama
     restart: unless-stopped
 
   backend:
@@ -42,7 +135,18 @@ services:
     ports:
       - "${BACKEND_HOST_PORT:-3010}:3010"
     environment:
+      # The vector databases the backend offers (install.sh writes it; empty = Chroma only) and their addresses.
+      RAG_VECTOR_STORES: ${RAG_VECTOR_STORES:-}
       RAG_CHROMA_URL: http://chroma:8000
+      RAG_QDRANT_URL: http://qdrant:6333
+      RAG_PGVECTOR_URL: postgres://ragstation:${PGVECTOR_PASSWORD:-}@pgvector:5432/ragstation
+      RAG_WEAVIATE_URL: http://weaviate:8080
+      RAG_WEAVIATE_GRPC_URL: weaviate:50051
+      RAG_MILVUS_URL: http://milvus:19530
+      RAG_LANCEDB_DIR: /app/data/lancedb
+      # The Ollama install.sh set up: http://ollama:11434/v1 (the service above) or
+      # http://host.docker.internal:11434/v1 (on this computer). Empty = none.
+      RAG_OLLAMA_URL: ${RAG_OLLAMA_URL:-}
       # CPU threads of the built-in embedding model (empty or 0 = automatic).
       RAG_EMBEDDING_BUILTIN_THREADS: ${RAG_EMBEDDING_BUILTIN_THREADS:-}
       # Set to false to skip the sample collection on the first start.
@@ -52,7 +156,7 @@ services:
       # Where the server folders are inside the container (see the volume below).
       RAG_SOURCE_FOLDERS_DIR: /app/source-folders
     volumes:
-      # Uploaded documents (./data/collections/<collection id>) and the SQLite registry.
+      # Uploaded documents (./data/collections/<collection id>), the SQLite registry and LanceDB tables.
       - ./data:/app/data
       # Built-in embedding models, downloaded once on the first indexing and kept across restarts.
       - ./models:/app/models
@@ -60,9 +164,26 @@ services:
       - ${RAG_SOURCE_FOLDERS_HOST_DIR:-./source-folders}:/app/source-folders:ro
     extra_hosts:
       - "host.docker.internal:host-gateway"
+    # Started first when they run; a database that is not chosen (or turned off) is skipped.
     depends_on:
       chroma:
         condition: service_started
+        required: false
+      qdrant:
+        condition: service_started
+        required: false
+      pgvector:
+        condition: service_healthy
+        required: false
+      weaviate:
+        condition: service_healthy
+        required: false
+      milvus:
+        condition: service_started
+        required: false
+      ollama:
+        condition: service_started
+        required: false
     restart: unless-stopped
     # Time to stop cleanly (restart, stop, updates): a running index job is marked failed ("Interrupted: ...")
     # instead of staying "running". Built-in embedding batches can keep the backend busy for several seconds.
