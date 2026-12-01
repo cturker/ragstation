@@ -2,7 +2,7 @@
 # RAGStation installer for macOS and Linux (bash 3.2 or newer, Docker with Compose 2.20 or newer).
 #
 # Asks which vector databases and embedding models you want, writes .env next to docker-compose.yml, starts only what
-# you chose, downloads the Ollama models and prints the setup code of the first admin. Run it again to add a database
+# you chose, downloads the models and prints the setup code of the first admin. Run it again to add a database
 # or a model; it keeps what is installed. `bash install.sh --help` lists the options.
 # shellcheck disable=SC2086 # the space-separated lists are split on purpose (globbing is off: set -f)
 set -euo pipefail
@@ -15,7 +15,16 @@ CONTAINER_STORES="qdrant pgvector weaviate milvus"
 MANAGED_PROFILES="qdrant pgvector weaviate milvus ollama"
 OLLAMA_DOCKER_URL="http://ollama:11434/v1"
 OLLAMA_HOST_URL="http://host.docker.internal:11434/v1"
-TLS_CHECK_URL="https://huggingface.co/api/models?limit=1"
+# Asked by the TLS check: the Hugging Face API, a file of the built-in model (it redirects to the CDN that serves the
+# large files) and, when Ollama models are chosen, the Ollama registry.
+TLS_CHECK_URLS="https://huggingface.co/api/models?limit=1 https://huggingface.co/onnx-community/embeddinggemma-2-ONNX/resolve/main/onnx/model_quantized.onnx"
+TLS_CHECK_OLLAMA_URL="https://registry.ollama.ai/v2/"
+# The files of a built-in model, as the backend reads them from ./models/<model> (requiredFiles in
+# src/embeddings/models.ts, and the tokenizer's settings), and where they come from.
+BUILTIN_MODEL_FILES="config.json tokenizer.json tokenizer_config.json onnx/model_quantized.onnx onnx/model_quantized.onnx_data"
+MODEL_FILES_URL="https://huggingface.co"
+# The image `--build` makes from this folder. It never carries the name of the official image.
+LOCAL_IMAGE="ragstation:local"
 
 usage() {
   cat <<'EOF'
@@ -29,8 +38,9 @@ Without options it asks. Options answer the questions in advance:
   --ollama WHERE     docker (Ollama in a container, CPU) or host (the Ollama already running on this computer)
   --ca-bundle FILE   give the containers this CA bundle (networks with TLS inspection)
   --no-ca            do not check for TLS inspection
-  --build            build the backend image from this folder (a clone of the repository) instead of pulling it;
-                     on a VPN whose routes clash with Docker's network: BUILDX_BUILDER=default bash install.sh --build
+  --build            build the backend image from this folder (a clone of the repository) as ragstation:local
+                     instead of pulling the official one; .env keeps the choice (RAGSTATION_IMAGE). On a VPN whose
+                     routes clash with Docker's network: BUILDX_BUILDER=default bash install.sh --build
   --yes              ask nothing: what is not given keeps its current value, else the default
   --dry-run          print the .env and the commands instead of writing and running them
   --list-models      print the model list (tab-separated) and exit
@@ -166,8 +176,14 @@ env_backed_up=0
 save_env() {
   [ "$dry_run" = 0 ] || return 0
   if [ -f "$ENV_FILE" ]; then
+    # .env holds the database password: only its owner may read it, also when it was made by hand before.
+    chmod 600 "$ENV_FILE"
     cmp -s "$ENV_WORK" "$ENV_FILE" && return 0
-    if [ "$env_backed_up" = 0 ]; then cp "$ENV_FILE" "$ENV_FILE.bak"; env_backed_up=1; fi
+    if [ "$env_backed_up" = 0 ]; then
+      cp "$ENV_FILE" "$ENV_FILE.bak"
+      chmod 600 "$ENV_FILE.bak"
+      env_backed_up=1
+    fi
   else
     (umask 077 && : > "$ENV_FILE")
   fi
@@ -285,11 +301,14 @@ else
   done
 fi
 ollama_models=""
+builtin_models=""
 model_labels=""
 for i in $PARSED_MODELS; do
-  model_labels="$model_labels ${M_LABEL[$i]}"
+  model_labels="$model_labels, ${M_LABEL[$i]}"
   if [ "${M_PROVIDER[$i]}" = ollama ]; then ollama_models="$ollama_models ${M_MODEL[$i]}"; fi
+  if [ "${M_PROVIDER[$i]}" = builtin ]; then builtin_models="$builtin_models ${M_MODEL[$i]}"; fi
 done
+model_labels=${model_labels#, }
 
 # ---- Ollama: in Docker or on this computer ----
 host_ollama_up() { curl -fsS -m 2 -o /dev/null http://localhost:11434/api/version 2>/dev/null; }
@@ -339,9 +358,9 @@ esac
 ca_file_on() { # docker-compose.ca.yml joins the compose files (and an override file keeps being read)
   local files
   files=$(env_get COMPOSE_FILE)
-  if [ -z "$files" ]; then
-    files=docker-compose.yml
-    if [ -f docker-compose.override.yml ]; then files="$files:docker-compose.override.yml"; fi
+  if [ -z "$files" ]; then files=docker-compose.yml; fi
+  if [ -f docker-compose.override.yml ]; then # also one that was made after the CA bundle was turned on
+    case ":$files:" in *:docker-compose.override.yml:*) ;; *) files="$files:docker-compose.override.yml" ;; esac
   fi
   case ":$files:" in *:docker-compose.ca.yml:*) ;; *) files="$files:docker-compose.ca.yml" ;; esac
   env_set COMPOSE_FILE "$files"
@@ -356,6 +375,13 @@ elif [ -n "$(env_get EXTRA_CA_CERTS)" ]; then
   ca_file_on
 fi
 
+# --build: the backend runs the image built here from now on (also after a run without --build).
+if [ "$opt_build" = 1 ]; then
+  [ -f Dockerfile ] || die "--build needs a clone of the repository (there is no Dockerfile here)."
+  env_set RAGSTATION_IMAGE "$LOCAL_IMAGE"
+fi
+backend_image=$(env_get RAGSTATION_IMAGE)
+
 if [ "$dry_run" = 0 ]; then mkdir -p data models; fi
 save_env
 
@@ -363,19 +389,70 @@ save_env
 say ""
 say "Vector databases: ${chosen// /, }. Downloading the images ..."
 if [ "$opt_build" = 1 ]; then
-  [ -f Dockerfile ] || die "--build needs a clone of the repository (there is no Dockerfile here)."
-  image=$(sed -n 's/^[[:space:]]*image:[[:space:]]*\([^[:space:]]*ragstation[^[:space:]]*\).*/\1/p' docker-compose.yml | head -n 1)
-  run docker build --network host --tag "$image" .
+  say "Building the backend image $LOCAL_IMAGE from this folder ..."
+  run docker build --network host --tag "$LOCAL_IMAGE" . \
+    || die "the image build failed (see above). Fix it and run: bash install.sh --build"
+  if [ "$dry_run" = 0 ] && ! docker image inspect "$LOCAL_IMAGE" >/dev/null 2>&1; then
+    die "the build finished, but $LOCAL_IMAGE is not among this computer's images (a buildx builder that keeps its results?). Try: BUILDX_BUILDER=default bash install.sh --build"
+  fi
+  run docker compose pull --ignore-buildable || warn "some images could not be downloaded; docker compose up tries again."
+elif [ "$backend_image" = "$LOCAL_IMAGE" ]; then
+  # Built here before: there is nothing to pull for the backend.
+  if [ "$dry_run" = 0 ] && ! docker image inspect "$LOCAL_IMAGE" >/dev/null 2>&1; then
+    die "RAGSTATION_IMAGE=$LOCAL_IMAGE in .env, but that image is not on this computer. Build it with: bash install.sh --build (or remove the line from .env to use the official image)."
+  fi
+  say "The backend keeps the image built from this folder ($LOCAL_IMAGE); bash install.sh --build builds it again."
   run docker compose pull --ignore-buildable || warn "some images could not be downloaded; docker compose up tries again."
 else
   run docker compose pull || warn "some images could not be downloaded; docker compose up tries again."
 fi
 
 # ---- TLS inspection: does Node in a container trust what it gets from the internet? ----
-tls_check() { # prints "ok" or the error code
-  local js
-  js="fetch('$TLS_CHECK_URL',{method:'HEAD',signal:AbortSignal.timeout(15000)}).then(()=>console.log('ok'),(e)=>console.log((e.cause&&e.cause.code)||e.name||'error'))"
-  docker compose run --rm --no-deps -T --entrypoint node backend -e "$js" 2>/dev/null | tail -n 1 || true
+# Such a proxy may re-sign only some connections, so one good answer proves nothing: every address is asked several
+# times, each time on a new connection and following redirects (to the CDN of the model files), and one certificate
+# that Node does not trust is enough. The requests are HEAD requests: nothing is downloaded. Prints "ok",
+# "tls CODE HOST" (inspection) or "net CODE" (nothing answered).
+tls_check_js() {
+  cat <<'EOF'
+const https = require("https");
+const urls = process.argv.slice(1);
+const untrusted = /CERT|SELF_SIGNED|UNABLE_TO|SIGNATURE|ISSUER|ALTNAME|INVALID_CA/;
+const ask = (url, hops) => new Promise((done) => {
+  const fail = (error) => done({ code: String((error && (error.code || error.message)) || "error"), host: new URL(url).host });
+  try {
+    const request = https.request(url, { method: "HEAD", agent: false, timeout: 10000 }, (response) => {
+      response.resume();
+      const to = response.headers.location;
+      if (to && response.statusCode >= 300 && response.statusCode < 400 && hops > 0) done(ask(new URL(to, url).href, hops - 1));
+      else done({ code: "ok" });
+    });
+    request.on("timeout", () => request.destroy(new Error("timeout")));
+    request.on("error", fail);
+    request.end();
+  } catch (error) {
+    fail(error);
+  }
+});
+(async () => {
+  let answered = 0;
+  let last = "error";
+  for (let round = 0; round < 5; round += 1) {
+    for (const url of urls) {
+      const result = await ask(url, 5);
+      if (result.code === "ok") answered += 1;
+      else if (untrusted.test(result.code)) return console.log("tls " + result.code + " " + result.host);
+      else last = result.code;
+    }
+    if (answered === 0) break;
+  }
+  console.log(answered > 0 ? "ok" : "net " + last.split(" ").join("_"));
+})();
+EOF
+}
+tls_check() {
+  local urls=$TLS_CHECK_URLS
+  if [ -n "$ollama_models" ]; then urls="$urls $TLS_CHECK_OLLAMA_URL"; fi
+  docker compose run --rm --no-deps -T --entrypoint node backend -e "$(tls_check_js)" $urls 2>/dev/null | tail -n 1 || true
 }
 host_ca_bundle() { # this computer's full CA bundle
   local f
@@ -395,15 +472,19 @@ host_ca_bundle() { # this computer's full CA bundle
 }
 if [ "$opt_no_ca" = 0 ] && [ -z "$(env_get EXTRA_CA_CERTS)" ]; then
   if [ "$dry_run" = 1 ]; then
-    say "+ (check from a container whether $TLS_CHECK_URL is re-signed by a TLS-inspecting proxy)"
+    say "+ (check from a container, several times per address, whether a TLS-inspecting proxy re-signs HTTPS)"
   else
+    say "Checking whether this network inspects TLS ..."
     result=$(tls_check)
     case $result in
       ok) ;;
-      *CERT*|*SELF_SIGNED*|*UNABLE_TO*|*SIGNATURE*)
+      "tls "*)
+        tls_host=${result##* }
+        tls_code=${result#tls }
+        tls_code=${tls_code%% *}
         if bundle=$(host_ca_bundle); then
           say ""
-          say "TLS inspection found: a container does not trust $TLS_CHECK_URL ($result)."
+          say "TLS inspection found: a container does not trust the certificate of $tls_host ($tls_code)."
           ask "Give the containers this computer's CA bundle ($bundle)? [Y/n] " Y
           case $REPLY in
             [Nn]*) warn "model downloads from the containers will fail; bash install.sh --ca-bundle FILE adds it later." ;;
@@ -413,34 +494,52 @@ if [ "$opt_no_ca" = 0 ] && [ -z "$(env_get EXTRA_CA_CERTS)" ]; then
               save_env
               result=$(tls_check)
               if [ "$result" = ok ]; then say "Containers trust it now (docker-compose.ca.yml is on)."
-              else warn "still failing with the CA bundle ($result); is the company CA in $bundle?"; fi
+              else warn "still failing with the CA bundle (${result:-no answer}); is the company CA in $bundle? Give the right file with: bash install.sh --ca-bundle FILE"; fi
               ;;
           esac
         else
-          warn "TLS inspection found ($result), but no CA bundle on this computer; see docker-compose.ca.yml."
+          warn "TLS inspection found ($tls_host: $tls_code), but no CA bundle was found on this computer. Export the company CA to a file and run: bash install.sh --ca-bundle FILE"
         fi
         ;;
-      *) warn "a container could not reach $TLS_CHECK_URL (${result:-no answer}); downloads may fail." ;;
+      *) warn "a container could not reach huggingface.co (${result:-no answer}); model downloads may fail. Check the internet connection and run install.sh again." ;;
     esac
   fi
 fi
 
 # ---- start ----
-run docker compose up -d
+run docker compose up -d \
+  || die "docker compose up failed (see above). A port that is in use: set BACKEND_HOST_PORT / CHROMA_HOST_PORT in .env. Then run install.sh again."
 port=$(env_get BACKEND_HOST_PORT)
 port=${port:-3010}
-wait_for_backend() {
-  local i=0
-  while [ $i -lt 90 ]; do
+wait_for_backend() { # three minutes at most, also when a connection hangs instead of being refused
+  local i=0 deadline=$((SECONDS + 180))
+  while [ $i -lt 90 ] && [ "$SECONDS" -lt "$deadline" ]; do
     if curl -fsS -m 3 -o /dev/null "http://localhost:$port/health" 2>/dev/null; then return 0; fi
     sleep 2
     i=$((i + 1))
   done
   return 1
 }
+# Linux: when this computer routes the backend container's address somewhere else than to Docker (a VPN whose routes
+# cover the network Docker chose), the containers have no internet and their ports do not answer. Prints
+# "ADDRESS DEVICE" in that case.
+network_clash() {
+  local id address device
+  command -v ip >/dev/null 2>&1 || return 1
+  id=$(docker compose ps -q backend 2>/dev/null | head -n 1)
+  [ -n "$id" ] || return 1
+  address=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}' "$id" 2>/dev/null)
+  address=${address%% *}
+  [ -n "$address" ] || return 1
+  device=$(ip route get "$address" 2>/dev/null | sed -n 's/.* dev \([^ ]*\).*/\1/p' | head -n 1)
+  case $device in ""|br-*|docker*) return 1 ;; esac
+  printf '%s %s' "$address" "$device"
+}
+backend_up=1
 if [ "$dry_run" = 1 ]; then
   say "+ (wait for http://localhost:$port/health)"
 elif ! wait_for_backend; then
+  backend_up=0
   warn "the backend did not answer on http://localhost:$port within 3 minutes; see docker compose logs backend."
 fi
 
@@ -474,6 +573,40 @@ fi
 
 # ---- models ----
 failed=""
+# Only the models that were chosen are downloaded. A chosen built-in model: its files go into ./models/<model> now,
+# with curl (which trusts what this computer trusts), so the setup page shows it as installed and the first indexing
+# does not wait for a download. A file gets its name when it is complete; one that is there already is kept. A
+# built-in model that was not chosen is not fetched here: the backend downloads it when a collection first uses it.
+download_builtin_model() {
+  local model=$1 file target
+  for file in $BUILTIN_MODEL_FILES; do
+    target="models/$model/$file"
+    if [ "$dry_run" = 1 ]; then
+      say "+ curl -fL -o $target $MODEL_FILES_URL/$model/resolve/main/$file"
+      continue
+    fi
+    if [ -s "$target" ]; then continue; fi
+    if ! mkdir -p "${target%/*}" 2>/dev/null || [ ! -w "${target%/*}" ]; then
+      warn "cannot write to ./${target%/*} (made by Docker for another user?). Run: sudo chown -R $(id -un) models, then install.sh again; without it the model is downloaded on its first use."
+      return 1
+    fi
+    say "  $file"
+    if ! curl -fL --retry 3 $curl_progress -o "$target.part" "$MODEL_FILES_URL/$model/resolve/main/$file"; then
+      rm -f "$target.part"
+      warn "could not download $file from $MODEL_FILES_URL (see above); without it the model is downloaded on its first use."
+      return 1
+    fi
+    mv "$target.part" "$target" || return 1
+  done
+}
+if [ -n "$builtin_models" ]; then
+  if [ -t 1 ]; then curl_progress="-#"; else curl_progress="-sS"; fi
+  for m in $builtin_models; do
+    say ""
+    say "Downloading the built-in model $m into ./models (once) ..."
+    download_builtin_model "$m" || failed="$failed $m"
+  done
+fi
 if [ -n "$ollama_models" ]; then
   say ""
   say "Downloading the Ollama models:$ollama_models"
@@ -499,10 +632,10 @@ if [ -n "$ollama_models" ]; then
       fi
     done
   else
-    failed=$ollama_models
+    failed="$failed$ollama_models"
   fi
-  if [ -n "$failed" ]; then warn "not downloaded:$failed (run install.sh again to retry)."; fi
 fi
+if [ -n "$failed" ]; then warn "not downloaded:$failed (run install.sh again to retry)."; fi
 
 # ---- done ----
 if [ "$dry_run" = 1 ]; then
@@ -512,9 +645,15 @@ if [ "$dry_run" = 1 ]; then
   say "--- end of .env ---"
   exit 0
 fi
+if [ "$backend_up" = 0 ]; then
+  if clash=$(network_clash); then
+    die "this computer sends the backend container's address (${clash% *}) to ${clash#* } instead of to Docker: the routes of a VPN cover the network Docker chose, so the containers have no internet and their ports do not answer. Disconnect the VPN, or give this stack a network the VPN does not use: run docker compose down, create docker-compose.override.yml with the line 'networks: {default: {ipam: {config: [{subnet: 10.213.77.0/24}]}}}' and run install.sh again."
+  fi
+  die "the containers were started, but the backend does not answer on http://localhost:$port. See docker compose ps and docker compose logs backend, then run install.sh again."
+fi
 say ""
 say "RAGStation is running. Vector databases: ${chosen// /, }."
-if [ -n "$model_labels" ]; then say "Embedding models:$model_labels (the built-in one downloads on its first use)."; fi
+if [ -n "$model_labels" ]; then say "Embedding models: $model_labels."; fi
 setup_state=$(curl -fsS -m 5 "http://localhost:$port/v1/admin/setup" 2>/dev/null || true)
 case $setup_state in
   *'"required":true'*)

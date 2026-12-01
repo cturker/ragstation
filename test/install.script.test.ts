@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { after, describe, it } from "node:test";
+import { BUILTIN_EMBEDDING_MODELS } from "../src/embeddings/models.js";
 
 /**
  * install.sh in dry-run mode: what it would write to .env and run, for the choices it is given. Nothing here talks to
@@ -37,8 +39,8 @@ async function makeFolder(): Promise<string> {
   return dir;
 }
 
-function install(dir: string, args: string[], input = "") {
-  const result = spawnSync("bash", [path.join(dir, "install.sh"), ...args], { cwd: dir, input, encoding: "utf8" });
+function install(dir: string, args: string[], input = "", env: NodeJS.ProcessEnv = process.env) {
+  const result = spawnSync("bash", [path.join(dir, "install.sh"), ...args], { cwd: dir, input, encoding: "utf8", env });
   return { status: result.status, stdout: result.stdout, stderr: result.stderr };
 }
 
@@ -66,7 +68,18 @@ after(async () => {
   await Promise.all(folders.map((dir) => fs.rm(dir, { recursive: true, force: true })));
 });
 
+/** The files of a built-in model that install.sh downloads into ./models/<model>. */
+const BUILTIN_FILES = ["config.json", "tokenizer.json", "tokenizer_config.json", "onnx/model_quantized.onnx", "onnx/model_quantized.onnx_data"];
+
 describe("install.sh (dry run)", { skip: hasBash ? false : "bash is not available" }, () => {
+  it("knows the files the backend needs of every built-in model", async () => {
+    const script = await fs.readFile(path.join(root, "install.sh"), "utf8");
+    assert.deepEqual(/^BUILTIN_MODEL_FILES="([^"]+)"$/m.exec(script)?.[1]?.split(" "), BUILTIN_FILES);
+    for (const spec of Object.values(BUILTIN_EMBEDDING_MODELS)) {
+      for (const file of spec.requiredFiles) assert.ok(BUILTIN_FILES.includes(file), `${spec.id}: ${file}`);
+    }
+  });
+
   it("reads the model catalog as JSON.parse does (one model per line)", async () => {
     const dir = await makeFolder();
     const result = install(dir, ["--list-models"]);
@@ -90,10 +103,18 @@ describe("install.sh (dry run)", { skip: hasBash ? false : "bash is not availabl
     assert.equal(env.get("RAG_OLLAMA_URL"), "http://ollama:11434/v1");
     assert.equal(env.has("EXTRA_CA_CERTS"), false);
     assert.equal(env.has("COMPOSE_FILE"), false);
+    assert.equal(env.has("RAGSTATION_IMAGE"), false, "the official image unless --build");
     assert.match(stdout, /^\+ docker compose pull$/m);
     assert.match(stdout, /^\+ docker compose up -d$/m);
     assert.match(stdout, /^\+ docker compose exec (-T )?ollama ollama pull bge-m3$/m);
     assert.doesNotMatch(stdout, /pull onnx-community/);
+    // Only what was chosen is downloaded: the files of the built-in model and the one Ollama model.
+    const modelFiles = [...stdout.matchAll(/^\+ curl -fL -o models\/(\S+) https:\/\/huggingface\.co\/(\S+)$/gm)].map((match) => [match[1], match[2]]);
+    assert.deepEqual(modelFiles, BUILTIN_FILES.map((file) => [
+      `onnx-community/embeddinggemma-2-ONNX/${file}`,
+      `onnx-community/embeddinggemma-2-ONNX/resolve/main/${file}`,
+    ]));
+    assert.deepEqual(stdout.match(/ollama pull \S+/g), ["ollama pull bge-m3"]);
     await assert.rejects(fs.access(path.join(dir, ".env")), "a dry run writes no .env");
   });
 
@@ -106,6 +127,7 @@ describe("install.sh (dry run)", { skip: hasBash ? false : "bash is not availabl
     assert.equal(env.has("PGVECTOR_PASSWORD"), false);
     assert.equal(env.has("RAG_OLLAMA_URL"), false);
     assert.doesNotMatch(stdout, /ollama pull/);
+    assert.doesNotMatch(stdout, /\/resolve\/main\//, "no model file for a model that was not chosen");
   });
 
   it("keeps installed databases, the user's own lines and profiles, and the pgvector password", async () => {
@@ -150,6 +172,13 @@ describe("install.sh (dry run)", { skip: hasBash ? false : "bash is not availabl
     await fs.writeFile(path.join(dir, "docker-compose.override.yml"), "services: {}\n");
     const withOverride = dryRun(dir, ["--stores", "chroma", "--models", "none", "--ca-bundle", path.join(dir, "ca.pem")]);
     assert.equal(withOverride.env.get("COMPOSE_FILE"), "docker-compose.yml:docker-compose.override.yml:docker-compose.ca.yml");
+
+    // An override file made after the CA bundle was turned on is read as well (and every file is named once).
+    await fs.writeFile(path.join(dir, ".env"), `EXTRA_CA_CERTS=${path.join(dir, "ca.pem")}\nCOMPOSE_FILE=docker-compose.yml:docker-compose.ca.yml\n`);
+    const later = dryRun(dir, ["--stores", "chroma", "--models", "none"]);
+    assert.equal(later.env.get("COMPOSE_FILE"), "docker-compose.yml:docker-compose.ca.yml:docker-compose.override.yml");
+    await fs.writeFile(path.join(dir, ".env"), `EXTRA_CA_CERTS=${path.join(dir, "ca.pem")}\nCOMPOSE_FILE=${later.env.get("COMPOSE_FILE")}\n`);
+    assert.equal(dryRun(dir, ["--stores", "chroma", "--models", "none"]).env.get("COMPOSE_FILE"), later.env.get("COMPOSE_FILE"));
   });
 
   it("uses Ollama on this computer without its container and checks that the containers reach it", async () => {
@@ -160,6 +189,10 @@ describe("install.sh (dry run)", { skip: hasBash ? false : "bash is not availabl
     assert.match(stdout, /Ollama on this computer answers the containers at http:\/\/host\.docker\.internal:11434/);
     assert.match(stdout, /bge-m3/);
     assert.doesNotMatch(stdout, /docker compose exec (-T )?ollama/);
+    // With the ollama command when this computer has it, else through Ollama's API: the chosen model only.
+    const pulled = [...stdout.matchAll(/ollama pull (\S+)|api\/pull -d \{"model":"([^"]+)"/g)].map((match) => match[1] ?? match[2]);
+    assert.deepEqual(pulled, ["bge-m3"]);
+    assert.doesNotMatch(stdout, /\/resolve\/main\//, "the built-in model was not chosen: none of its files");
   });
 
   it("asks without a terminal: the defaults are Chroma and the built-in model", async () => {
@@ -171,6 +204,31 @@ describe("install.sh (dry run)", { skip: hasBash ? false : "bash is not availabl
     assert.equal(env.get("CHROMA_REPLICAS"), "1");
     assert.equal(env.get("COMPOSE_PROFILES"), "");
     assert.doesNotMatch(result.stdout, /ollama pull/);
+  });
+
+  it("--build builds ragstation:local, never the official name, and .env keeps it for later runs", async () => {
+    const dir = await makeFolder();
+    const noClone = install(dir, ["--dry-run", "--yes", "--build", "--stores", "chroma", "--models", "none"]);
+    assert.notEqual(noClone.status, 0);
+    assert.match(noClone.stderr, /--build needs a clone of the repository/);
+
+    await fs.writeFile(path.join(dir, "Dockerfile"), "FROM scratch\n");
+    const built = dryRun(dir, ["--build", "--stores", "chroma", "--models", "none"]);
+    assert.equal(built.env.get("RAGSTATION_IMAGE"), "ragstation:local");
+    assert.match(built.stdout, /^\+ docker build --network host --tag ragstation:local \.$/m);
+    assert.match(built.stdout, /^\+ docker compose pull --ignore-buildable$/m);
+    assert.doesNotMatch(built.stdout, /^\+ docker compose pull$/m);
+
+    await fs.writeFile(path.join(dir, ".env"), "RAGSTATION_IMAGE=ragstation:local\n");
+    const again = dryRun(dir, ["--stores", "chroma", "--models", "none"]);
+    assert.equal(again.env.get("RAGSTATION_IMAGE"), "ragstation:local");
+    assert.doesNotMatch(again.stdout, /docker build/);
+    assert.match(again.stdout, /^\+ docker compose pull --ignore-buildable$/m, "an image built here is not pulled");
+
+    await fs.writeFile(path.join(dir, ".env"), "RAGSTATION_IMAGE=ghcr.io/kmkarakaya/ragstation:0.2.1\n");
+    const pinned = dryRun(dir, ["--stores", "chroma", "--models", "none"]);
+    assert.equal(pinned.env.get("RAGSTATION_IMAGE"), "ghcr.io/kmkarakaya/ragstation:0.2.1");
+    assert.match(pinned.stdout, /^\+ docker compose pull$/m);
   });
 
   it("refuses unknown databases, models and options", async () => {
@@ -187,6 +245,134 @@ describe("install.sh (dry run)", { skip: hasBash ? false : "bash is not availabl
   });
 });
 
+/**
+ * A real run needs Docker. These stand-ins for `docker` and `curl` answer what install.sh asks (the Compose version,
+ * the TLS check, /health), so everything around them is the real script: the .env it writes and what it says.
+ */
+async function makeStandIns(dir: string, tlsAnswers: string[]): Promise<NodeJS.ProcessEnv> {
+  const bin = path.join(dir, "stand-ins");
+  await fs.mkdir(bin);
+  await fs.writeFile(path.join(dir, "tls-answers"), `${tlsAnswers.join("\n")}\n`);
+  await fs.writeFile(path.join(bin, "docker"), [
+    "#!/bin/sh",
+    `echo "$*" >> "${dir}/docker-calls"`,
+    'case "$*" in',
+    '  "compose version --short") echo 2.29.1 ;;',
+    `  "compose run "*) head -n 1 "${dir}/tls-answers"; sed -i.old 1d "${dir}/tls-answers" ;;`,
+    "esac",
+    "exit 0",
+    "",
+  ].join("\n"), { mode: 0o755 });
+  // curl: /health answers, and a download (-o FILE) writes that file.
+  await fs.writeFile(path.join(bin, "curl"), [
+    "#!/bin/sh",
+    `echo "$*" >> "${dir}/curl-calls"`,
+    'out=""',
+    'while [ $# -gt 0 ]; do',
+    '  if [ "$1" = -o ]; then out=$2; shift; fi',
+    "  shift",
+    "done",
+    'if [ -n "$out" ] && [ "$out" != /dev/null ]; then echo data > "$out"; fi',
+    "exit 0",
+    "",
+  ].join("\n"), { mode: 0o755 });
+  return { ...process.env, PATH: `${bin}${path.delimiter}${process.env.PATH ?? ""}` };
+}
+
+/** The places install.sh looks for this computer's CA bundle (Linux). */
+const hostBundle = process.platform === "linux"
+  ? [
+    "/etc/ssl/certs/ca-certificates.crt",
+    "/etc/pki/tls/certs/ca-bundle.crt",
+    "/etc/ssl/ca-bundle.pem",
+    "/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem",
+    "/etc/ssl/cert.pem",
+  ].find((file) => fsSync.existsSync(file) && fsSync.statSync(file).size > 0)
+  : undefined;
+
+describe("install.sh (a real run with stand-ins for docker and curl)", { skip: hasBash && process.platform !== "win32" ? false : "needs bash" }, () => {
+  it("writes .env for its owner only, keeps the user's lines and backs the old file up", async () => {
+    const dir = await makeFolder();
+    const env = await makeStandIns(dir, ["ok"]);
+    const before = "# mine\nBACKEND_HOST_PORT=3020\nMY_OWN=1 # stays\n";
+    await fs.writeFile(path.join(dir, ".env"), before);
+    await fs.chmod(path.join(dir, ".env"), 0o644);
+    const result = install(dir, ["--yes", "--stores", "chroma,pgvector", "--models", "none"], "", env);
+    assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
+
+    const written = await fs.readFile(path.join(dir, ".env"), "utf8");
+    assert.ok(written.startsWith(before), written);
+    assert.match(written, /^RAG_VECTOR_STORES=chroma,pgvector$/m);
+    assert.match(written, /^PGVECTOR_PASSWORD=[0-9a-f]{32}$/m);
+    assert.equal((await fs.stat(path.join(dir, ".env"))).mode & 0o777, 0o600, ".env holds the database password");
+    assert.equal(await fs.readFile(path.join(dir, ".env.bak"), "utf8"), before);
+    assert.equal((await fs.stat(path.join(dir, ".env.bak"))).mode & 0o777, 0o600);
+    assert.doesNotMatch(result.stdout + result.stderr, /[0-9a-f]{32}/, "the password is not printed");
+    assert.match(result.stdout, /RAGStation is running\. Vector databases: chroma, pgvector\./);
+    assert.match(result.stdout, /http:\/\/localhost:3020\/admin/);
+  });
+
+  it("downloads the files of a chosen built-in model into ./models, once, and nothing for a model that was not chosen", async () => {
+    const dir = await makeFolder();
+    const env = await makeStandIns(dir, ["ok", "ok", "ok"]);
+    const downloads = () => fsSync.readFileSync(path.join(dir, "curl-calls"), "utf8").split("\n").filter((line) => line.includes("/resolve/main/"));
+
+    const none = install(dir, ["--yes", "--stores", "chroma", "--models", "none"], "", env);
+    assert.equal(none.status, 0, `${none.stdout}\n${none.stderr}`);
+    assert.deepEqual(await fs.readdir(path.join(dir, "models")), []);
+    assert.deepEqual(downloads(), []);
+
+    const first = install(dir, ["--yes", "--stores", "chroma", "--models", "1"], "", env);
+    assert.equal(first.status, 0, `${first.stdout}\n${first.stderr}`);
+    const modelDir = path.join(dir, "models/onnx-community/embeddinggemma-2-ONNX");
+    for (const file of BUILTIN_FILES) assert.equal(await fs.readFile(path.join(modelDir, file), "utf8"), "data\n", file);
+    assert.deepEqual((await fs.readdir(modelDir, { recursive: true })).filter((name) => name.endsWith(".part")), [], "no unfinished file is left");
+    assert.deepEqual(downloads().map((line) => line.split(" ").pop()), BUILTIN_FILES.map((file) => `https://huggingface.co/onnx-community/embeddinggemma-2-ONNX/resolve/main/${file}`));
+
+    const second = install(dir, ["--yes", "--stores", "chroma", "--models", "1"], "", env);
+    assert.equal(second.status, 0, `${second.stdout}\n${second.stderr}`);
+    assert.equal(downloads().length, BUILTIN_FILES.length, "files that are there are not downloaded again");
+  });
+
+  it("takes one untrusted certificate as TLS inspection and turns the CA bundle on", { skip: hostBundle ? false : "no CA bundle in a known place" }, async () => {
+    const dir = await makeFolder();
+    const env = await makeStandIns(dir, ["tls SELF_SIGNED_CERT_IN_CHAIN us.aws.cdn.hf.co", "ok"]);
+    const result = install(dir, ["--yes", "--stores", "chroma", "--models", "2", "--ollama", "docker"], "", env);
+    assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
+    assert.match(result.stdout, /TLS inspection found: a container does not trust the certificate of us\.aws\.cdn\.hf\.co \(SELF_SIGNED_CERT_IN_CHAIN\)/);
+    assert.match(result.stdout, /Containers trust it now/);
+
+    const written = await fs.readFile(path.join(dir, ".env"), "utf8");
+    assert.ok(written.includes(`\nEXTRA_CA_CERTS=${hostBundle}\n`), written);
+    assert.match(written, /^COMPOSE_FILE=docker-compose\.yml:docker-compose\.ca\.yml$/m);
+    // Asked: the Hugging Face API, a model file (its redirect leads to the CDN) and, for Ollama models, its registry.
+    const calls = await fs.readFile(path.join(dir, "docker-calls"), "utf8");
+    assert.match(calls, /^\}\)\(\); https:\/\/huggingface\.co\/api\/models\?limit=1 https:\/\/huggingface\.co\/onnx-community\/embeddinggemma-2-ONNX\/resolve\/main\/onnx\/model_quantized\.onnx https:\/\/registry\.ollama\.ai\/v2\/$/m);
+  });
+
+  it("reports the backend that does not answer instead of saying that it runs", async () => {
+    const dir = await makeFolder();
+    const env = await makeStandIns(dir, ["ok"]);
+    // curl fails: /health never answers. `sleep` is replaced so the three minutes pass at once.
+    await fs.writeFile(path.join(dir, "stand-ins", "curl"), "#!/bin/sh\nexit 7\n", { mode: 0o755 });
+    await fs.writeFile(path.join(dir, "stand-ins", "sleep"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    const result = install(dir, ["--yes", "--no-ca", "--stores", "chroma", "--models", "none"], "", env);
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /the backend does not answer on http:\/\/localhost:3010/);
+    assert.doesNotMatch(result.stdout, /RAGStation is running/);
+  });
+});
+
+describe("the TLS check of install.sh", () => {
+  it("is JavaScript that Node runs, and says when nothing answers", () => {
+    const script = fsSync.readFileSync(path.join(root, "install.sh"), "utf8");
+    const js = /\ntls_check_js\(\) \{\n {2}cat <<'EOF'\n([\s\S]*?)\nEOF\n/.exec(script)?.[1];
+    assert.ok(js, "tls_check_js is a here-document");
+    const result = spawnSync(process.execPath, ["-e", js, "https://127.0.0.1:1/"], { encoding: "utf8" });
+    assert.equal(result.stdout.trim(), "net ECONNREFUSED", result.stderr);
+  });
+});
+
 describe("docker-compose files", () => {
   it("has one profile per database with a container, and Chroma without a profile", async () => {
     const compose = await fs.readFile(path.join(root, "docker-compose.yml"), "utf8");
@@ -197,15 +383,22 @@ describe("docker-compose files", () => {
     assert.doesNotMatch(chroma, /profiles:/);
     assert.match(chroma, /replicas: \$\{CHROMA_REPLICAS:-1\}/);
     assert.match(compose, /RAG_VECTOR_STORES: \$\{RAG_VECTOR_STORES:-\}/);
+    // The official image unless .env names another one (install.sh --build: ragstation:local).
+    assert.match(compose, /\n {4}image: \$\{RAGSTATION_IMAGE:-ghcr\.io\/kmkarakaya\/ragstation:latest\}\n/);
   });
 
   it("keeps the CA bundle in its own file", async () => {
     const compose = await fs.readFile(path.join(root, "docker-compose.yml"), "utf8");
     const ca = await fs.readFile(path.join(root, "docker-compose.ca.yml"), "utf8");
     const settings = compose.split("\n").filter((line) => !/^\s*#/.test(line)).join("\n");
-    assert.doesNotMatch(settings, /EXTRA_CA_CERTS|SSL_CERT_FILE/);
-    assert.match(ca, /NODE_EXTRA_CA_CERTS: \/etc\/ragstation\/ca-bundle\.pem/);
-    assert.match(ca, /SSL_CERT_FILE: \/etc\/ragstation\/ca-bundle\.pem/);
-    assert.match(ca, /\$\{EXTRA_CA_CERTS:\?/);
+    assert.doesNotMatch(settings, /EXTRA_CA_CERTS|SSL_CERT_FILE|SSL_CERT_DIR/);
+    // Both containers ADD the bundle to their own CA list. Ollama (Go) reads it from a folder of its own, named
+    // before the image's folder; SSL_CERT_FILE would replace the image's list, so an incomplete bundle would break it.
+    const caSettings = ca.split("\n").filter((line) => !/^\s*#/.test(line)).join("\n");
+    assert.match(caSettings, /NODE_EXTRA_CA_CERTS: \/etc\/ragstation\/ca-bundle\.pem\n/);
+    assert.match(caSettings, /SSL_CERT_DIR: \/etc\/ragstation\/ca:\/etc\/ssl\/certs\n/);
+    assert.doesNotMatch(caSettings, /SSL_CERT_FILE/);
+    assert.match(caSettings, /\$\{EXTRA_CA_CERTS:\?[^}]*\}:\/etc\/ragstation\/ca-bundle\.pem:ro\n/);
+    assert.match(caSettings, /\$\{EXTRA_CA_CERTS:\?[^}]*\}:\/etc\/ragstation\/ca\/extra-ca\.pem:ro\n/);
   });
 });

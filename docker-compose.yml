@@ -131,7 +131,9 @@ services:
     restart: unless-stopped
 
   backend:
-    image: ghcr.io/kmkarakaya/ragstation:latest
+    # The official image, unless RAGSTATION_IMAGE in .env names another one: `bash install.sh --build` builds this
+    # folder as ragstation:local and writes that name there, so a build of your own never carries the official name.
+    image: ${RAGSTATION_IMAGE:-ghcr.io/kmkarakaya/ragstation:latest}
     build: .
     ports:
       - "${BACKEND_HOST_PORT:-3010}:3010"

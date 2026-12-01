@@ -63,9 +63,9 @@ The guide below goes from the quickest start to the more advanced setups. Stop a
 - On Windows, pick the **AMD64** installer (also for Intel processors) unless your PC has an ARM processor; `$env:PROCESSOR_ARCHITECTURE` in PowerShell tells you which. Docker Desktop also needs hardware virtualization turned on in the BIOS/UEFI (Task Manager → Performance → CPU shows "Virtualization: Enabled").
 - Linux: install [Docker Engine](https://docs.docker.com/engine/install/) with the Compose plugin.
 
-Check it in a terminal: `docker --version` and `docker compose version` must both print a version.
+Check it in a terminal: `docker --version` and `docker compose version` must both print a version (Compose 2.20 or newer).
 
-macOS / Linux (Terminal): the installer asks which vector databases and embedding models you want (Enter = Chroma and the built-in model), starts only those, downloads the models and prints the setup code at the end.
+macOS / Linux (Terminal): the installer asks which vector databases and embedding models you want (Enter = Chroma and the built-in model), starts only those, downloads the models and prints the setup code at the end. It downloads nothing before you answered, and never a database image or a model you did not choose.
 
 ```bash
 mkdir ragstation && cd ragstation
@@ -111,7 +111,7 @@ Good to know:
 - Company network that inspects HTTPS (downloads fail with certificate errors)? The installer notices it and gives the containers your computer's CA bundle (`docker-compose.ca.yml`).
 - A new version is out? See [Update to a new version](#update-to-a-new-version) below.
 - Port already in use? Open the `.env` next to `docker-compose.yml` and set `BACKEND_HOST_PORT=3020` (and/or `CHROMA_HOST_PORT=8020`) and open that port instead. The startup log still prints `localhost:3010`, its port inside the container.
-- Prefer the source code? `git clone https://github.com/kmkarakaya/ragstation.git`, `cd ragstation`, `docker compose up -d` (or `bash install.sh`). `docker compose up -d --build` (or `bash install.sh --build`) builds the image from your working copy.
+- Prefer the source code? `git clone https://github.com/kmkarakaya/ragstation.git`, `cd ragstation`, `docker compose up -d` (or `bash install.sh`). `bash install.sh --build` builds the image from your working copy as `ragstation:local` and keeps that choice in `.env` (`RAGSTATION_IMAGE`); `docker compose up -d --build` builds it under the official name, as before.
 - Don't want the sample collection? Untick it on the setup page, delete it in the admin panel (it is not recreated), or put `RAG_SAMPLE_COLLECTION=false` in `.env` before the first start.
 
 ### Update to a new version
