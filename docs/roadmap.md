@@ -30,6 +30,7 @@ What we plan to build next, roughly in order of priority. There are no dates: a 
 Some things are left out on purpose:
 
 - **Conversation history in `/query`.** Each question is answered on its own; RAGStation keeps no conversations. An app that needs follow-up questions keeps the conversation itself and calls `/retrieve` with its own chat model.
+- **A system prompt chosen per request.** The character of a collection's chatbot is set by its admin (collection prompt, tenant default), never by a caller, so an access-key client cannot change what the model is told.
 - **Several organisations on one server.** One server is one organisation, and its admin is the server's owner. Run one server per organisation.
 - **Single sign-on, two-factor sign-in and password reset by e-mail.** Not for now. A lost password is reset on the server with `npm run admin:reset-password`.
 - **Changing the port or the Chroma address in the admin panel.** These are machine settings and stay in `.env` (see [configuration.md](configuration.md)).

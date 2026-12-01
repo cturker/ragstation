@@ -74,6 +74,7 @@ import { EMBEDDING_PROVIDERS } from "../embeddings/models.js";
 import { SERVICE_PRESETS } from "../providers/presets.js";
 import { describeRelease } from "../release.js";
 import { appVersion } from "../version.js";
+import { loadCollectionSystemPrompt, loadDefaultSystemPrompt, storedSystemPrompt } from "../systemPrompts.js";
 import { processStats } from "../observability/processStats.js";
 import { isActiveJob, summarizeJobProgress, type IndexJobProgressSummary } from "../indexing/jobProgress.js";
 
@@ -96,6 +97,7 @@ export function changedCollectionFields(before: RagCollection, after: RagCollect
   const fields: Array<keyof RagCollection> = [
     "displayName", "description", "status", "embeddingProvider", "embeddingModel", "embeddingServiceId",
     "distanceMetric", "chromaCollectionConfiguration", "chunkSize", "chunkOverlap", "retrievalK", "retrievalDistanceThreshold",
+    "systemPrompt",
   ];
   return fields.filter((field) => JSON.stringify(before[field] ?? null) !== JSON.stringify(after[field] ?? null));
 }
@@ -606,6 +608,21 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
   }
 
   /**
+   * A collection for the admin API: with the prompt it answers with and where that comes from (its own, the
+   * tenant's default or the built-in one), so the panel never works the chain out itself.
+   */
+  async function withSystemPrompt(context: RequestContext, collection: RagCollection) {
+    const resolved = await loadCollectionSystemPrompt(deps.registry, context, collection);
+    return { ...collection, effectiveSystemPrompt: resolved.text, systemPromptSource: resolved.source };
+  }
+
+  /** A prompt equal to the default it would follow is stored as null, so it keeps following that default live. */
+  async function storedCollectionSystemPrompt(context: RequestContext, prompt: string | null | undefined) {
+    if (prompt === undefined) return undefined;
+    return storedSystemPrompt(prompt, (await loadDefaultSystemPrompt(deps.registry, context)).text);
+  }
+
+  /**
    * Checks an update's embedding service like a create: a given id must exist for the tenant and only goes with
    * openai-compatible. Switching a collection to openai-compatible without an id picks the default the same way
    * a create does, so PATCH and POST never disagree.
@@ -649,6 +666,7 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
       const context = res.locals.requestContext as RequestContext;
 
       const input: CreateCollectionInput = buildCreateCollectionInput(parsed.data, runtimeConfig);
+      input.systemPrompt = (await storedCollectionSystemPrompt(context, parsed.data.systemPrompt)) ?? undefined;
       assertChunkSettings(input);
       const provider = input.embeddingProvider ?? defaultEmbeddingTarget().provider;
       input.embeddingServiceId = (await chooseEmbeddingService(context, provider, parsed.data.embeddingServiceId, "create")) ?? undefined;
@@ -805,7 +823,7 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
       const collectionId = req.params.collectionId as string;
       const context = res.locals.requestContext as RequestContext;
       const collection = await requireVisibleCollection(context, collectionId);
-      res.json({ collection });
+      res.json({ collection: await withSystemPrompt(context, collection) });
     } catch (error) {
       next(error);
     }
@@ -945,11 +963,14 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
         chunkSize: parsed.data.chunkSize ?? existing.chunkSize,
         chunkOverlap: parsed.data.chunkOverlap ?? existing.chunkOverlap,
       });
-      const patch = await withUpdateEmbeddingService(context, existing, parsed.data);
+      const patch = await withUpdateEmbeddingService(context, existing, {
+        ...parsed.data,
+        systemPrompt: await storedCollectionSystemPrompt(context, parsed.data.systemPrompt),
+      });
       const collection = await deps.registry!.updateCollection(context, collectionId, patch);
       // The audit log names the settings that changed (not their values).
       res.locals.auditDetails = { changedFields: changedCollectionFields(existing, collection) };
-      res.json({ collection });
+      res.json({ collection: await withSystemPrompt(context, collection) });
     } catch (error) {
       next(error);
     }

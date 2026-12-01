@@ -4,6 +4,15 @@ What each release changed. The Docker image `ghcr.io/kmkarakaya/ragstation:lates
 
 Before 1.0, a release may change the API or settings in ways that need action; its notes then say what to do (for example re-index a collection).
 
+## Unreleased
+
+Each collection can have its own chatbot character.
+
+- **System prompt per collection.** An operator or admin sets a system prompt for answers (`/query`) on the collection page, in the new **Chatbot** tab: role, tone, length, format, language and extra rules, up to 8000 characters. Over the API: `systemPrompt` on `POST`/`PATCH /v1/admin/collections` and their validate routes. The collection detail returns `systemPrompt`, `effectiveSystemPrompt` and `systemPromptSource`.
+- **Default prompt for the tenant.** Admins set it in the Chat services view (**Default system prompt**, with *Restore RAGStation default*), or with `GET`/`PUT`/`DELETE /v1/admin/chat-settings/system-prompt`. A collection answers with its own prompt, else this default, else RAGStation's built-in prompt, and a collection without its own prompt follows the default live.
+- **No re-index, and the context stays.** A change applies on the next query. The server always appends the retrieved passages after the prompt, so a prompt cannot leave them out. A custom prompt that drops the no-answer signal (`__NO_ANSWER_FROM_CONTEXT__`) still works, but then a "no answer" is not detected.
+- **Admin only.** The public API never shows the prompt and has no per-request prompt. Changes are audited (`chat_system_prompt_update`, `chat_system_prompt_reset`; for a collection, `systemPrompt` among the changed fields); the text is never logged.
+
 ## 0.2.1 (2026-11-30)
 
 The admin panel shows the version and tells admins when a newer one is out.

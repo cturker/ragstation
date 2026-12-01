@@ -224,8 +224,12 @@ export function getHttpOperationTarget(req: Request): { operation: string; colle
     return { operation: "chat_service_update" };
   }
 
-  if (req.method === "PUT" && /^\/v1\/admin\/chat-settings$/.test(req.path)) {
+  if (req.method === "PUT" && /^\/v1\/admin\/chat-settings\/?$/.test(req.path)) {
     return { operation: "chat_settings_update" };
+  }
+
+  if (req.method === "PUT" && /^\/v1\/admin\/chat-settings\/system-prompt\/?$/.test(req.path)) {
+    return { operation: "chat_system_prompt_update" };
   }
 
   if (req.method === "PATCH" && /^\/v1\/admin\/users\/[^/]+$/.test(req.path)) {
@@ -249,8 +253,12 @@ export function getHttpOperationTarget(req: Request): { operation: string; colle
       return { operation: "chat_service_delete" };
     }
 
-    if (/^\/v1\/admin\/chat-settings$/.test(req.path)) {
+    if (/^\/v1\/admin\/chat-settings\/?$/.test(req.path)) {
       return { operation: "chat_settings_reset" };
+    }
+
+    if (/^\/v1\/admin\/chat-settings\/system-prompt\/?$/.test(req.path)) {
+      return { operation: "chat_system_prompt_reset" };
     }
 
     if (/^\/v1\/admin\/access-keys\/[^/]+$/.test(req.path)) {

@@ -14,6 +14,13 @@ import { HttpError } from "./errors.js";
 import type { RequestContext } from "./requestContext.js";
 import { registerServiceConnectionRoutes, type ServiceKind } from "./serviceRoutes.js";
 import { forgetGenerationLimit, setGenerationLimit } from "../rag.js";
+import {
+  BUILTIN_SYSTEM_PROMPT,
+  MAX_SYSTEM_PROMPT_CHARS,
+  NO_ANSWER_SIGNAL,
+  resolveDefaultSystemPrompt,
+  storedSystemPrompt,
+} from "../systemPrompts.js";
 
 /**
  * Chat services (/v1/admin/chat-services) and the tenant's chat choice (/v1/admin/chat-settings): which chat
@@ -34,6 +41,10 @@ const chatSettingsSchema = z.object({
   /** A chat service id (added in the admin panel or with POST /v1/admin/chat-services). */
   serviceId: z.string().trim().min(1),
   model: z.string().trim().min(1).max(200),
+}).strict();
+
+const systemPromptSchema = z.object({
+  systemPrompt: z.string().trim().min(1).max(MAX_SYSTEM_PROMPT_CHARS),
 }).strict();
 
 export function registerChatRoutes(
@@ -194,6 +205,64 @@ export function registerChatRoutes(
       const context = res.locals.requestContext as RequestContext;
       await registry.clearChatSettings(context);
       res.json({ settings: (await describeSettings(context)).settings });
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  /** The tenant's default system prompt (the one collections without their own follow), with what an editor needs. */
+  async function describeSystemPrompt(context: RequestContext) {
+    const stored = await registry.getChatSystemPrompt(context);
+    const resolved = resolveDefaultSystemPrompt(stored?.prompt);
+    return {
+      systemPrompt: resolved.text,
+      source: resolved.source as "tenant" | "builtin",
+      builtinDefault: BUILTIN_SYSTEM_PROMPT,
+      noAnswerSignal: NO_ANSWER_SIGNAL,
+      maxLength: MAX_SYSTEM_PROMPT_CHARS,
+      updatedBy: stored?.updatedBy ?? null,
+      updatedAt: stored?.updatedAt ?? null,
+    };
+  }
+
+  router.get("/chat-settings/system-prompt", ...options.middleware, async (_req, res, next) => {
+    try {
+      res.json(await describeSystemPrompt(res.locals.requestContext as RequestContext));
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  router.put("/chat-settings/system-prompt", ...options.middleware, async (req, res, next) => {
+    try {
+      const parsed = systemPromptSchema.safeParse(req.body);
+      if (!parsed.success) {
+        throw new HttpError(
+          400,
+          "INVALID_REQUEST_BODY",
+          `Send { systemPrompt }: 1 to ${MAX_SYSTEM_PROMPT_CHARS} characters.`,
+          { issues: parsed.error.issues },
+        );
+      }
+      const context = res.locals.requestContext as RequestContext;
+      // The built-in text itself is not stored: the tenant keeps following the built-in prompt.
+      const text = storedSystemPrompt(parsed.data.systemPrompt, BUILTIN_SYSTEM_PROMPT);
+      if (text === null) {
+        await registry.clearChatSystemPrompt(context);
+      } else {
+        await registry.setChatSystemPrompt(context, text);
+      }
+      res.json(await describeSystemPrompt(context));
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  router.delete("/chat-settings/system-prompt", ...options.middleware, async (_req, res, next) => {
+    try {
+      const context = res.locals.requestContext as RequestContext;
+      await registry.clearChatSystemPrompt(context);
+      res.json(await describeSystemPrompt(context));
     } catch (error) {
       next(error);
     }

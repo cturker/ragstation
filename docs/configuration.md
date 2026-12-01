@@ -51,7 +51,7 @@ API: `GET /v1/admin/settings` and `PUT /v1/admin/settings`, see [admin_api_endpo
 | New collections | Distance metric (`distanceMetric`) | `l2` | `l2`, `cosine` or `ip`; fixed for a collection's index |
 | Answers | Temperature (`temperature`) | empty | 0 to 2; empty = the model's default |
 | Answers | Longest answer (`maxTokens`) | empty | 1 to 1000000; empty = the model's default |
-| Answers | Most passage tokens sent (`maxContextTokens`) | empty | 100 to 10000000; empty = all retrieved passages |
+| Answers | Most passage tokens sent (`maxContextTokens`) | empty | 100 to 10000000; empty = all retrieved passages; the system prompt counts against it, so a long prompt leaves room for fewer passages |
 | Housekeeping | Keep replaced indexes (`retiredIndexRetentionMinutes`) | 60 minutes | 5 to 10080. After a re-index the old index is kept this long, then deleted |
 | Housekeeping | Keep log entries (`logRetentionDays`) | empty | 1 to 3650; older operational and audit log entries are deleted daily. Empty = keep all |
 | Housekeeping | Check for new versions (`checkForUpdates`) | **on** | Admins see in the panel when a newer RAGStation release is available. The admin's browser asks GitHub's public releases API (once per page load); the server sends nothing. Off: the panel does not ask |

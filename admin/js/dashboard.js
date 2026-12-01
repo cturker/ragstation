@@ -6,7 +6,9 @@ import { applyRoute, leaveLoginAddress, recordRoute } from "./router.js";
 import { loadServerInfo } from "./serverInfo.js";
 import { elements, state } from "./state.js";
 import { closeAuditPickers, loadAuditLog, loadAuditOperations, renderAuditFilterControls } from "./views/audit.js";
-import { emptyChatSettingsState, loadChatServicesView, loadChatSettings } from "./views/chatSettings.js";
+import { emptyChatSettingsState, loadChatServicesView, loadChatSettings, resetDefaultPromptCard } from "./views/chatSettings.js";
+import { resetChatbotTab } from "./views/chatbot.js";
+import { emptyDefaultPromptState } from "./views/promptEditor.js";
 import { loadCollections } from "./views/collections.js";
 import { loadCollectionFiles } from "./views/documents.js";
 import { emptyModelDiscovery, loadConfigDefaults, loadModelDiscovery } from "./views/editor.js";
@@ -88,6 +90,9 @@ export function resetDashboardState() {
     state.embeddingServices = emptyEmbeddingServicesState();
     state.chatServices = emptyServiceViewState();
     state.chatSettings = emptyChatSettingsState();
+    state.defaultPrompt = emptyDefaultPromptState();
+    resetDefaultPromptCard();
+    resetChatbotTab();
     state.users = emptyUsersState();
     state.settings = emptySettingsState();
     Object.values(SERVICE_VIEWS).forEach((view) => {

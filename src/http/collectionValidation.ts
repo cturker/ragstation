@@ -168,6 +168,7 @@ export function buildCreateCollectionInput(
     displayName: input.displayName as string,
     description: input.description,
     embeddingServiceId: input.embeddingServiceId,
+    systemPrompt: input.systemPrompt,
     distanceMetric: input.distanceMetric ?? runtimeConfig.collectionDefaults.distanceMetric,
     chunkSize: input.chunkSize ?? runtimeConfig.collectionDefaults.chunkSize,
     chunkOverlap: input.chunkOverlap ?? runtimeConfig.collectionDefaults.chunkOverlap,

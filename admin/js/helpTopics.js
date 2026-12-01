@@ -22,7 +22,7 @@ export const HELP_TOPICS = {
         collections: { label: "Collections", path: "README.md#level-2--search-your-own-documents" },
         jobs: { label: "Jobs", path: "docs/admin_api_endpoints.md#job-endpoints" },
         "embedding-services": { label: "Embedding services", path: "README.md#level-5--choose-the-embedding-model" },
-        "chat-services": { label: "Chat services", path: "README.md#level-4--get-written-answers-optional" },
+        "chat-services": { label: "Chat services and default prompt", path: "README.md#level-4--get-written-answers-optional" },
         audit: { label: "Audit log", path: "docs/admin_api_endpoints.md#get-v1adminaudit-log" },
         users: { label: "Users", path: "docs/admin_auth.md" },
         settings: { label: "Settings", path: "docs/configuration.md" },
@@ -34,6 +34,7 @@ export const HELP_TOPICS = {
         files: { label: "Documents", path: "README.md#level-2--search-your-own-documents" },
         playground: { label: "Playground", path: "docs/user_api_endpoints.md#post-v1ragcollectionscollectionidretrieve" },
         use: { label: "Use in your app", path: "README.md#put-a-collection-into-an-app-or-a-website" },
+        chatbot: { label: "Chatbot prompt", path: "docs/admin_api_endpoints.md#the-system-prompt-of-answers" },
         editor: { label: "Collection settings", path: "docs/admin_api_endpoints.md#immediate-vs-reindex-bound-fields" },
     },
 };

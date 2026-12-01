@@ -27,6 +27,7 @@ import type {
   CreateIndexJobEventInput,
   CreateCollectionInput,
   ChatSettings,
+  ChatSystemPrompt,
   CreateServiceConnectionInput,
   ServiceConnection,
   UpdateServiceConnectionPatch,
@@ -65,6 +66,7 @@ type CollectionRow = {
   tenant_id: string;
   display_name: string;
   description: string | null;
+  system_prompt: string | null;
   status: CollectionStatus;
   active_physical_collection: string | null;
   active_version: string | null;
@@ -162,6 +164,13 @@ type AdminUserRow = {
   updated_at: string;
 };
 
+type ChatSystemPromptRow = {
+  tenant_id: string;
+  prompt: string;
+  updated_by: string;
+  updated_at: string;
+};
+
 type ChatSettingsRow = {
   tenant_id: string;
   service_id: string;
@@ -256,6 +265,7 @@ function initializeSchema(db: SqliteDatabase): void {
       tenant_id TEXT NOT NULL,
       display_name TEXT NOT NULL,
       description TEXT,
+      system_prompt TEXT,
       status TEXT NOT NULL,
       active_physical_collection TEXT,
       active_version TEXT,
@@ -385,6 +395,13 @@ function initializeSchema(db: SqliteDatabase): void {
       updated_at TEXT NOT NULL
     );
 
+    CREATE TABLE IF NOT EXISTS chat_system_prompts (
+      tenant_id TEXT PRIMARY KEY,
+      prompt TEXT NOT NULL,
+      updated_by TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
     CREATE TABLE IF NOT EXISTS server_settings (
       key TEXT PRIMARY KEY,
       value TEXT NOT NULL,
@@ -465,6 +482,8 @@ function initializeSchema(db: SqliteDatabase): void {
  * (the Ozelge era) were dropped; such a registry is recreated (delete data/registry.sqlite).
  */
 function migrateSchema(db: SqliteDatabase): void {
+  // A collection's own system prompt for answers.
+  ensureColumn(db, "collections", "system_prompt", "TEXT");
   // Incremental re-index (mode, full rebuild reason, reuse counts).
   ensureColumn(db, "index_jobs", "requested_mode", "TEXT NOT NULL DEFAULT 'auto'");
   ensureColumn(db, "index_jobs", "index_mode", "TEXT");
@@ -709,6 +728,34 @@ class SqliteCollectionRegistry implements CollectionRegistry, AdminUserStore, Se
 
   async clearChatSettings(context: RequestContext): Promise<void> {
     this.db.prepare("DELETE FROM chat_settings WHERE tenant_id = ?").run(context.tenantId);
+  }
+
+  async getChatSystemPrompt(context: RequestContext): Promise<ChatSystemPrompt | null> {
+    const row = this.db
+      .prepare("SELECT * FROM chat_system_prompts WHERE tenant_id = ?")
+      .get(context.tenantId) as ChatSystemPromptRow | undefined;
+    return row ? mapChatSystemPromptRow(row) : null;
+  }
+
+  async setChatSystemPrompt(context: RequestContext, prompt: string): Promise<ChatSystemPrompt> {
+    this.db.prepare(`
+      INSERT INTO chat_system_prompts (tenant_id, prompt, updated_by, updated_at)
+      VALUES (@tenantId, @prompt, @updatedBy, @updatedAt)
+      ON CONFLICT(tenant_id) DO UPDATE SET
+        prompt = excluded.prompt,
+        updated_by = excluded.updated_by,
+        updated_at = excluded.updated_at
+    `).run({
+      tenantId: context.tenantId,
+      prompt,
+      updatedBy: context.userId,
+      updatedAt: new Date().toISOString(),
+    });
+    return (await this.getChatSystemPrompt(context))!;
+  }
+
+  async clearChatSystemPrompt(context: RequestContext): Promise<void> {
+    this.db.prepare("DELETE FROM chat_system_prompts WHERE tenant_id = ?").run(context.tenantId);
   }
 
   async listAccessKeys(context: RequestContext, collectionId: string): Promise<AccessKey[]> {
@@ -1332,6 +1379,7 @@ class SqliteCollectionRegistry implements CollectionRegistry, AdminUserStore, Se
         tenant_id,
         display_name,
         description,
+        system_prompt,
         status,
         embedding_provider,
         embedding_model,
@@ -1350,6 +1398,7 @@ class SqliteCollectionRegistry implements CollectionRegistry, AdminUserStore, Se
         @tenantId,
         @displayName,
         @description,
+        @systemPrompt,
         'creating',
         @embeddingProvider,
         @embeddingModel,
@@ -1369,6 +1418,7 @@ class SqliteCollectionRegistry implements CollectionRegistry, AdminUserStore, Se
       tenantId: context.tenantId,
       displayName: input.displayName,
       description: input.description ?? null,
+      systemPrompt: input.systemPrompt ?? null,
       embeddingProvider: input.embeddingProvider ?? "builtin",
       embeddingModel: input.embeddingModel,
       embeddingServiceId: input.embeddingProvider === "openai-compatible" ? input.embeddingServiceId ?? null : null,
@@ -1416,6 +1466,7 @@ class SqliteCollectionRegistry implements CollectionRegistry, AdminUserStore, Se
 
     addPatch("displayName", "display_name", patch.displayName, updates, values);
     addNullablePatch("description", "description", patch.description, updates, values);
+    addNullablePatch("systemPrompt", "system_prompt", patch.systemPrompt, updates, values);
     addPatch("status", "status", patch.status, updates, values);
     addPatch("embeddingProvider", "embedding_provider", patch.embeddingProvider, updates, values);
     addPatch("embeddingModel", "embedding_model", patch.embeddingModel, updates, values);
@@ -2539,6 +2590,7 @@ function mapCollectionRow(row: CollectionRow): RagCollection {
     tenantId: row.tenant_id,
     displayName: row.display_name,
     description: row.description ?? undefined,
+    systemPrompt: row.system_prompt ?? undefined,
     status: row.status,
     activePhysicalCollection: row.active_physical_collection ?? undefined,
     activeVersion: row.active_version ?? undefined,
@@ -2625,6 +2677,15 @@ function mapAdminUserRow(row: AdminUserRow): AdminUser {
     credentialEpoch: row.credential_epoch,
     createdAt: row.created_at,
     createdBy: row.created_by,
+    updatedAt: row.updated_at,
+  };
+}
+
+function mapChatSystemPromptRow(row: ChatSystemPromptRow): ChatSystemPrompt {
+  return {
+    tenantId: row.tenant_id,
+    prompt: row.prompt,
+    updatedBy: row.updated_by,
     updatedAt: row.updated_at,
   };
 }

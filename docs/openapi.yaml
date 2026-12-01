@@ -2003,6 +2003,90 @@ paths:
           $ref: "#/components/responses/ApiError"
         "403":
           $ref: "#/components/responses/ApiError"
+  /v1/admin/chat-settings/system-prompt:
+    get:
+      tags: [Admin Chat Services]
+      operationId: getChatSystemPrompt
+      summary: The tenant's default system prompt for answers (any signed-in user)
+      description: >-
+        The prompt every collection without its own prompt answers with: the tenant's saved default, else
+        RAGStation's built-in prompt. Also returns the built-in text, the no-answer signal and the length limit,
+        for an editor.
+      security:
+        - AdminSessionCookie: []
+      parameters:
+        - $ref: "#/components/parameters/XTenantId"
+        - $ref: "#/components/parameters/XUserId"
+        - $ref: "#/components/parameters/XRequestId"
+      responses:
+        "200":
+          description: The effective default prompt
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ChatSystemPrompt"
+        "401":
+          $ref: "#/components/responses/ApiError"
+        "403":
+          $ref: "#/components/responses/ApiError"
+    put:
+      tags: [Admin Chat Services]
+      operationId: setChatSystemPrompt
+      summary: Set the tenant's default system prompt (admin; takes effect at once, no re-index)
+      description: >-
+        Needs manageChatServices. The text is trimmed (1 to 8000 characters). Text equal to the built-in prompt is
+        not stored: the tenant follows the built-in prompt again (source builtin). Collections without their own
+        prompt follow the change on their next query. Audited as chat_system_prompt_update (the text is never
+        logged).
+      security:
+        - AdminSessionCookie: []
+      parameters:
+        - $ref: "#/components/parameters/XTenantId"
+        - $ref: "#/components/parameters/XUserId"
+        - $ref: "#/components/parameters/XRequestId"
+        - $ref: "#/components/parameters/XAdminActionToken"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ChatSystemPromptRequest"
+      responses:
+        "200":
+          description: Saved
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ChatSystemPrompt"
+        "400":
+          $ref: "#/components/responses/ApiError"
+        "401":
+          $ref: "#/components/responses/ApiError"
+        "403":
+          $ref: "#/components/responses/ApiError"
+    delete:
+      tags: [Admin Chat Services]
+      operationId: resetChatSystemPrompt
+      summary: Restore RAGStation's built-in prompt as the tenant default
+      description: Needs manageChatServices. Audited as chat_system_prompt_reset. Turning answers off does not remove the default prompt.
+      security:
+        - AdminSessionCookie: []
+      parameters:
+        - $ref: "#/components/parameters/XTenantId"
+        - $ref: "#/components/parameters/XUserId"
+        - $ref: "#/components/parameters/XRequestId"
+        - $ref: "#/components/parameters/XAdminActionToken"
+      responses:
+        "200":
+          description: The effective default prompt after the reset (source builtin)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ChatSystemPrompt"
+        "401":
+          $ref: "#/components/responses/ApiError"
+        "403":
+          $ref: "#/components/responses/ApiError"
   /v1/admin/audit-log/operations:
     get:
       tags: [Admin Audit]
@@ -3819,6 +3903,13 @@ components:
             With the builtin provider (the default) and no model, the default built-in model is used;
             openai-compatible without a model is rejected with 422 UNAVAILABLE_MODEL (an explicit model is
             required).
+        systemPrompt:
+          type: string
+          minLength: 1
+          maxLength: 8000
+          description: >-
+            The collection's own system prompt for answers (/query); trimmed. Omitted, or equal to the default it
+            would follow: the collection follows the tenant's default prompt (else the built-in one) live.
     UpdateCollectionRequest:
       type: object
       additionalProperties: false
@@ -3858,6 +3949,13 @@ components:
           type: string
           minLength: 1
           description: Reindex-bound; live reads keep the active embedding until a reindex succeeds.
+        systemPrompt:
+          type: [string, "null"]
+          minLength: 1
+          maxLength: 8000
+          description: >-
+            The collection's own system prompt for answers (/query); trimmed. null (or text equal to the default
+            it would follow): back to the default, followed live. Applies at once; no re-index.
     CollectionSummary:
       type: object
       required: [id, displayName, status]
@@ -3938,6 +4036,16 @@ components:
           type: integer
         retrievalDistanceThreshold:
           type: number
+        systemPrompt:
+          type: string
+          description: The collection's own system prompt. Absent when it follows the default. Admin routes only; the public API never returns it.
+        effectiveSystemPrompt:
+          type: string
+          description: The prompt /query answers with (own, else the tenant's default, else the built-in one). Admin routes only.
+        systemPromptSource:
+          type: string
+          enum: [collection, tenant, builtin]
+          description: Where effectiveSystemPrompt comes from.
         activeEmbeddingProvider:
           allOf:
             - $ref: "#/components/schemas/EmbeddingProvider"
@@ -4849,6 +4957,42 @@ components:
           format: date-time
         updatedBy:
           type: [string, "null"]
+    ChatSystemPromptRequest:
+      type: object
+      additionalProperties: false
+      required: [systemPrompt]
+      properties:
+        systemPrompt:
+          type: string
+          minLength: 1
+          maxLength: 8000
+          description: Trimmed before it is checked and stored.
+    ChatSystemPrompt:
+      type: object
+      required: [systemPrompt, source, builtinDefault, noAnswerSignal, maxLength, updatedBy, updatedAt]
+      properties:
+        systemPrompt:
+          type: string
+          description: The effective default prompt (the tenant's saved text, else the built-in one).
+        source:
+          type: string
+          enum: [tenant, builtin]
+        builtinDefault:
+          type: string
+          description: RAGStation's built-in prompt, for "restore default" in an editor.
+        noAnswerSignal:
+          type: string
+          description: >-
+            The token (__NO_ANSWER_FROM_CONTEXT__) a prompt asks the model to answer with when the context is not
+            enough. A prompt without it is accepted, but then a "no answer" cannot be detected.
+        maxLength:
+          type: integer
+          description: Longest allowed prompt, in characters (8000).
+        updatedBy:
+          type: [string, "null"]
+        updatedAt:
+          type: [string, "null"]
+          format: date-time
     ChatSettingsUpdateResponse:
       type: object
       required: [settings, warnings]
