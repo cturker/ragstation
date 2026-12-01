@@ -142,7 +142,7 @@ services:
       RAG_PGVECTOR_URL: postgres://ragstation:${PGVECTOR_PASSWORD:-}@pgvector:5432/ragstation
       RAG_WEAVIATE_URL: http://weaviate:8080
       RAG_WEAVIATE_GRPC_URL: weaviate:50051
-      RAG_MILVUS_URL: http://milvus:19530
+      RAG_MILVUS_ADDRESS: milvus:19530
       RAG_LANCEDB_DIR: /app/data/lancedb
       # The Ollama install.sh set up: http://ollama:11434/v1 (the service above) or
       # http://host.docker.internal:11434/v1 (on this computer). Empty = none.
