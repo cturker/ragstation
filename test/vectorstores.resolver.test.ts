@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import path from "node:path";
 import { describe, it } from "node:test";
 import { loadConfig, MACHINE_ENV } from "../src/config.js";
-import { isVectorStoreError } from "../src/vectorstores/errors.js";
+import { isVectorStoreError, VectorStoreError } from "../src/vectorstores/errors.js";
 import { createMemoryVectorStore } from "../src/vectorstores/memory.js";
 import {
   createStaticVectorStoreResolver,
@@ -185,6 +185,36 @@ describe("vector store resolver", () => {
     ));
     assert.deepEqual(await resolver.get("a").ping(), { latencyMs: 0, version: "memory" });
     assert.equal(attempts, 2);
+  });
+
+  it("redacts the store's secrets from every error its adapter throws (jobs, API answers and logs show them)", async () => {
+    // A client that echoes its address, as Chroma's does ("Could not connect to Chroma at <url>").
+    const url = "http://rag:chroma-pass@chroma:8000";
+    const echoing = (settings: VectorStoreSettings): VectorStore => {
+      const store = createMemoryVectorStore({ id: settings.id });
+      const fail = async (): Promise<never> => {
+        throw new VectorStoreError("unreachable", `Could not connect to Chroma at ${url}.`, { storeId: settings.id });
+      };
+      return {
+        ...store,
+        count: fail,
+        scan: () => ({
+          async *[Symbol.asyncIterator]() {
+            yield await fail();
+          },
+        }),
+      };
+    };
+    const resolver = createVectorStoreResolver({ chromaUrl: url }, { chroma: echoing });
+    const store = resolver.get("chroma");
+    await assert.rejects(store.count("rag_x"), (error: unknown) => (
+      isVectorStoreError(error, "unreachable")
+      && error.message === "Could not connect to Chroma at http://rag:***@chroma:8000."
+      && !String(error.stack).includes("chroma-pass")
+    ));
+    await assert.rejects(async () => {
+      for await (const page of store.scan("rag_x")) void page;
+    }, (error: unknown) => isVectorStoreError(error, "unreachable") && !error.message.includes("chroma-pass"));
   });
 
   it("closes the adapters it loaded", async () => {

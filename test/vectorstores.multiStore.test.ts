@@ -417,6 +417,13 @@ describe("a collection moves between two installed vector stores", () => {
       assert.equal(ready.vectorStore.installed, false);
       assert.ok(ready.blockers.some((issue: any) => issue.code === "VECTOR_STORE_NOT_INSTALLED"));
       assert.equal(ready.capabilities.reindex, false);
+      // The system report says so too: an active index of the tenant is in a store that is not installed (a blocker).
+      const system = (await (await fetch(`${url}/ready?details=true`)).json()) as any;
+      const missing = system.checks.find((check: any) => check.code === "VECTOR_STORE_NOT_INSTALLED");
+      assert.deepEqual(missing?.details, { vectorStoreId: "b", activeCollections: 1 });
+      assert.ok(system.blockerCodes.includes("VECTOR_STORE_NOT_INSTALLED"));
+      assert.equal(system.retrieveReady, false);
+      assert.equal(system.indexReady, true, "indexing into an installed store still works");
     } finally {
       await new Promise<void>((resolve) => other.close(() => resolve()));
     }

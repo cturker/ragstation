@@ -1,5 +1,11 @@
 import { isVectorStoreError, VectorStoreError } from "./errors.js";
-import { LEGACY_VECTOR_STORE_ID, VECTOR_STORE_LABELS, vectorStoreLocation, type VectorStoreSettings } from "./settings.js";
+import {
+  LEGACY_VECTOR_STORE_ID,
+  redactSecretsInText,
+  VECTOR_STORE_LABELS,
+  vectorStoreLocation,
+  type VectorStoreSettings,
+} from "./settings.js";
 import type {
   CreateIndexSpec,
   VectorStore,
@@ -92,6 +98,22 @@ function oneAtATime<T>(task: () => Promise<T>): Promise<T> {
 }
 
 /**
+ * A store client's error may echo its address (Chroma's "Could not connect to Chroma at <url>", Milvus's address): the
+ * message and stack of every error that leaves an adapter are redacted, so job errors, API answers and logs never carry
+ * the store's password, key or token.
+ */
+function withoutSecrets(error: unknown, settings: VectorStoreSettings): unknown {
+  if (!(error instanceof Error)) return error;
+  const message = redactSecretsInText(error.message, [settings]);
+  if (message !== error.message) error.message = message;
+  if (typeof error.stack === "string") {
+    const stack = redactSecretsInText(error.stack, [settings]);
+    if (stack !== error.stack) error.stack = stack;
+  }
+  return error;
+}
+
+/**
  * A store whose adapter is created on its first call. `kind`, `id` and `label` are known from the settings; every
  * call waits for the adapter, then runs on it. A failed load is retried on the next call.
  */
@@ -134,49 +156,63 @@ class LazyVectorStore implements VectorStore {
     return this.loading;
   }
 
-  async ping(options?: VectorStoreCallOptions) {
-    return (await this.load()).ping(options);
+  /** One call on the adapter (loaded first); a failure leaves with the store's secrets redacted. */
+  private async call<T>(run: (store: VectorStore) => Promise<T>): Promise<T> {
+    try {
+      return await run(await this.load());
+    } catch (error) {
+      throw withoutSecrets(error, this.settings);
+    }
   }
 
-  async createIndex(spec: CreateIndexSpec, options?: VectorStoreCallOptions) {
-    return (await this.load()).createIndex(spec, options);
+  ping(options?: VectorStoreCallOptions) {
+    return this.call((store) => store.ping(options));
   }
 
-  async dropIndex(name: string, options?: VectorStoreCallOptions) {
-    return (await this.load()).dropIndex(name, options);
+  createIndex(spec: CreateIndexSpec, options?: VectorStoreCallOptions) {
+    return this.call((store) => store.createIndex(spec, options));
   }
 
-  async hasIndex(name: string, options?: VectorStoreCallOptions) {
-    return (await this.load()).hasIndex(name, options);
+  dropIndex(name: string, options?: VectorStoreCallOptions) {
+    return this.call((store) => store.dropIndex(name, options));
   }
 
-  async count(name: string, options?: VectorStoreCallOptions) {
-    return (await this.load()).count(name, options);
+  hasIndex(name: string, options?: VectorStoreCallOptions) {
+    return this.call((store) => store.hasIndex(name, options));
   }
 
-  async upsert(name: string, chunks: Parameters<VectorStore["upsert"]>[1], options?: VectorStoreCallOptions) {
-    return (await this.load()).upsert(name, chunks, options);
+  count(name: string, options?: VectorStoreCallOptions) {
+    return this.call((store) => store.count(name, options));
   }
 
-  async query(name: string, vector: number[], topK: number, options?: VectorStoreCallOptions) {
-    return (await this.load()).query(name, vector, topK, options);
+  upsert(name: string, chunks: Parameters<VectorStore["upsert"]>[1], options?: VectorStoreCallOptions) {
+    return this.call((store) => store.upsert(name, chunks, options));
+  }
+
+  query(name: string, vector: number[], topK: number, options?: VectorStoreCallOptions) {
+    return this.call((store) => store.query(name, vector, topK, options));
   }
 
   scan(name: string, options?: VectorStoreCallOptions & { pageSize?: number }): AsyncIterable<VectorStoreListedChunk[]> {
     const load = () => this.load();
+    const settings = this.settings;
     return {
       async *[Symbol.asyncIterator]() {
-        yield* (await load()).scan(name, options);
+        try {
+          yield* (await load()).scan(name, options);
+        } catch (error) {
+          throw withoutSecrets(error, settings);
+        }
       },
     };
   }
 
-  async getByIds(name: string, ids: string[], options?: VectorStoreCallOptions) {
-    return (await this.load()).getByIds(name, ids, options);
+  getByIds(name: string, ids: string[], options?: VectorStoreCallOptions) {
+    return this.call((store) => store.getByIds(name, ids, options));
   }
 
-  async deleteWhereEquals(name: string, field: string, value: string, options?: VectorStoreCallOptions) {
-    return (await this.load()).deleteWhereEquals(name, field, value, options);
+  deleteWhereEquals(name: string, field: string, value: string, options?: VectorStoreCallOptions) {
+    return this.call((store) => store.deleteWhereEquals(name, field, value, options));
   }
 
   async close() {

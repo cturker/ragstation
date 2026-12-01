@@ -49,7 +49,7 @@ Only the stores listed in `RAG_VECTOR_STORES` are installed: the API lists only 
 - Duplicates are dropped and the order is kept. An unknown name, or a listed store without its address variable (`RAG_QDRANT_URL`, `RAG_PGVECTOR_URL`, `RAG_WEAVIATE_URL`, `RAG_MILVUS_ADDRESS`), stops the server at start with a message that says what to set. A store that is not listed needs no address, even when its variable is set.
 - A store's client is loaded on its first use, so a store that is listed but never used costs nothing.
 - Passwords in addresses (`postgres://user:password@...`) and the API keys and tokens are never returned by the API or shown in the panel: addresses are reported with `***` in their place.
-- Removing a store from the list while collections still use it does not delete anything: their searches answer `503 VECTOR_STORE_NOT_INSTALLED`, their retired indexes wait in `cleanup_failed`, and moving them to an installed store re-embeds everything (the re-index cannot read their stored vectors: `fullReason` `active_index_unreadable`). Add the store back to recover.
+- Removing a store from the list while collections still use it does not delete anything: their searches answer `503 VECTOR_STORE_NOT_INSTALLED` (a blocker in `GET /ready`), their retired indexes wait in `cleanup_failed`, and moving them to an installed store re-embeds everything (the re-index cannot read their stored vectors: `fullReason` `active_index_unreadable`). Add the store back to recover.
 - With Docker, `docker-compose.yml` passes these variables and runs only the databases you chose; `install.sh` writes the choice (next section).
 
 ### Vector databases, Ollama and a company CA (Docker)

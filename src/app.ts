@@ -481,6 +481,23 @@ async function getReadinessPayload(registry: CollectionRegistry | undefined, con
       },
     });
   }
+  // Active indexes in a store that is not installed (any more: removed from RAG_VECTOR_STORES) cannot be searched at
+  // all (503 VECTOR_STORE_NOT_INSTALLED): like a store that is down while it holds active indexes, it blocks.
+  for (const [storeId, activeCollections] of activeIndexes) {
+    if (installedStores.some((info) => info.id === storeId)) continue;
+    checks.push({
+      code: "VECTOR_STORE_NOT_INSTALLED",
+      name: `Vector store "${storeId}"`,
+      status: "fail",
+      blocking: true,
+      capabilities: ["retrieve", "query"],
+      message: `${activeCollections} of your collections have their active index in vector store "${storeId}", which is not installed on this server: their searches fail until it is installed again or they are re-indexed in an installed store.`,
+      details: {
+        vectorStoreId: storeId,
+        activeCollections,
+      },
+    });
+  }
 
   checks.push({
     code: registryHealth.ok ? "REGISTRY_REACHABLE" : "REGISTRY_UNREACHABLE",

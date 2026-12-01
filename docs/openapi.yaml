@@ -3701,7 +3701,9 @@ components:
           description: >-
             Every installed vector store (RAG_VECTOR_STORES) with its reachability and the request tenant's active
             indexes in it. Chroma's check keeps the codes CHROMA_REACHABLE / CHROMA_UNREACHABLE; the others are
-            VECTOR_STORE_REACHABLE / VECTOR_STORE_UNREACHABLE with details.vectorStoreId.
+            VECTOR_STORE_REACHABLE / VECTOR_STORE_UNREACHABLE with details.vectorStoreId. Active indexes of the tenant
+            in a store that is not installed are the blocker VECTOR_STORE_NOT_INSTALLED (retrieve and query;
+            details.vectorStoreId, details.activeCollections).
           items:
             $ref: "#/components/schemas/ReadyVectorStore"
         capabilities:
