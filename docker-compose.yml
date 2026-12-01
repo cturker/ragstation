@@ -19,7 +19,8 @@
 # computer's CA bundle; install.sh turns it on in .env (EXTRA_CA_CERTS, COMPOSE_FILE).
 #
 # First start: `docker compose logs backend` shows a setup code. Open http://localhost:3010/admin and create the
-# first admin with it. A "Sample documents" collection is created and indexed on the first start. Create your own
+# first admin with it. A one-time setup page then asks for the default vector database and embedding model and
+# creates and indexes a "Sample documents" collection with them (unless you untick it). Create your own
 # collections there and upload documents in their Documents tab; they are stored in ./data/collections.
 #
 # Documents you already have: set RAG_SOURCE_FOLDERS_HOST_DIR in .env to a folder on this computer (e.g.

@@ -114,7 +114,7 @@ RAGStation serves many collections, users and jobs from one process (how: [concu
 
 ## Embedding and chat services
 
-No embedding or chat service comes from `.env` any more. Add them in the admin panel (**Embedding services**, **Chat services**) or with `/v1/admin/embedding-services` and `/v1/admin/chat-services`. Which service a new collection gets, the read-only `builtin` entry and how `/query` picks its chat service (`/v1/admin/chat-settings`) are in [Embedding services](./admin_api_endpoints.md#embedding-services) and [Chat services and the chat choice](./admin_api_endpoints.md#chat-services-and-the-chat-choice). In short: a collection that names no embedding uses the built-in model, and `/query` answers only after an admin has chosen a chat service and a model (otherwise 503 `CHAT_NOT_CONFIGURED`; `/retrieve` always works).
+No embedding or chat service comes from `.env` any more. Add them in the admin panel (**Embedding services**, **Chat services**) or with `/v1/admin/embedding-services` and `/v1/admin/chat-services`. Which service a new collection gets, the read-only `builtin` entry and how `/query` picks its chat service (`/v1/admin/chat-settings`) are in [Embedding services](./admin_api_endpoints.md#embedding-services) and [Chat services and the chat choice](./admin_api_endpoints.md#chat-services-and-the-chat-choice). In short: a collection that names no embedding uses the default for new collections (above; the built-in model unless an admin chose another one), and `/query` answers only after an admin has chosen a chat service and a model (otherwise 503 `CHAT_NOT_CONFIGURED`; `/retrieve` always works).
 
 See the README, Level 4 and Level 5.
 
@@ -130,7 +130,7 @@ If a removed variable is still set (non-empty) or `config/rag.config.yaml` still
 | `RAG_PUBLIC_BASE_URL` | Settings > Apps & websites > Public address |
 | `RAG_REQUIRE_ACCESS_KEY` | Settings > Apps & websites > Public API needs an access key (on by default) |
 | `RAG_QUEUE_TIMEOUT_MS`, `RAG_MAX_CONCURRENT_INDEX_JOBS`, `RAG_RATE_LIMIT_PER_MINUTE` | Settings > Load |
-| `RAG_EMBEDDING_PROVIDER`, `RAG_EMBEDDING_MODEL` | Nothing: new collections use the built-in model unless they name an embedding service |
+| `RAG_EMBEDDING_PROVIDER`, `RAG_EMBEDDING_MODEL` | Nothing: a new collection that names no embedding uses the default for new collections (Settings; the built-in model unless an admin chose another one) |
 | `RAG_EMBEDDING_BASE_URL`, `RAG_EMBEDDING_API_KEY` | Embedding services |
 | `RAG_EMBEDDING_MAX_PARALLEL_REQUESTS` | Embedding services (each service's limit) |
 | `RAG_CHAT_BASE_URL`, `RAG_CHAT_API_KEY` | Chat services |

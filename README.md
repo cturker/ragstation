@@ -342,7 +342,7 @@ How it fits together:
 
 - **The model is chosen per collection.** Each collection stores its provider, embedding service and model, is indexed with them and is always searched with them. Different collections can use different services and models.
 - **Embedding services are connections you manage** in the admin panel (**Embedding services** in the left menu) or over the API. Models that run inside RAGStation need no connection and are managed under **Retrieval models** instead (admins only, see setup 3 below). Adding or changing one takes effect at once; no restart, no file to edit. You can add several (for example Ollama and OpenAI) and use them side by side.
-- **There is no service in `.env`.** Every service is added in the panel. A new collection that names no embedding uses the built-in model; changing a service later never touches the models of existing collections.
+- **There is no service in `.env`.** Every service is added in the panel. A new collection that names no embedding uses the default for new collections (the built-in model, unless an admin chose another one on the setup page or under Settings); changing a service later never touches the models of existing collections.
 
 ### Common setups
 
@@ -358,7 +358,7 @@ POST /v1/admin/collections               {"displayName":"My docs","embeddingProv
 
 (Admin calls need the session cookie and an action token, as in [Level 2](#level-2--search-your-own-documents).)
 
-If `embeddingServiceId` is left out, the server picks the tenant's only service (several services: it asks for one, `400`; none: `422 EMBEDDING_PROVIDER_NOT_CONFIGURED`).
+If `embeddingServiceId` is left out, the server picks the service of the default for new collections when that is one, else the tenant's only service (several services: it asks for one, `400`; none: `422 EMBEDDING_PROVIDER_NOT_CONFIGURED`).
 
 **3. Add a model from Hugging Face** that runs inside RAGStation, for example one made for your language. In the admin panel (admins only), open **Retrieval models** (above **Embedding services**) → **Add model**, type the Hugging Face id, choose the type (embedding or reranker) and click **Check**. It shows the weights (q8 or fp32), the size, the license and any warnings; for an embedding model also the suggested pooling and prefixes, read from the model's files (or from the original model's files). Click **Add**: the model is downloaded in the background, tested on 10 questions (5 Turkish, 5 English) and, if another pooling is clearly better, tuned. When it shows **Test: N/10 found first** and **Available**, pick it in a collection's **Settings**: provider **Inside RAGStation (runs in the backend)** and the model (an embedding model needs a re-index), or, for a reranker, in the **Reranking** section (applies at once). A download can be cancelled, and a model that a collection uses cannot be removed. The same over the API (the provider value stays `builtin`):
 
