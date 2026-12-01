@@ -56,8 +56,9 @@ export type CreateIndexSpec = {
   name: string;
   metric: VectorDistanceMetric;
   /**
-   * Vector length. Chroma and LanceDB infer it from the first write; the others need it here. Callers pass it whenever
-   * they know it (the build creates the index after the first embedding batch, or from the first copied vector).
+   * Vector length. Only Chroma infers it from the first write; every other store (LanceDB included) needs it here and
+   * rejects a missing value with `invalid_request`. Callers pass it whenever they know it (the build creates the index
+   * after the first embedding batch, or from the first copied vector).
    */
   dimensions?: number;
 };
