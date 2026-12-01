@@ -68,6 +68,16 @@ export type CollectionIndexSnapshot = {
   /** Normalized: null for builtin, the service id for openai-compatible. */
   embeddingServiceId: string | null;
   /**
+   * The vector store (an installed store's id) the index is in. Parsed snapshots always carry it ("chroma" for indexes
+   * built before stores were selectable); a missing value means "chroma".
+   */
+  vectorStoreId?: string;
+  /**
+   * Vector length of the index (recorded when it was built; absent for older indexes). Not a setting, so it is never
+   * a "changed field"; searches compare the query vector with it before calling the store.
+   */
+  embeddingDimensions?: number;
+  /**
    * INDEX_FORMAT_VERSION of the loaders and chunker the index was built with (src/ingestion/chunking.ts).
    * Only on snapshots of indexes built since incremental re-index; not a saved setting, so it is never compared
    * as a "changed field" (see indexState.ts), only by the incremental re-index check.
@@ -119,6 +129,14 @@ export type RagCollection = {
    * API (admin panel: Embedding services). Required for openai-compatible collections.
    */
   embeddingServiceId?: string;
+  /**
+   * The vector store (id of an installed store) the next re-index builds in (desired). Reads use activeVectorStoreId;
+   * a change takes effect with the next re-index, which copies the stored vectors over (no re-embedding).
+   * The registry always sets it; a missing value (a hand-made object) means "chroma".
+   */
+  vectorStoreId?: string;
+  /** The vector store the active index is in; unset while there is no active index. */
+  activeVectorStoreId?: string;
   distanceMetric: DistanceMetric;
   chromaCollectionConfiguration: Record<string, unknown>;
   chunkSize: number;
@@ -219,6 +237,8 @@ export type IndexJob = {
   targetEmbeddingProvider: EmbeddingProvider;
   targetEmbeddingModel: string;
   targetEmbeddingServiceId?: string;
+  /** The vector store the job builds in (the collection's desired store when the job was created). */
+  targetVectorStoreId: string;
   targetChromaConfiguration: Record<string, unknown>;
   startedAt?: string;
   finishedAt?: string;
@@ -342,6 +362,8 @@ export type CreateCollectionInput = {
   embeddingProvider?: EmbeddingProvider;
   embeddingModel: string;
   embeddingServiceId?: string;
+  /** An installed store's id; default "chroma" (the HTTP API fills in the server's default). */
+  vectorStoreId?: string;
   distanceMetric: DistanceMetric;
   chromaCollectionConfiguration?: Record<string, unknown>;
   chunkSize: number;
@@ -366,6 +388,7 @@ export type UpdateCollectionPatch = {
   embeddingProvider?: RagCollection["embeddingProvider"];
   embeddingModel?: RagCollection["embeddingModel"];
   embeddingServiceId?: RagCollection["embeddingServiceId"] | null;
+  vectorStoreId?: string;
   distanceMetric?: RagCollection["distanceMetric"];
   chromaCollectionConfiguration?: RagCollection["chromaCollectionConfiguration"];
   chunkSize?: RagCollection["chunkSize"];
@@ -419,6 +442,8 @@ export type CompleteIndexJobResult = {
    * collection's settings at completion, which may have been edited while the job ran.
    */
   indexSettings?: IndexBuildSettings;
+  /** Vector length of the built index; recorded on the physical record and in the new snapshot. */
+  dimensions?: number;
 };
 
 /** What a build used to turn files into chunks and vectors; recorded in the new index snapshot. */
@@ -438,6 +463,10 @@ export type PhysicalCollectionRecord = {
   version: string;
   status: PhysicalCollectionStatus;
   chromaConfiguration: Record<string, unknown>;
+  /** The vector store the index is in (an installed store's id; "chroma" for older records). */
+  vectorStoreId: string;
+  /** Vector length, once the build that made it succeeded. */
+  dimensions?: number;
   /** Files with indexable content in the index (documentCount counts loaded parts: a PDF gives one per page). */
   indexedFileCount?: number;
   documentCount?: number;
@@ -737,6 +766,8 @@ export interface CollectionRegistry extends Partial<LocalModelStore> {
     collectionId: string;
     version: string;
     chromaConfiguration: Record<string, unknown>;
+    /** The store the index is built in; default "chroma". */
+    vectorStoreId?: string;
   }): Promise<PhysicalCollectionRecord>;
   markPhysicalCollectionDeleted(name: string): Promise<void>;
   /** Records a failed cleanup; `retryAfter` (ISO) postpones the next attempt (backoff), else it stays due. */

@@ -243,7 +243,8 @@ paths:
         "409":
           description: >-
             EMBEDDING_DIMENSION_MISMATCH. The query embedding has a different vector size than the collection's
-            index; details contains expectedDimensions and gotDimensions. Re-index the collection.
+            index (compared with the length recorded for the index before the vector store is called); details contains
+            expectedDimensions and gotDimensions. Re-index the collection.
           content:
             application/json:
               schema:
@@ -289,8 +290,9 @@ paths:
             reached, or the built-in model cannot be downloaded or loaded), MODEL_BACKPRESSURE (overload, embedding
             queue timeout, or an interrupted step: details.cause is step_timeout when the step took longer than the
             step timeout setting, provider_timeout when the model's service cut it off), COLLECTION_INDEXING (a queued or running index job is building
-            the first version; details { collectionId, jobStatus: queued | running, queuePosition }), or
-            COLLECTION_STORAGE_INCONSISTENT.
+            the first version; details { collectionId, jobStatus: queued | running, queuePosition }),
+            COLLECTION_STORAGE_INCONSISTENT, or VECTOR_STORE_NOT_INSTALLED (the active index is in a vector store that is
+            not installed on this server any more; details.vectorStoreId).
             A request that waited longer than the queue wait setting (queueTimeoutMs, Settings > Load) in the embedding model's queue (a first
             built-in model load does not count) gets MODEL_BACKPRESSURE with a Retry-After header and
             details { stage: "queued", waitedMs, retryAfterSeconds }.
@@ -362,7 +364,8 @@ paths:
         "409":
           description: >-
             EMBEDDING_DIMENSION_MISMATCH. The query embedding has a different vector size than the collection's
-            index; details contains expectedDimensions and gotDimensions. Re-index the collection.
+            index (compared with the length recorded for the index before the vector store is called); details contains
+            expectedDimensions and gotDimensions. Re-index the collection.
           content:
             application/json:
               schema:
@@ -415,7 +418,7 @@ paths:
             be downloaded or loaded), MODEL_BACKPRESSURE (overload, generation/embedding queue timeout, or an
             interrupted step: details.cause is step_timeout when the step took longer than the step timeout setting,
             provider_timeout when the model's service cut it off), COLLECTION_INDEXING (details { collectionId,
-            jobStatus, queuePosition }), or COLLECTION_STORAGE_INCONSISTENT.
+            jobStatus, queuePosition }), COLLECTION_STORAGE_INCONSISTENT, or VECTOR_STORE_NOT_INSTALLED (details.vectorStoreId).
             A request that waited longer than the queue wait setting (queueTimeoutMs, Settings > Load) in the embedding model's queue (a first
             built-in model load does not count) or for its chat service (more requests than its
             maxParallelRequests) gets MODEL_BACKPRESSURE with a Retry-After header and
@@ -1039,6 +1042,8 @@ paths:
             offer (details.availableModels from its GET /models); details.recommendedActions explains the fix.
             A built-in model that is not downloaded yet is accepted (it downloads on the first indexing).
             EMBEDDING_PROVIDER_NOT_CONFIGURED: openai-compatible was chosen without a service and the tenant has no embedding service yet (400 when it has several and none was named).
+            VECTOR_STORE_NOT_INSTALLED: vectorStoreId names a store that is not installed on this server
+            (details.vectorStoreId, details.installedVectorStores).
           content:
             application/json:
               schema:
@@ -1093,7 +1098,9 @@ paths:
         "413":
           $ref: "#/components/responses/ApiError"
         "422":
-          description: EMBEDDING_PROVIDER_NOT_CONFIGURED (openai-compatible was chosen without a service and the tenant has no embedding service yet)
+          description: >-
+            EMBEDDING_PROVIDER_NOT_CONFIGURED (openai-compatible was chosen without a service and the tenant has no
+            embedding service yet), or VECTOR_STORE_NOT_INSTALLED (vectorStoreId names a store that is not installed)
           content:
             application/json:
               schema:
@@ -1203,6 +1210,30 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/RuntimeResponse"
+        "401":
+          $ref: "#/components/responses/ApiError"
+  /v1/admin/vector-stores:
+    get:
+      tags: [Admin Collections]
+      operationId: listAdminVectorStores
+      summary: The vector databases installed on this server, their reachability and how many collections use each
+      description: >-
+        Only the stores listed in RAG_VECTOR_STORES (.env) are installed; a collection can use only these
+        (vectorStoreId on create and update). The first one is the default of new collections. Each store is
+        checked (a free reachability call) on every request; addresses are shown with passwords and keys
+        redacted. Needs the read capability (every role); no action token.
+      security:
+        - AdminSessionCookie: []
+      responses:
+        "200":
+          description: The installed vector stores
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/CacheControlNoStore"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AdminVectorStoresResponse"
         "401":
           $ref: "#/components/responses/ApiError"
   /v1/admin/models:
@@ -1316,8 +1347,9 @@ paths:
         "422":
           description: >-
             EMBEDDING_PROVIDER_NOT_CONFIGURED (switching to openai-compatible without a service while the tenant has no
-            embedding service yet) or SOURCE_FOLDERS_NOT_CONFIGURED (sourceFolder was sent but RAG_SOURCE_FOLDERS_DIR is
-            unset or its folder does not exist)
+            embedding service yet), SOURCE_FOLDERS_NOT_CONFIGURED (sourceFolder was sent but RAG_SOURCE_FOLDERS_DIR is
+            unset or its folder does not exist), or VECTOR_STORE_NOT_INSTALLED (vectorStoreId names a store that is not
+            installed)
           content:
             application/json:
               schema:
@@ -1592,7 +1624,9 @@ paths:
               schema:
                 $ref: "#/components/schemas/ApiErrorResponse"
         "422":
-          description: EMBEDDING_PROVIDER_NOT_CONFIGURED (switching to openai-compatible without a service while the tenant has no embedding service yet)
+          description: >-
+            EMBEDDING_PROVIDER_NOT_CONFIGURED (switching to openai-compatible without a service while the tenant has no
+            embedding service yet), or VECTOR_STORE_NOT_INSTALLED (vectorStoreId names a store that is not installed)
           content:
             application/json:
               schema:
@@ -1788,7 +1822,8 @@ paths:
       summary: Delete one document of a collection
       description: >-
         Removes the document's chunks from the active index first (so it leaves search results at once and no
-        reindex is needed), then deletes the file. If Chroma cannot be reached, 503 COLLECTION_STORAGE_INCONSISTENT
+        reindex is needed), then deletes the file. The chunks are removed in the vector store of the active index. If that
+        store cannot be reached, 503 COLLECTION_STORAGE_INCONSISTENT (details.vectorStoreId)
         is returned and nothing is deleted. A collection that reads a server folder is read-only here:
         409 COLLECTION_FILES_READ_ONLY.
       security:
@@ -1829,7 +1864,9 @@ paths:
         "500":
           $ref: "#/components/responses/ApiError"
         "503":
-          description: COLLECTION_STORAGE_INCONSISTENT (the search index could not be updated; nothing was deleted)
+          description: >-
+            COLLECTION_STORAGE_INCONSISTENT (the search index could not be updated; nothing was deleted), or
+            VECTOR_STORE_NOT_INSTALLED (the active index is in a store that is not installed any more; nothing was deleted)
           content:
             application/json:
               schema:
@@ -3134,8 +3171,16 @@ components:
         enum: [read, createCollection, validateCollection, updateCollection, reindexCollection, cancelJob, deleteCollection, deleteJob, bulkDeleteJobs, manageDocuments, manageEmbeddingServices, manageRetrievalModels, manageChatServices, manageAccessKeys, manageUsers, manageSettings, manageSourceFolders]
     AdminServerInfoResponse:
       type: object
-      required: [version, release, uploads, jobStatuses, embeddingProviders, distanceMetrics, servicePresets, generation, builtinThreads, sourceFolders]
+      required: [version, release, uploads, jobStatuses, embeddingProviders, distanceMetrics, vectorStores, servicePresets, generation, builtinThreads, sourceFolders]
       properties:
+        vectorStores:
+          type: array
+          description: >-
+            The vector databases installed on this server (RAG_VECTOR_STORES), in order: the first is the default of
+            new collections. A collection's vectorStoreId must be one of these ids. Reachability and use: GET
+            /v1/admin/vector-stores.
+          items:
+            $ref: "#/components/schemas/VectorStoreSummary"
         release:
           type: object
           description: >-
@@ -3294,6 +3339,79 @@ components:
                 items:
                   type: string
                   enum: [embedding, chat]
+    VectorStoreKind:
+      type: string
+      description: The kind of vector database (one store per kind, so a store's id is its kind).
+      enum: [chroma, qdrant, pgvector, weaviate, milvus, lancedb]
+    VectorStoreSummary:
+      type: object
+      required: [id, kind, label]
+      properties:
+        id:
+          type: string
+          examples: [chroma]
+        kind:
+          $ref: "#/components/schemas/VectorStoreKind"
+        label:
+          type: string
+          examples: [Chroma]
+    AdminVectorStore:
+      allOf:
+        - $ref: "#/components/schemas/VectorStoreSummary"
+        - type: object
+          required: [url, default, reachable, latencyMs, collectionCount, activeCollectionCount]
+          properties:
+            url:
+              type: [string, "null"]
+              description: Its address (a folder for LanceDB) with passwords and keys replaced by ***.
+            default:
+              type: boolean
+              description: The default of new collections (the first store of RAG_VECTOR_STORES).
+            reachable:
+              type: boolean
+            latencyMs:
+              type: number
+            error:
+              type: string
+              description: Why it is not reachable (secrets redacted).
+            collectionCount:
+              type: integer
+              description: The tenant's collections that build in it (their vectorStoreId) or whose active index is in it.
+            activeCollectionCount:
+              type: integer
+              description: The tenant's collections whose active index is in it (their searches need it).
+    AdminVectorStoresResponse:
+      type: object
+      required: [vectorStores, defaultVectorStoreId]
+      properties:
+        vectorStores:
+          type: array
+          items:
+            $ref: "#/components/schemas/AdminVectorStore"
+        defaultVectorStoreId:
+          type: string
+          description: The store a new collection gets when the request names none.
+    ReadyVectorStore:
+      allOf:
+        - $ref: "#/components/schemas/VectorStoreSummary"
+        - type: object
+          required: [reachable, latencyMs, url, activeCollections]
+          properties:
+            reachable:
+              type: boolean
+            latencyMs:
+              type: number
+            url:
+              type: [string, "null"]
+              description: Its address with secrets redacted (null for a store without one).
+            activeCollections:
+              type: integer
+              description: >-
+                Collections of the request's tenant whose active index is in this store. A store that is not
+                reachable blocks retrieve, query and index only when this is above 0 (or when it is the only store);
+                otherwise its check is a warning.
+            error:
+              type: string
     RootResponse:
       type: object
       required: [name, version, status, message, endpoints]
@@ -3432,12 +3550,13 @@ components:
             $ref: "#/components/schemas/ReadinessIssueSummary"
         dependencies:
           type: object
-          required: [registry, chroma, chat]
+          required: [registry, chat]
           properties:
             registry:
               $ref: "#/components/schemas/DependencyAvailability"
             chroma:
               $ref: "#/components/schemas/DependencyAvailability"
+              description: Only when Chroma is installed (RAG_VECTOR_STORES); every store is in vectorStores.
             chat:
               type: object
               required: [ok, configured]
@@ -3446,6 +3565,11 @@ components:
                   type: boolean
                 configured:
                   type: boolean
+        vectorStores:
+          type: array
+          description: Every installed vector store (RAG_VECTOR_STORES), in order (the first is the default of new collections).
+          items:
+            $ref: "#/components/schemas/ReadyVectorStore"
         config:
           type: object
           required: [port, chatModel, chatSource, chromaUrl]
@@ -3464,7 +3588,8 @@ components:
               type: string
               enum: [tenant, none]
             chromaUrl:
-              type: string
+              type: [string, "null"]
+              description: Chroma's address (secrets redacted), or null when Chroma is not installed.
         diagnostics:
           type: object
           required: [full, strictHttpStatus, fullStrict]
@@ -3503,6 +3628,7 @@ components:
         - chatSource
         - chromaUrl
         - chromaLatencyMs
+        - vectorStores
         - capabilities
         - blockers
         - warnings
@@ -3564,9 +3690,20 @@ components:
           type: string
           enum: [tenant, none]
         chromaUrl:
-          type: string
+          type: [string, "null"]
+          description: >-
+            The Chroma store's address (secrets redacted), kept for clients from before stores were selectable; null
+            when Chroma is not installed. Every installed store: vectorStores.
         chromaLatencyMs:
-          type: integer
+          type: [integer, "null"]
+        vectorStores:
+          type: array
+          description: >-
+            Every installed vector store (RAG_VECTOR_STORES) with its reachability and the request tenant's active
+            indexes in it. Chroma's check keeps the codes CHROMA_REACHABLE / CHROMA_UNREACHABLE; the others are
+            VECTOR_STORE_REACHABLE / VECTOR_STORE_UNREACHABLE with details.vectorStoreId.
+          items:
+            $ref: "#/components/schemas/ReadyVectorStore"
         capabilities:
           type: object
           required: [retrieve, query, index]
@@ -3598,11 +3735,24 @@ components:
             $ref: "#/components/schemas/ReadinessCheck"
         dependencies:
           type: object
-          required: [chroma, registry, chat]
+          required: [registry, chat, vectorStores]
           properties:
             chroma:
               type: object
+              description: Only when Chroma is installed (RAG_VECTOR_STORES).
               additionalProperties: true
+            vectorStores:
+              type: array
+              items:
+                type: object
+                required: [id, ok, latencyMs]
+                properties:
+                  id:
+                    type: string
+                  ok:
+                    type: boolean
+                  latencyMs:
+                    type: number
             registry:
               type: object
               additionalProperties: true
@@ -3875,8 +4025,19 @@ components:
       enum: [building, failed_build, active, retired, delete_pending, deleted, cleanup_failed]
     CollectionIndexSnapshot:
       type: object
-      required: [distanceMetric, chunkSize, chunkOverlap, embeddingProvider, embeddingModel, embeddingServiceId, sourceFolder]
+      required: [distanceMetric, chunkSize, chunkOverlap, embeddingProvider, embeddingModel, embeddingServiceId, sourceFolder, vectorStoreId]
       properties:
+        vectorStoreId:
+          type: string
+          description: >-
+            The vector store the index is in ("chroma" for indexes built before stores were selectable). A change
+            of the collection's vectorStoreId makes indexState reindex_required (changedFields vectorStoreId); that
+            re-index copies the stored vectors into the new store instead of embedding again.
+        embeddingDimensions:
+          type: integer
+          description: >-
+            Vector length of the index, recorded when it was built (absent for older indexes). Not a setting, never
+            a changed field: searches compare the query vector with it first (409 EMBEDDING_DIMENSION_MISMATCH).
         distanceMetric:
           $ref: "#/components/schemas/DistanceMetric"
         chunkSize:
@@ -3960,6 +4121,8 @@ components:
         - indexedFileCount
         - chunkCount
         - activeVersion
+        - vectorStoreId
+        - activeVectorStoreId
         - updatedAt
         - indexState
         - readyUrl
@@ -3981,6 +4144,12 @@ components:
           type: [integer, "null"]
         activeVersion:
           type: [string, "null"]
+        vectorStoreId:
+          type: string
+          description: The vector store the next re-index builds in.
+        activeVectorStoreId:
+          type: [string, "null"]
+          description: The vector store the searchable index is in; null before the first index.
         updatedAt:
           type: string
           format: date-time
@@ -4112,12 +4281,16 @@ components:
         EMBEDDING_MODEL_UNSUPPORTED, EMBEDDING_PROVIDER_NOT_CONFIGURED, EMBEDDING_PROVIDER_UNREACHABLE,
         EMBEDDING_PROVIDER_AUTH_FAILED and EMBEDDING_MODEL_MISSING appear in blockers and block retrieve and
         query; EMBEDDING_MODEL_NOT_DOWNLOADED and EMBEDDING_MODEL_UNVERIFIED appear in warnings.
+        Vector store: VECTOR_STORE_NOT_INSTALLED appears in blockers when the active index's store (or the store
+        the next re-index builds in) is not installed on this server.
       required:
         - id
         - status
         - hasActivePhysicalCollection
         - activeVersion
         - activeJob
+        - vectorStore
+        - desiredVectorStoreId
         - chromaReadable
         - chromaCount
         - modelAvailability
@@ -4126,6 +4299,33 @@ components:
         - warnings
         - recommendedActions
       properties:
+        vectorStore:
+          description: The store of the active index; null when there is no active index.
+          oneOf:
+            - type: object
+              required: [id, kind, label, installed, readable, count]
+              properties:
+                id:
+                  type: string
+                kind:
+                  oneOf:
+                    - $ref: "#/components/schemas/VectorStoreKind"
+                    - type: "null"
+                  description: null when the store is not installed on this server (any more).
+                label:
+                  type: string
+                installed:
+                  type: boolean
+                readable:
+                  type: boolean
+                  description: The active index can be read (same value as chromaReadable).
+                count:
+                  type: [integer, "null"]
+                  description: Chunks in the active index (same value as chromaCount); null when it cannot be read.
+            - type: "null"
+        desiredVectorStoreId:
+          type: string
+          description: The store the next re-index builds in; differs from vectorStore.id until a moved collection is re-indexed.
         id:
           type: string
         status:
@@ -4146,9 +4346,12 @@ components:
             - type: "null"
         chromaReadable:
           type: boolean
+          description: Alias of vectorStore.readable (the name is from before stores were selectable; any store).
         chromaCount:
           type: [integer, "null"]
-          description: Chunks in the active index; null when the collection has no active index or it cannot be read.
+          description: >-
+            Alias of vectorStore.count: chunks in the active index; null when the collection has no active index or
+            it cannot be read.
         modelAvailability:
           $ref: "#/components/schemas/CollectionReadinessModelAvailability"
         capabilities:
@@ -4816,6 +5019,14 @@ components:
             openai-compatible only: the id of one of the tenant's embedding services. Omitted: the tenant's only
             service (several: 400, none: 422 EMBEDDING_PROVIDER_NOT_CONFIGURED). Unknown ids return 404 EMBEDDING_SERVICE_NOT_FOUND; "builtin" returns 400 (use
             embeddingProvider "builtin").
+        vectorStoreId:
+          type: string
+          minLength: 1
+          maxLength: 64
+          description: >-
+            The vector store the collection's index is built in: the id of an installed store (GET
+            /v1/admin/vector-stores, server-info vectorStores). Omitted: the server's default store (the first of
+            RAG_VECTOR_STORES). A store that is not installed: 422 VECTOR_STORE_NOT_INSTALLED.
         embeddingModel:
           type: string
           minLength: 1
@@ -4921,6 +5132,14 @@ components:
           type: string
           minLength: 1
           description: Reindex-bound; openai-compatible only. An embedding service id.
+        vectorStoreId:
+          type: string
+          minLength: 1
+          maxLength: 64
+          description: >-
+            Reindex-bound: moves the collection to another installed store. Searches keep using the active index in
+            its store until the next re-index, which copies the stored vectors into the new store (no embedding,
+            CHUNKS_REUSED) and retires the old index there. Not installed: 422 VECTOR_STORE_NOT_INSTALLED.
         embeddingModel:
           type: string
           minLength: 1
@@ -4957,6 +5176,9 @@ components:
         embeddingServiceId:
           type: string
           description: The embedding service the new collection uses (openai-compatible only; absent for builtin).
+        vectorStoreId:
+          type: string
+          description: The vector store the new collection is indexed in.
     AdminCreateCollectionResponse:
       type: object
       required: [collection]
@@ -5013,6 +5235,12 @@ components:
         activeEmbeddingServiceId:
           type: string
           description: Embedding service the active index was built with.
+        vectorStoreId:
+          type: string
+          description: The vector store the next re-index builds in (desired; "chroma" for collections from before stores were selectable).
+        activeVectorStoreId:
+          type: string
+          description: The vector store the active index is in; reads use it. Absent before the first successful reindex.
         sourceFolder:
           type: [string, "null"]
           description: >-
@@ -5137,6 +5365,7 @@ components:
         - version
         - status
         - chromaConfiguration
+        - vectorStoreId
         - createdAt
       properties:
         name:
@@ -5152,6 +5381,12 @@ components:
         chromaConfiguration:
           type: object
           additionalProperties: true
+        vectorStoreId:
+          type: string
+          description: The vector store this index version is in (it is deleted there by cleanup).
+        dimensions:
+          type: integer
+          description: Vector length, recorded when the build succeeded.
         indexedFileCount:
           type: integer
           description: Number of files whose content is in this index version. Absent for versions built before this field existed.
@@ -6680,6 +6915,7 @@ components:
         - targetVersion
         - targetEmbeddingProvider
         - targetEmbeddingModel
+        - targetVectorStoreId
         - targetChromaConfiguration
         - collectionExists
         - isLatestForCollection
@@ -6716,6 +6952,11 @@ components:
           type: string
         targetVersion:
           type: string
+        targetVectorStoreId:
+          type: string
+          description: >-
+            The vector store the job builds in (the collection's vectorStoreId when the job was created); becomes the
+            collection's activeVectorStoreId on success. Not installed when the job runs: the job fails and says so.
         targetEmbeddingProvider:
           allOf:
             - $ref: "#/components/schemas/EmbeddingProvider"

@@ -3,20 +3,22 @@ import type { ResolvedConfig } from "../config.js";
 import { RagQueryError } from "../rag.js";
 import { assertValidChromaCollectionName } from "./ids.js";
 import { isTimeoutOrAbortError } from "../observability/timeout.js";
-import { configuredVectorStore } from "../vectorstores/configured.js";
 import { isVectorStoreError } from "../vectorstores/errors.js";
+import { vectorStoresFor } from "../vectorstores/resolver.js";
+import { LEGACY_VECTOR_STORE_ID } from "../vectorstores/settings.js";
 import { flattenChunkMetadata, referenceDistance } from "../vectorstores/shared.js";
 import type { ChunkMetadata, VectorStore, VectorStoreStoredChunk } from "../vectorstores/types.js";
 
 /**
- * Physical collections (one index version of a RAGStation collection) in the vector store. Everything here goes
+ * Physical collections (one index version of a RAGStation collection) in a vector store. Everything here goes
  * through the VectorStore contract (src/vectorstores/types.ts), never a database client. Each function takes the
- * store as `store`; without it, the store the runtime config points at (configuredVectorStore).
+ * store that holds the index as `store` (the server always passes it: the index's own store, from the resolver);
+ * without one, the runtime config's Chroma store (only callers that predate several stores, such as tests).
  */
 type StoreInput = { runtimeConfig: ResolvedConfig; store?: VectorStore };
 
 function storeOf(input: StoreInput): VectorStore {
-  return input.store ?? configuredVectorStore(input.runtimeConfig);
+  return input.store ?? vectorStoresFor(input.runtimeConfig).get(LEGACY_VECTOR_STORE_ID);
 }
 
 /** The distance metric (hnsw space) of a stored collection configuration; null when it names none. */

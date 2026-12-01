@@ -3,6 +3,7 @@ import { copyFile, mkdir, rm } from "node:fs/promises";
 import path from "node:path";
 import { installedVectorStores, resolveCollectionDefaults, type EmbeddingDefault } from "../collections/defaults.js";
 import type { CollectionRegistry, RequestContext } from "../collections/types.js";
+import type { VectorStoreResolver } from "../vectorstores/types.js";
 import type { ResolvedConfig } from "../config.js";
 import { checkUploadName, collectionFolder } from "../documents/collectionFiles.js";
 import { getBuiltinEmbeddingModelSpec, isBuiltinModelCached } from "../embeddings/index.js";
@@ -57,9 +58,11 @@ export async function ensureSampleCollection(input: {
   checkEmbedding?: Parameters<typeof assertEmbeddingAvailable>[0]["check"];
   /**
    * The defaults to create it with (the setup wizard's choice). Without them, the tenant's stored defaults, else the
-   * built-in model. TODO(vector stores): pass vectorStoreId to the collection once collections have that field.
+   * built-in model and the first installed store.
    */
   defaults?: { embedding: EmbeddingDefault; vectorStoreId?: string };
+  /** The installed vector stores (RAG_VECTOR_STORES); without them, Chroma only. */
+  vectorStores?: Pick<VectorStoreResolver, "list">;
   /** Who creates it: the admin finishing the setup wizard; the server itself at startup. */
   context?: RequestContext;
 }): Promise<SampleCollectionResult> {
@@ -78,11 +81,13 @@ export async function ensureSampleCollection(input: {
 
   // The defaults for new collections: the wizard's choice, the tenant's stored one, else the built-in model (it needs
   // no setup, so the sample works on the very first start).
-  const embedding = input.defaults?.embedding
-    ?? (await resolveCollectionDefaults(registry, context, installedVectorStores())).embedding;
+  const stored = input.defaults ? null : await resolveCollectionDefaults(registry, context, installedVectorStores(input.vectorStores));
+  const embedding = input.defaults?.embedding ?? stored!.embedding;
+  const vectorStoreId = input.defaults?.vectorStoreId ?? stored?.vectorStoreId;
   const collection = await registry.createCollection(context, buildCreateCollectionInput({
     displayName: SAMPLE_COLLECTION_NAME,
     description: "English documents about this backend and how RAG works. Created on the first start; delete it any time.",
+    ...(vectorStoreId ? { vectorStoreId } : {}),
   }, runtimeConfig, embedding));
 
   // The collection exists now, and an existing collection stops every later start from trying again. So a failed

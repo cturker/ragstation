@@ -85,15 +85,19 @@ export function registerSetupWizardRoutes(
 ) {
   const { runtimeConfig } = deps;
 
-  /** Reachability of one installed store (a ping; never creates anything). */
+  /**
+   * Reachability of one installed store (never creates anything). Chroma goes through its injectable health check,
+   * given the store (the same seam GET /ready uses); every other store is pinged.
+   */
   async function probeVectorStore(store: InstalledVectorStore) {
     const startedAt = Date.now();
     try {
-      if (deps.vectorStores) {
-        const ping = await deps.vectorStores.get(store.id).ping({ timeoutMs: runtimeConfig.readyTimeoutMs });
+      const resolved = deps.vectorStores?.get(store.id);
+      if (resolved && store.kind !== "chroma") {
+        const ping = await resolved.ping({ timeoutMs: runtimeConfig.readyTimeoutMs });
         return { ...store, reachable: true, latencyMs: ping.latencyMs, ...(ping.version ? { version: ping.version } : {}) };
       }
-      const health = await (deps.healthChecks?.checkChromaHealth ?? checkChromaHealth)(runtimeConfig);
+      const health = await (deps.healthChecks?.checkChromaHealth ?? checkChromaHealth)(runtimeConfig, resolved ? { store: resolved } : undefined);
       return { ...store, reachable: health.ok, latencyMs: health.latencyMs, ...(health.error ? { error: health.error } : {}) };
     } catch (error) {
       return { ...store, reachable: false, latencyMs: Date.now() - startedAt, error: errorMessage(error) };
@@ -155,6 +159,7 @@ export function registerSetupWizardRoutes(
         logEvent: deps.logEvent,
         checkEmbedding: deps.healthChecks?.checkEmbeddingTarget,
         defaults: { embedding: defaults.embedding, vectorStoreId: defaults.vectorStoreId },
+        vectorStores: deps.vectorStores,
         context,
       });
     } catch (error) {

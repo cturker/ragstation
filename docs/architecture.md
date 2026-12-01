@@ -488,7 +488,7 @@ Theoretical role:
 
 Implementation in the repo:
 
-- Retrieval is done in [src/rag.ts](../src/rag.ts) through the `VectorStore` contract ([src/vectorstores/types.ts](../src/vectorstores/types.ts)); indexing, readiness and cleanup use the same contract and never a database client. The Chroma adapter is [src/vectorstores/chroma.ts](../src/vectorstores/chroma.ts) (it turns the client's errors into typed `VectorStoreError` kinds); `configuredVectorStore` ([src/vectorstores/configured.ts](../src/vectorstores/configured.ts)) gives the store of the runtime config.
+- Retrieval is done in [src/rag.ts](../src/rag.ts) through the `VectorStore` contract ([src/vectorstores/types.ts](../src/vectorstores/types.ts)); indexing, readiness and cleanup use the same contract and never a database client. See [the vector store layer](#531-the-vector-store-layer) below.
 - The retrieval step is a similarity search, optionally merged with a keyword search ([hybrid search](#hybrid-search)), with an optional rerank of its top passages.
 - `/retrieve` and `/query` optionally add the chunks around each passage found, in the same file, as `context` (what the chat model gets in `/query`; the terms are in [Neighbouring passages](./user_api_endpoints.md#terms)); the passages found, their order and scores do not change; each gains `contextChunkStart`/`contextChunkEnd` when it was merged.
 
@@ -534,6 +534,25 @@ The important distinction here is this:
 - Finding chunks alone is no guarantee of answerability; `POST /v1/rag/collections/:collectionId/query` can produce `ANSWER_NOT_IN_RETRIEVED_CONTEXT` if the required factual evidence is missing.
 
 These gaps do not mean that Vanilla RAG is "wrong". This repo is only at baseline level on the retrieval side.
+
+### 5.3.1 The vector store layer
+
+Several vector databases can be installed side by side; each collection uses one of them, and its indexes (one per index version, blue/green) live in that store.
+
+- **Contract**: [src/vectorstores/types.ts](../src/vectorstores/types.ts) (`VectorStore`: ping, create/drop/has an index, count, upsert, query, scan, get by ids, delete by a metadata field) with typed failures ([src/vectorstores/errors.ts](../src/vectorstores/errors.ts), `VectorStoreError` kinds such as `not_found`, `unreachable`, `dimension_mismatch`, `not_configured`). Adapters: [chroma.ts](../src/vectorstores/chroma.ts), [qdrant.ts](../src/vectorstores/qdrant.ts), [pgvector.ts](../src/vectorstores/pgvector.ts), [weaviate.ts](../src/vectorstores/weaviate.ts), [milvus.ts](../src/vectorstores/milvus.ts), [lancedb.ts](../src/vectorstores/lancedb.ts), and [memory.ts](../src/vectorstores/memory.ts), the reference implementation the tests use. One conformance suite ([test/helpers/vectorStoreConformance.ts](../test/helpers/vectorStoreConformance.ts)) runs against each of them.
+- **Installed stores**: `RAG_VECTOR_STORES` and the stores' addresses are machine settings ([src/vectorstores/settings.ts](../src/vectorstores/settings.ts), parsed by `loadConfig`; secrets are redacted wherever an address is reported). The **resolver** ([src/vectorstores/resolver.ts](../src/vectorstores/resolver.ts)) is the one place that maps a store id to its adapter: `src/server.ts` and `src/index.ts` create it once and inject it into the app, the job runner, the build and cleanup, and close it on shutdown. An adapter (and its database client) is created on the store's first use, and client modules are imported one at a time (two clients that load at the same moment can fail). Asking for a store that is not installed is `not_configured`, which the API reports as `VECTOR_STORE_NOT_INSTALLED`.
+- **Which store, where**: a collection names its desired store (`vectorStoreId`) and the store of its active index (`activeVectorStoreId`); an index job records its target (`targetVectorStoreId`) and each physical collection record its own store and vector length. Searches, readability checks and document deletes use the active store; a job builds in its target and copies unchanged chunks from the active store, so moving a collection to another store copies its vectors instead of embedding again; cleanup deletes each retired index in the store its record names.
+- **Vector length**: only Chroma infers it, so the build creates the new index at its first write, with the length of the first vectors (copied or embedded), and fails when a second length appears. The length is recorded in the index snapshot (`embeddingDimensions`); a search compares the query vector with it before calling the store (`409 EMBEDDING_DIMENSION_MISMATCH`).
+
+**Distances are normalized to one scale** (Chroma's, smaller = closer), so `distanceScore` and every collection's `retrievalDistanceThreshold` (default 1.2) mean the same in every store:
+
+| Metric | Contract (what callers see) | Chroma | Qdrant | pgvector | Weaviate | Milvus | LanceDB |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `l2` | squared Euclidean distance | as is | Euclid score, squared | `<->` (Euclidean), squared | `l2-squared`, as is | `L2` (squared), as is | `l2` (squared), as is |
+| `cosine` | 1 - cosine similarity | as is | 1 - Cosine score | `<=>`, as is | `cosine`, as is | 1 - `COSINE` score | `cosine`, as is |
+| `ip` | 1 - dot product | as is | 1 - Dot score | `<#>` (negative dot) + 1 | `dot` (negative dot) + 1 | 1 - `IP` score | `dot`, as is |
+
+Results come back sorted ascending by that distance. Ids, index names and metadata types are kept exactly as written; adapters that need other ids or names map them deterministically (see the contract's module comment).
 
 ### 5.4 Generation layer
 

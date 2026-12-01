@@ -451,7 +451,8 @@ describe("setup wizard and collection defaults over HTTP", () => {
     const owner = await setupFirstAdmin();
 
     const wizard = await call("GET", "/v1/admin/setup-wizard", undefined, { cookie: owner });
-    assert.deepEqual(wizard.body.vectorStores[0], { id: "chroma", kind: "chroma", label: "Chroma", reachable: true, latencyMs: 3, version: "1.5.9" });
+    // Chroma goes through the injectable health check (as in GET /ready); the other stores are pinged.
+    assert.deepEqual(wizard.body.vectorStores[0], { id: "chroma", kind: "chroma", label: "Chroma", reachable: true, latencyMs: 2 });
     assert.deepEqual(
       [wizard.body.vectorStores[1].id, wizard.body.vectorStores[1].reachable, wizard.body.vectorStores[1].error],
       ["pgvector", false, "connection refused"],

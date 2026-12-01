@@ -42,6 +42,7 @@ export const EDIT_FIELD_IDS = {
     embeddingProvider: "editEmbeddingProvider",
     embeddingServiceId: "editEmbeddingService",
     embeddingModel: "editEmbeddingModel",
+    vectorStoreId: "editVectorStore",
 };
 
 export let state = {
@@ -358,6 +359,8 @@ export const elements = {
     editEmbeddingModel: document.getElementById("editEmbeddingModel"),
     editEmbeddingProvider: document.getElementById("editEmbeddingProvider"),
     editEmbeddingService: document.getElementById("editEmbeddingService"),
+    editVectorStore: document.getElementById("editVectorStore"),
+    vectorStoreField: document.getElementById("vectorStoreField"),
     embeddingServiceField: document.getElementById("embeddingServiceField"),
     linkEmbeddingServices: document.getElementById("linkEmbeddingServices"),
     esWarnings: document.getElementById("esWarnings"),

@@ -160,7 +160,46 @@ export function syncModelDiscoveryPanel() {
 }
 
 /** Settings that apply only at the next re-index (shown in the note when an existing collection changes them). */
-const REINDEX_FIELDS = ["sourceFolder", "chunkSize", "chunkOverlap", "distanceMetric", "embeddingProvider", "embeddingServiceId", "embeddingModel"];
+const REINDEX_FIELDS = ["sourceFolder", "chunkSize", "chunkOverlap", "distanceMetric", "embeddingProvider", "embeddingServiceId", "embeddingModel", "vectorStoreId"];
+
+/** The vector databases installed on the server (GET /v1/admin/server-info vectorStores; the first is the default). */
+export function installedVectorStores() {
+    const stores = state.serverInfo?.vectorStores;
+    return Array.isArray(stores) ? stores.filter((store) => typeof store?.id === "string") : [];
+}
+
+/** A store's name for the panel: its label from server-info, else its id. */
+export function vectorStoreLabel(id) {
+    if (!id) return "";
+    return installedVectorStores().find((store) => store.id === id)?.label || id;
+}
+
+/**
+ * The "Vector DB" select: the installed stores, the default (first) preselected for a new collection. Shown only when
+ * there is a choice (two or more stores). A saved collection's store stays selectable even when it is not installed
+ * any more, so the editor never changes it silently.
+ */
+export function syncVectorStoreField(preferredId) {
+    const select = elements.editVectorStore;
+    if (!select) return;
+    const stores = installedVectorStores();
+    // The wanted value is also kept in data-value: it sticks even while the options are not loaded yet.
+    if (preferredId !== undefined) select.dataset.value = preferredId;
+    const wanted = preferredId !== undefined ? preferredId : select.value || select.dataset.value || "";
+    clearNode(select);
+    stores.forEach((store) => {
+        const option = createEl("option", "", store.label || store.id);
+        option.value = store.id;
+        select.appendChild(option);
+    });
+    if (wanted && !stores.some((store) => store.id === wanted)) {
+        const missing = createEl("option", "", `${wanted} (not installed)`);
+        missing.value = wanted;
+        select.appendChild(missing);
+    }
+    select.value = wanted || stores[0]?.id || "";
+    elements.vectorStoreField?.classList.toggle("hidden", stores.length < 2);
+}
 
 /** Editing an existing collection: once a setting that applies at the next re-index changes, say which. */
 /** After any change of a field: the re-index note for settings that apply at the next re-index, and "Unsaved changes". */
@@ -468,6 +507,8 @@ export function clearEditorForm() {
     syncHybridFields(null);
     syncNeighbourFields(null);
     syncSourceFields(null);
+    // A new collection starts on the server's default store (the first installed one).
+    syncVectorStoreField("");
 
     syncModelDiscoveryPanel();
     syncConfigDefaultsPanel();
@@ -715,6 +756,7 @@ export function setupEditorTab(collection) {
     if (elements.editEmbeddingService) elements.editEmbeddingService.dataset.savedProvider = collection.embeddingProvider || "";
     syncEmbeddingServiceField(collection.embeddingProvider === "openai-compatible" ? collection.embeddingServiceId || "" : "");
     elements.editEmbeddingModel.value = fieldValueFromCollection(collection, "embeddingModel");
+    syncVectorStoreField(collection.vectorStoreId || "");
     state.editorInitialSnapshot = readEditorValues();
     syncUnsavedNote();
     syncModelDiscoveryPanel();
@@ -761,6 +803,8 @@ export function readEditorValues() {
         embeddingProvider: readTrimmed(EDIT_FIELD_IDS.embeddingProvider),
         embeddingServiceId: readTrimmed(EDIT_FIELD_IDS.embeddingServiceId),
         embeddingModel: readTrimmed(EDIT_FIELD_IDS.embeddingModel),
+        // Before the options are loaded, the store set for the form (data-value) counts.
+        vectorStoreId: readTrimmed(EDIT_FIELD_IDS.vectorStoreId) || elements.editVectorStore?.dataset.value || "",
     };
 }
 
@@ -814,6 +858,8 @@ export function buildCollectionPayload(mode) {
         addIfText(payload, "embeddingProvider", values.embeddingProvider);
         addIfText(payload, "embeddingModel", values.embeddingModel);
         if (selectedEmbeddingProvider() === "openai-compatible") addIfText(payload, "embeddingServiceId", values.embeddingServiceId);
+        // Only when there is a choice; with one store the server uses it anyway.
+        if (installedVectorStores().length > 1) addIfText(payload, "vectorStoreId", values.vectorStoreId);
         return payload;
     }
 
@@ -835,6 +881,8 @@ export function buildCollectionPayload(mode) {
     }
 
     if (values.distanceMetric && values.distanceMetric !== initial.distanceMetric) payload.distanceMetric = values.distanceMetric;
+    // Another store: saved now, applied by the next re-index (which copies the vectors over).
+    if (values.vectorStoreId && values.vectorStoreId !== initial.vectorStoreId) payload.vectorStoreId = values.vectorStoreId;
 
     ["chunkSize", "chunkOverlap", "retrievalK", "retrievalDistanceThreshold"].forEach((key) => {
         if (values[key] !== undefined && Number.isFinite(values[key]) && values[key] !== initial[key]) payload[key] = values[key];

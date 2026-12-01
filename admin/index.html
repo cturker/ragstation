@@ -1054,6 +1054,15 @@
                         </div>
                     </section>
 
+                    <section id="vectorStoreField" class="hidden space-y-3 border-t border-slate-100 pt-4">
+                        <h4 class="text-xs font-bold text-indigo-600 uppercase tracking-wider">Vector Database</h4>
+                        <div>
+                            <label class="block text-xs font-medium text-slate-500 mb-1" for="editVectorStore">Vector DB</label>
+                            <select id="editVectorStore" class="w-full p-2 border border-slate-200 rounded-lg text-sm bg-white"></select>
+                            <p class="mt-1 text-xs text-slate-500">Where this collection's index is stored. Changing it later needs a re-index, which copies the stored vectors over (nothing is embedded again).</p>
+                        </div>
+                    </section>
+
                     <section id="editReranking" class="space-y-3 border-t border-slate-100 pt-4">
                         <h4 class="text-xs font-bold text-indigo-600 uppercase tracking-wider">Reranking</h4>
                         <p class="text-xs text-slate-500">A reranker reads each candidate passage together with the question and puts the best first, which finds the right passage more often than the search alone. Example: with 5 results and 10 candidates, the search takes the 10 closest passages, the reranker scores them from 0 to 1 and the best 5 are returned. It applies at once, with no re-index. If the model is still loading or busy, searches keep working in the usual order. You can add other rerankers under Retrieval models.</p>

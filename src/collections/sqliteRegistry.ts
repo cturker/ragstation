@@ -13,6 +13,7 @@ import {
   parseCollectionIndexSnapshot,
 } from "./indexState.js";
 import { BUILTIN_EMBEDDING_SERVICE_ID } from "../embeddings/models.js";
+import { LEGACY_VECTOR_STORE_ID } from "../vectorstores/settings.js";
 import type { OperationalLogEvent } from "../observability/logger.js";
 import { AdminUserError, type AdminRole, type AdminUser, type AdminUserStore } from "../admin/users.js";
 import type { ServerSettingsStore, StoredSetting } from "../settings.js";
@@ -106,6 +107,8 @@ type CollectionRow = {
   active_embedding_model: string | null;
   embedding_service_id: string | null;
   active_embedding_service_id: string | null;
+  vector_store_id: string;
+  active_vector_store_id: string | null;
   indexed_file_count: number | null;
   document_count: number | null;
   chunk_count: number | null;
@@ -127,6 +130,7 @@ type IndexJobRow = {
   target_embedding_provider: EmbeddingProvider;
   target_embedding_model: string;
   target_embedding_service_id: string | null;
+  target_vector_store_id: string;
   target_chroma_configuration_json: string;
   started_at: string | null;
   finished_at: string | null;
@@ -246,6 +250,8 @@ type PhysicalCollectionRow = {
   version: string;
   status: PhysicalCollectionStatus;
   chroma_configuration_json: string;
+  vector_store_id: string;
+  dimensions: number | null;
   indexed_file_count: number | null;
   document_count: number | null;
   chunk_count: number | null;
@@ -330,6 +336,8 @@ function initializeSchema(db: SqliteDatabase): void {
       active_embedding_provider TEXT,
       active_embedding_model TEXT,
       active_embedding_service_id TEXT,
+      vector_store_id TEXT NOT NULL DEFAULT 'chroma',
+      active_vector_store_id TEXT,
       indexed_file_count INTEGER,
       document_count INTEGER,
       chunk_count INTEGER,
@@ -350,6 +358,7 @@ function initializeSchema(db: SqliteDatabase): void {
       target_embedding_provider TEXT NOT NULL DEFAULT 'builtin',
       target_embedding_model TEXT NOT NULL,
       target_embedding_service_id TEXT,
+      target_vector_store_id TEXT NOT NULL DEFAULT 'chroma',
       target_chroma_configuration_json TEXT NOT NULL,
       started_at TEXT,
       finished_at TEXT,
@@ -380,6 +389,8 @@ function initializeSchema(db: SqliteDatabase): void {
       version TEXT NOT NULL,
       status TEXT NOT NULL,
       chroma_configuration_json TEXT NOT NULL,
+      vector_store_id TEXT NOT NULL DEFAULT 'chroma',
+      dimensions INTEGER,
       indexed_file_count INTEGER,
       document_count INTEGER,
       chunk_count INTEGER,
@@ -610,6 +621,14 @@ function migrateSchema(db: SqliteDatabase): void {
   ensureColumn(db, "operational_logs", "client_ip", "TEXT");
   db.exec(`CREATE INDEX IF NOT EXISTS idx_operational_logs_access_key_desc
     ON operational_logs(tenant_id, access_key_id, id DESC) WHERE access_key_id IS NOT NULL`);
+  // Selectable vector stores: every existing collection, job and index is in Chroma (the only store until then).
+  ensureColumn(db, "collections", "vector_store_id", "TEXT NOT NULL DEFAULT 'chroma'");
+  if (ensureColumn(db, "collections", "active_vector_store_id", "TEXT")) {
+    db.exec("UPDATE collections SET active_vector_store_id = 'chroma' WHERE active_physical_collection IS NOT NULL");
+  }
+  ensureColumn(db, "index_jobs", "target_vector_store_id", "TEXT NOT NULL DEFAULT 'chroma'");
+  ensureColumn(db, "physical_collections", "vector_store_id", "TEXT NOT NULL DEFAULT 'chroma'");
+  ensureColumn(db, "physical_collections", "dimensions", "INTEGER");
   // Collections no longer read a folder on the server: each one's documents live in <uploadsDir>/<id>, worked out
   // from the id. The last release stored the folder (NOT NULL, no default), so its column must go, or inserts fail.
   // A collection that read a server folder keeps its index, but its own folder is empty: flag its documents as
@@ -621,13 +640,15 @@ function migrateSchema(db: SqliteDatabase): void {
   dropColumnIfExists(db, "collections", "source_kind");
 }
 
-function ensureColumn(db: SqliteDatabase, tableName: string, columnName: string, definition: string): void {
+/** Adds the column when it is missing; true when it was added (so a migration can fill it for existing rows). */
+function ensureColumn(db: SqliteDatabase, tableName: string, columnName: string, definition: string): boolean {
   const columns = db.prepare(`PRAGMA table_info(${tableName})`).all() as Array<{ name: string }>;
   if (columns.some((column) => column.name === columnName)) {
-    return;
+    return false;
   }
 
   db.exec(`ALTER TABLE ${tableName} ADD COLUMN ${columnName} ${definition}`);
+  return true;
 }
 
 function columnExists(db: SqliteDatabase, tableName: string, columnName: string): boolean {
@@ -1750,6 +1771,7 @@ class SqliteCollectionRegistry implements CollectionRegistry, AdminUserStore, Se
         embedding_provider,
         embedding_model,
         embedding_service_id,
+        vector_store_id,
         distance_metric,
         chroma_collection_configuration_json,
         chunk_size,
@@ -1777,6 +1799,7 @@ class SqliteCollectionRegistry implements CollectionRegistry, AdminUserStore, Se
         @embeddingProvider,
         @embeddingModel,
         @embeddingServiceId,
+        @vectorStoreId,
         @distanceMetric,
         @chromaCollectionConfigurationJson,
         @chunkSize,
@@ -1804,6 +1827,7 @@ class SqliteCollectionRegistry implements CollectionRegistry, AdminUserStore, Se
       embeddingProvider: input.embeddingProvider ?? "builtin",
       embeddingModel: input.embeddingModel,
       embeddingServiceId: input.embeddingProvider === "openai-compatible" ? input.embeddingServiceId ?? null : null,
+      vectorStoreId: input.vectorStoreId || LEGACY_VECTOR_STORE_ID,
       distanceMetric: input.distanceMetric,
       chromaCollectionConfigurationJson: JSON.stringify(chromaConfiguration),
       chunkSize: input.chunkSize,
@@ -1861,6 +1885,7 @@ class SqliteCollectionRegistry implements CollectionRegistry, AdminUserStore, Se
     addPatch("embeddingProvider", "embedding_provider", patch.embeddingProvider, updates, values);
     addPatch("embeddingModel", "embedding_model", patch.embeddingModel, updates, values);
     addNullablePatch("embeddingServiceId", "embedding_service_id", patch.embeddingServiceId, updates, values);
+    addPatch("vectorStoreId", "vector_store_id", patch.vectorStoreId, updates, values);
     addPatch("distanceMetric", "distance_metric", patch.distanceMetric, updates, values);
     if (patch.chromaCollectionConfiguration !== undefined || patch.distanceMetric !== undefined) {
       const nextDistanceMetric = patch.distanceMetric ?? existing.distanceMetric;
@@ -1979,6 +2004,8 @@ class SqliteCollectionRegistry implements CollectionRegistry, AdminUserStore, Se
         targetEmbeddingProvider: collection.embedding_provider,
         targetEmbeddingModel: collection.embedding_model,
         targetEmbeddingServiceId: normalizeEmbeddingServiceId(collection.embedding_provider, collection.embedding_service_id) ?? undefined,
+        // The job builds in the store the collection wants now (a later change applies to the next job).
+        targetVectorStoreId: collection.vector_store_id || LEGACY_VECTOR_STORE_ID,
         targetChromaConfiguration,
         requestedMode: input.mode ?? "auto",
         mode: null,
@@ -2003,6 +2030,7 @@ class SqliteCollectionRegistry implements CollectionRegistry, AdminUserStore, Se
           target_embedding_provider,
           target_embedding_model,
           target_embedding_service_id,
+          target_vector_store_id,
           target_chroma_configuration_json,
           requested_mode,
           requested_by,
@@ -2019,6 +2047,7 @@ class SqliteCollectionRegistry implements CollectionRegistry, AdminUserStore, Se
           @targetEmbeddingProvider,
           @targetEmbeddingModel,
           @targetEmbeddingServiceId,
+          @targetVectorStoreId,
           @targetChromaConfigurationJson,
           @requestedMode,
           @requestedBy,
@@ -2036,6 +2065,7 @@ class SqliteCollectionRegistry implements CollectionRegistry, AdminUserStore, Se
         targetEmbeddingProvider: job.targetEmbeddingProvider,
         targetEmbeddingModel: job.targetEmbeddingModel,
         targetEmbeddingServiceId: job.targetEmbeddingServiceId ?? null,
+        targetVectorStoreId: job.targetVectorStoreId,
         targetChromaConfigurationJson: JSON.stringify(job.targetChromaConfiguration),
         requestedMode: job.requestedMode,
         requestedBy: job.requestedBy,
@@ -2298,6 +2328,7 @@ class SqliteCollectionRegistry implements CollectionRegistry, AdminUserStore, Se
       }
 
       const now = new Date().toISOString();
+      const targetVectorStoreId = existing.target_vector_store_id || LEGACY_VECTOR_STORE_ID;
       const activatedResult = this.db.prepare(`
         UPDATE physical_collections
         SET
@@ -2306,6 +2337,8 @@ class SqliteCollectionRegistry implements CollectionRegistry, AdminUserStore, Se
           indexed_file_count = @indexedFileCount,
           document_count = @documentCount,
           chunk_count = @chunkCount,
+          dimensions = COALESCE(@dimensions, dimensions),
+          vector_store_id = @vectorStoreId,
           cleanup_error = NULL
         WHERE name = @newName
           AND tenant_id = @tenantId
@@ -2318,6 +2351,9 @@ class SqliteCollectionRegistry implements CollectionRegistry, AdminUserStore, Se
         collectionId: existing.collection_id,
         version: existing.target_version,
         now,
+        dimensions: result.dimensions ?? null,
+        // The job's store is where the build wrote; the record and the collection name it from now on.
+        vectorStoreId: targetVectorStoreId,
         indexedFileCount: result.indexedFileCount ?? existing.indexed_file_count,
         documentCount: result.documentCount ?? existing.document_count,
         chunkCount: result.chunkCount ?? existing.chunk_count,
@@ -2363,6 +2399,7 @@ class SqliteCollectionRegistry implements CollectionRegistry, AdminUserStore, Se
           active_embedding_provider = @activeEmbeddingProvider,
           active_embedding_model = @activeEmbeddingModel,
           active_embedding_service_id = @activeEmbeddingServiceId,
+          active_vector_store_id = @activeVectorStoreId,
           indexed_file_count = @indexedFileCount,
           document_count = @documentCount,
           chunk_count = @chunkCount,
@@ -2380,6 +2417,8 @@ class SqliteCollectionRegistry implements CollectionRegistry, AdminUserStore, Se
         activeEmbeddingProvider: existing.target_embedding_provider,
         activeEmbeddingModel: existing.target_embedding_model,
         activeEmbeddingServiceId: existing.target_embedding_service_id ?? null,
+        // The store the job built in, not the one the collection wants now.
+        activeVectorStoreId: targetVectorStoreId,
         indexedFileCount: result.indexedFileCount ?? existing.indexed_file_count,
         documentCount: result.documentCount ?? existing.document_count,
         chunkCount: result.chunkCount ?? existing.chunk_count,
@@ -2395,7 +2434,11 @@ class SqliteCollectionRegistry implements CollectionRegistry, AdminUserStore, Se
             embeddingModel: existing.target_embedding_model,
             embeddingServiceId: existing.target_embedding_service_id,
             sourceFolder: collection.source_folder,
+            vectorStoreId: targetVectorStoreId,
           }),
+          ...(result.dimensions ?? physicalRecord.dimensions
+            ? { embeddingDimensions: result.dimensions ?? physicalRecord.dimensions }
+            : {}),
           ...(result.indexSettings ? { formatVersion: result.indexSettings.formatVersion } : {}),
           ...(result.indexSettings?.formatFingerprint ? { formatFingerprint: result.indexSettings.formatFingerprint } : {}),
           ...(result.indexSettings && result.indexSettings.embeddingEndpoint !== undefined
@@ -2675,13 +2718,14 @@ class SqliteCollectionRegistry implements CollectionRegistry, AdminUserStore, Se
     collectionId: string;
     version: string;
     chromaConfiguration: Record<string, unknown>;
+    vectorStoreId?: string;
   }): Promise<PhysicalCollectionRecord> {
     const now = new Date().toISOString();
     this.db.prepare(`
       INSERT INTO physical_collections (
-        name, tenant_id, collection_id, version, status, chroma_configuration_json, created_at
+        name, tenant_id, collection_id, version, status, chroma_configuration_json, vector_store_id, created_at
       ) VALUES (
-        @name, @tenantId, @collectionId, @version, 'building', @chromaConfigurationJson, @now
+        @name, @tenantId, @collectionId, @version, 'building', @chromaConfigurationJson, @vectorStoreId, @now
       )
     `).run({
       name: input.name,
@@ -2689,6 +2733,7 @@ class SqliteCollectionRegistry implements CollectionRegistry, AdminUserStore, Se
       collectionId: input.collectionId,
       version: input.version,
       chromaConfigurationJson: JSON.stringify(input.chromaConfiguration),
+      vectorStoreId: input.vectorStoreId || LEGACY_VECTOR_STORE_ID,
       now
     });
 
@@ -3071,6 +3116,11 @@ function mapCollectionRow(row: CollectionRow): RagCollection {
     activeEmbeddingModel: row.active_embedding_model ?? undefined,
     embeddingServiceId: row.embedding_service_id ?? undefined,
     activeEmbeddingServiceId: row.active_embedding_service_id ?? undefined,
+    vectorStoreId: row.vector_store_id || LEGACY_VECTOR_STORE_ID,
+    // An active index without a recorded store predates selectable stores: it is in Chroma.
+    activeVectorStoreId: row.active_physical_collection
+      ? row.active_vector_store_id || LEGACY_VECTOR_STORE_ID
+      : undefined,
     indexedFileCount: row.indexed_file_count ?? undefined,
     documentCount: row.document_count ?? undefined,
     chunkCount: row.chunk_count ?? undefined,
@@ -3198,6 +3248,7 @@ function mapIndexJobRow(row: IndexJobRow): IndexJob {
     targetEmbeddingProvider: row.target_embedding_provider,
     targetEmbeddingModel: row.target_embedding_model,
     targetEmbeddingServiceId: row.target_embedding_service_id ?? undefined,
+    targetVectorStoreId: row.target_vector_store_id || LEGACY_VECTOR_STORE_ID,
     targetChromaConfiguration: JSON.parse(row.target_chroma_configuration_json) as Record<string, unknown>,
     startedAt: row.started_at ?? undefined,
     finishedAt: row.finished_at ?? undefined,
@@ -3257,6 +3308,8 @@ function mapPhysicalCollectionRow(row: PhysicalCollectionRow): PhysicalCollectio
     version: row.version,
     status: row.status,
     chromaConfiguration: JSON.parse(row.chroma_configuration_json) as Record<string, unknown>,
+    vectorStoreId: row.vector_store_id || LEGACY_VECTOR_STORE_ID,
+    ...(row.dimensions ? { dimensions: row.dimensions } : {}),
     indexedFileCount: row.indexed_file_count ?? undefined,
     documentCount: row.document_count ?? undefined,
     chunkCount: row.chunk_count ?? undefined,

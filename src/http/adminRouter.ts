@@ -30,11 +30,17 @@ import type {
 import { collectionCreateSchema, collectionUpdateSchema } from "./collectionSchemas.js";
 import {
   assertChunkSettings,
+  assertVectorStoreInstalled,
   buildCreateCollectionInput,
   buildCreateValidationDraft,
   buildUpdateValidationDraft,
   validateCollectionDraft,
 } from "./collectionValidation.js";
+import { resolveActiveVectorStore } from "../collections/resolveReadableCollection.js";
+import { activeVectorStoreId, desiredVectorStoreId } from "../collections/indexState.js";
+import { checkChromaHealth } from "../rag.js";
+import { defaultVectorStoreId, describeVectorStores, vectorStoresFor } from "../vectorstores/resolver.js";
+import { redactSecretsInText } from "../vectorstores/settings.js";
 import { createAdminAuthService, NO_ADMIN_USERS, requireCapability, type AdminAuthService, type AdminSessionRecord } from "./adminAuth.js";
 import { DEFAULT_TENANT_ID, isAdminUserStore } from "../admin/users.js";
 import { auditChange } from "../observability/auditChanges.js";
@@ -120,7 +126,7 @@ type JobQueueInfo = { queuePosition: number | null; jobsAhead: number | null; ma
 /** Names of the collection fields an update changed, for the audit log (values are not logged). */
 export function changedCollectionFields(before: RagCollection, after: RagCollection): string[] {
   const fields: Array<keyof RagCollection> = [
-    "displayName", "description", "status", "embeddingProvider", "embeddingModel", "embeddingServiceId",
+    "displayName", "description", "status", "embeddingProvider", "embeddingModel", "embeddingServiceId", "vectorStoreId",
     "distanceMetric", "chromaCollectionConfiguration", "chunkSize", "chunkOverlap", "retrievalK", "retrievalDistanceThreshold",
     "systemPrompt", "sourceFolder", "rerankModel", "rerankCandidates", "rerankMinScore", "hybridSearch", "keywordWeight",
     "neighbourPassages", "neighbourWindow",
@@ -213,6 +219,8 @@ function serializeJob(
 
 export function createAdminRouter(deps: AppDependencies, runtimeConfig: ResolvedConfig = deps.runtimeConfig ?? config) {
   const router = express.Router({ caseSensitive: true });
+  // The installed vector stores: collections may only use these; each index is changed in its own store.
+  const vectorStores = vectorStoresFor(runtimeConfig, deps.vectorStores);
 
   /** Server-side progress of a queued or running job (from its events); finished jobs have none. */
   async function loadActiveJobProgress(context: RequestContext, job: IndexJob): Promise<IndexJobProgressSummary | undefined> {
@@ -574,7 +582,7 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
 
   /** The tenant's defaults for new collections (setup wizard, Settings), else the built-in model and first store. */
   function collectionDefaultsFor(context: RequestContext): Promise<ResolvedCollectionDefaults> {
-    return resolveCollectionDefaults(deps.registry, context, installedVectorStores(deps.vectorStores));
+    return resolveCollectionDefaults(deps.registry, context, installedVectorStores(vectorStores));
   }
 
   async function getConfigDefaults(context: RequestContext) {
@@ -618,6 +626,7 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
   const defaultsRouteDeps = {
     registry: deps.registry,
     runtimeConfig,
+    // The resolver the app was given (the server always passes one); without it the routes list Chroma alone.
     vectorStores: deps.vectorStores,
     chooseEmbeddingService: (context: RequestContext, provider: EmbeddingProvider, requested: string | null | undefined) =>
       chooseEmbeddingService(context, provider, requested, "create"),
@@ -966,12 +975,18 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
 
       const context = res.locals.requestContext as RequestContext;
 
-      // What the request leaves out comes from the tenant's defaults (setup wizard, Settings).
+      // What the request leaves out comes from the tenant's defaults (setup wizard, Settings); a named store must be
+      // installed (422 otherwise).
       const defaults = await collectionDefaultsFor(context);
-      const input: CreateCollectionInput = buildCreateCollectionInput(parsed.data, runtimeConfig, defaults.embedding);
+      const input: CreateCollectionInput = buildCreateCollectionInput(
+        { ...parsed.data, vectorStoreId: parsed.data.vectorStoreId ?? defaults.vectorStoreId },
+        runtimeConfig,
+        defaults.embedding,
+      );
       input.sourceFolder = await chosenSourceFolder(res, parsed.data.sourceFolder);
       input.systemPrompt = (await storedCollectionSystemPrompt(context, parsed.data.systemPrompt)) ?? undefined;
       assertChunkSettings(input);
+      assertVectorStoreInstalled(vectorStores, input.vectorStoreId!);
       const provider = input.embeddingProvider ?? defaults.embedding.provider;
       input.embeddingServiceId = (await chooseEmbeddingService(context, provider, input.embeddingServiceId, "create")) ?? undefined;
 
@@ -997,6 +1012,7 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
           status: collection.status,
           ...(collection.embeddingServiceId ? { embeddingServiceId: collection.embeddingServiceId } : {}),
           ...rerankModelStateFields(collection),
+          vectorStoreId: desiredVectorStoreId(collection),
         },
       });
     } catch (error) {
@@ -1020,6 +1036,9 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
         embeddingProviders: [...EMBEDDING_PROVIDERS],
         distanceMetrics: [...DISTANCE_METRICS],
         servicePresets: SERVICE_PRESETS,
+        // The vector databases installed on this server (RAG_VECTOR_STORES), in order: the first is the default of new
+        // collections. Their state and use: GET /v1/admin/vector-stores.
+        vectorStores: describeVectorStores(vectorStores).map(({ id, kind, label }) => ({ id, kind, label })),
         // The limit of answer generation, stated by the server (the LLM runs outside RAGStation). The settings
         // themselves are at GET /v1/admin/settings.
         generation: { note: LLM_CONCURRENCY_NOTE },
@@ -1046,6 +1065,46 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
           maxWindow: NEIGHBOUR_WINDOW_MAX,
         },
       });
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  // The installed vector databases (RAG_VECTOR_STORES in .env; the first is the default of new collections), each with
+  // its reachability and how many of the tenant's collections use it. Addresses are shown with secrets redacted.
+  router.get("/vector-stores", async (_req, res, next) => {
+    try {
+      const context = res.locals.requestContext as RequestContext;
+      const collections = deps.registry ? await deps.registry.listVisibleCollections(context) : [];
+      const installed = describeVectorStores(vectorStores);
+      const stores = await Promise.all(installed.map(async (info, index) => {
+        const check = info.kind === "chroma"
+          ? deps.healthChecks?.checkChromaHealth ?? checkChromaHealth
+          : deps.healthChecks?.checkVectorStoreHealth ?? checkChromaHealth;
+        const health = await check(runtimeConfig, { store: vectorStores.get(info.id) }).catch((error: unknown) => ({
+          ok: false,
+          latencyMs: 0,
+          error: error instanceof Error ? error.message : String(error),
+        }));
+        const using = collections.filter((collection) => (
+          desiredVectorStoreId(collection) === info.id || activeVectorStoreId(collection) === info.id
+        ));
+        return {
+          id: info.id,
+          kind: info.kind,
+          label: info.label,
+          url: info.location,
+          default: index === 0,
+          reachable: health.ok,
+          latencyMs: health.latencyMs,
+          ...(health.ok || !health.error ? {} : { error: redactSecretsInText(health.error, runtimeConfig.vectorStores) }),
+          // Collections that build in it (desired) or whose active index is in it.
+          collectionCount: using.length,
+          activeCollectionCount: collections.filter((collection) => activeVectorStoreId(collection) === info.id).length,
+        };
+      }));
+      res.setHeader("Cache-Control", "no-store");
+      res.json({ vectorStores: stores, defaultVectorStoreId: defaultVectorStoreId(vectorStores) });
     } catch (error) {
       next(error);
     }
@@ -1266,7 +1325,12 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
 
       const context = res.locals.requestContext as RequestContext;
       const defaults = await collectionDefaultsFor(context);
-      const input = buildCreateCollectionInput(parsed.data, runtimeConfig, defaults.embedding);
+      const input = buildCreateCollectionInput(
+        { ...parsed.data, vectorStoreId: parsed.data.vectorStoreId ?? defaults.vectorStoreId },
+        runtimeConfig,
+        defaults.embedding,
+      );
+      assertVectorStoreInstalled(vectorStores, input.vectorStoreId!);
       input.embeddingServiceId = (await chooseEmbeddingService(
         context,
         input.embeddingProvider ?? defaults.embedding.provider,
@@ -1279,6 +1343,7 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
         deps.registry!,
         context,
         deps.healthChecks,
+        vectorStores,
       );
       res.json(validation);
     } catch (error) {
@@ -1297,6 +1362,7 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
           issues: parsed.error.issues,
         });
       }
+      if (parsed.data.vectorStoreId !== undefined) assertVectorStoreInstalled(vectorStores, parsed.data.vectorStoreId);
 
       const validation = await validateCollectionDraft(
         buildUpdateValidationDraft(collection, await withUpdateEmbeddingService(context, collection, parsed.data)),
@@ -1304,6 +1370,7 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
         deps.registry!,
         context,
         deps.healthChecks,
+        vectorStores,
       );
       res.json(validation);
     } catch (error) {
@@ -1327,6 +1394,8 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
         chunkSize: parsed.data.chunkSize ?? existing.chunkSize,
         chunkOverlap: parsed.data.chunkOverlap ?? existing.chunkOverlap,
       });
+      // Another store takes effect with the next re-index (it copies the stored vectors over); only installed ones.
+      if (parsed.data.vectorStoreId !== undefined) assertVectorStoreInstalled(vectorStores, parsed.data.vectorStoreId);
       const patch = await withUpdateEmbeddingService(context, existing, {
         ...parsed.data,
         sourceFolder: await changedSourceFolder(res, context, existing, parsed.data.sourceFolder),
@@ -1534,19 +1603,22 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
       // first; if that fails, nothing is deleted and the request can be retried.
       let removed = { chunkCount: 0, documentCount: 0 };
       if (collection.activePhysicalCollection) {
+        // In the active index's own store (a store that is not installed: 503 VECTOR_STORE_NOT_INSTALLED, nothing deleted).
+        const store = resolveActiveVectorStore(vectorStores, collection);
         try {
           removed = await (deps.documentIndex?.deleteSourceChunks ?? deleteSourceChunks)({
             name: collection.activePhysicalCollection,
             sourcePath: filePath,
             runtimeConfig,
+            store,
           });
         } catch (error) {
           const reason = error instanceof Error ? error.message : String(error);
           throw new HttpError(
             503,
             "COLLECTION_STORAGE_INCONSISTENT",
-            `The document could not be removed from the search index, so it was not deleted. Check that Chroma is running and try again. (${reason})`,
-            { physicalCollection: collection.activePhysicalCollection },
+            `The document could not be removed from the search index, so it was not deleted. Check that the vector store (${store.id}) is running and try again. (${redactSecretsInText(reason, runtimeConfig.vectorStores)})`,
+            { physicalCollection: collection.activePhysicalCollection, vectorStoreId: store.id },
           );
         }
       }

@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import { describe, it, mock } from "node:test";
+import { ChatOpenAICompletions } from "@langchain/openai";
 import { config } from "../src/config.js";
 import { BuiltinEmbeddings } from "../src/embeddings/builtin.js";
 import { SqliteKeywordIndex } from "../src/keywordIndex/index.js";
-import { retrieveSources } from "../src/rag.js";
+import { answerQuestion, retrieveSources } from "../src/rag.js";
 import { createMemoryVectorStore } from "../src/vectorstores/memory.js";
 
 // Hybrid search and neighbouring passages use only the VectorStore contract, so they work on every store. The query
@@ -77,6 +78,28 @@ describe("searching a vector store through the contract", () => {
     assert.equal(result.context![0]!.chunkStart, 1);
     assert.equal(result.context![0]!.chunkEnd, 3);
     for (const chunk of CHUNKS.slice(1)) assert.ok(result.context![0]!.content.includes(chunk.text));
+  });
+
+  it("gives the chat model the neighbouring chunks from the collection's own store", async (t) => {
+    const { store, keywordIndex } = await setUp("l2");
+    const invoke = t.mock.method(ChatOpenAICompletions.prototype, "invoke", async () => ({ content: "An answer." }) as any);
+    const result = await answerQuestion("ZX77", {
+      ...base,
+      retrievalK: 1,
+      store,
+      keywordIndex,
+      hybrid: { weight: 5, distanceMetric: "l2" },
+      neighbours: { window: 1 },
+      chatTarget: {
+        source: "tenant",
+        serviceId: "llm-1",
+        model: "test-model",
+        connection: { serviceId: "llm-1", baseUrl: "http://chat.test/v1", apiKey: "secret-key-123", version: "v1" },
+      },
+    });
+    assert.deepEqual(result.neighbours, { applied: true, window: 1, added: 2 });
+    const sent = (invoke.mock.calls[0]!.arguments[0] as Array<{ content: string }>).map((message) => String(message.content)).join("\n");
+    for (const chunk of CHUNKS.slice(1)) assert.ok(sent.includes(chunk.text));
   });
 
   it("leaves a keyword hit out whose chunk the store no longer has", async () => {

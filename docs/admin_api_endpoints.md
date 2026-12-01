@@ -96,6 +96,10 @@ Server facts a client needs to build its UI, so it never keeps its own copy of t
   "jobStatuses": ["queued", "running", "succeeded", "failed", "cancelled"],
   "embeddingProviders": ["builtin", "openai-compatible"],
   "distanceMetrics": ["l2", "cosine", "ip"],
+  "vectorStores": [
+    { "id": "chroma", "kind": "chroma", "label": "Chroma" },
+    { "id": "qdrant", "kind": "qdrant", "label": "Qdrant" }
+  ],
   "servicePresets": [
     { "id": "ollama", "label": "Ollama on this computer", "name": "Ollama", "baseUrl": "http://host.docker.internal:11434/v1", "apiKeyRequired": false, "kinds": ["embedding", "chat"] }
   ],
@@ -123,6 +127,7 @@ Server facts a client needs to build its UI, so it never keeps its own copy of t
 - `release` says where the releases live: `notesUrl` (the running version's notes, which the panel links from the version), `releasesUrl`, `composeUrl` (the `docker-compose.yml` of the latest release, for the update commands), `docsUrl` (the repository at the running version's tag, with a trailing slash: append a path such as `docs/configuration.md`, so the panel's Help links show the documentation of the version that runs) and `latestReleaseApi`. `checkForUpdates` follows the Settings value *Check for new versions* live. While it is true, the panel asks `latestReleaseApi` from the admin's browser (admins only, once per page load) and shows "vX.Y.Z available" when the release is newer; the server itself never contacts GitHub.
 - `uploads.maxFileSizeBytes` follows the Settings value *Largest file* live (a saved change shows at once).
 - `uploads.formats` has one entry per extension in `uploads.extensions` (the example shows three): a label to show and `locations`, the source fields passages of that format carry (see [where a passage is in its file](user_api_endpoints.md#post-v1ragcollectionscollectionidretrieve)).
+- `vectorStores` are the vector databases installed on this server (`RAG_VECTOR_STORES` in `.env`, see [configuration](./configuration.md#vector-databases)), in order: the first is the default of new collections. A collection's `vectorStoreId` must be one of these ids. Their reachability and use: [`GET /v1/admin/vector-stores`](#get-v1adminvector-stores).
 - `generation.note` states the limit of answer generation, for clients to show: the LLM runs outside RAGStation.
 - `reranking` gives the limits of `rerankCandidates`. The rerankers a collection can choose are in [`GET /v1/admin/models`](#get-v1adminmodels) (`rerankModels`), because they change while a client is open. See [Reranking](#reranking).
 - `hybridSearch` gives the limits of `keywordWeight`, for forms. See [Hybrid search](#hybrid-search).
@@ -130,6 +135,26 @@ Server facts a client needs to build its UI, so it never keeps its own copy of t
 - `sourceFolders.configured` is `true` when the machine setting `RAG_SOURCE_FOLDERS_DIR` is set (see [configuration](./configuration.md)): collections can then read a [server folder](#server-folders). A create form hides the folder choice when it is `false`.
 - `builtinThreads` is the built-in model's CPU threads (the effective number; a machine setting, `RAG_EMBEDDING_BUILTIN_THREADS`, see [configuration](./configuration.md)). The server-wide limits (queue wait, index jobs at once, requests per minute, ...) and the public API settings are in [`GET /v1/admin/settings`](#server-settings), not here.
 - `servicePresets` are starting points for `POST /v1/admin/embedding-services` and `POST /v1/admin/chat-services` (`kinds` says which fit). Their URLs assume the backend runs in Docker and the service on the same computer; outside Docker use `localhost`.
+
+### `GET /v1/admin/vector-stores`
+
+The vector databases installed on this server, whether each answers right now, and how many of the tenant's collections use it. Capability: `read` (every role); no action token. Only the stores listed in `RAG_VECTOR_STORES` (`.env`) are installed ([configuration](./configuration.md#vector-databases)); a collection can use only these. Each store gets one free reachability call per request (`Cache-Control: no-store`).
+
+```json
+{
+  "vectorStores": [
+    { "id": "chroma", "kind": "chroma", "label": "Chroma", "url": "http://chroma:8000", "default": true,
+      "reachable": true, "latencyMs": 4, "collectionCount": 3, "activeCollectionCount": 3 },
+    { "id": "pgvector", "kind": "pgvector", "label": "PostgreSQL (pgvector)", "url": "postgres://rag:***@db:5432/rag", "default": false,
+      "reachable": false, "latencyMs": 2, "error": "Could not connect to PostgreSQL.", "collectionCount": 1, "activeCollectionCount": 0 }
+  ],
+  "defaultVectorStoreId": "chroma"
+}
+```
+
+- `url` is the store's address (a folder for LanceDB) with passwords and keys replaced by `***`; API keys and tokens are never returned.
+- `collectionCount`: collections that build in the store (their `vectorStoreId`) or whose active index is in it; `activeCollectionCount`: collections whose searches read it now.
+- `default`: the store a new collection gets when the request names none (the first of `RAG_VECTOR_STORES`).
 
 ### `GET /v1/admin/runtime`
 
@@ -471,12 +496,14 @@ Optional:
 - `embeddingServiceId`: `openai-compatible` only; the id of one of the tenant's embedding services
 - `embeddingModel`
 - `sourceFolder`: a folder inside the server folders root to read the documents from instead of uploads (admins only, see [Server folders](#server-folders))
+- `vectorStoreId`: the vector database the collection's index is built in, one of the installed stores (`GET /v1/admin/vector-stores`)
 
 Behavior:
 
 - Returns `201 Created` on success.
 - Documents: every collection gets its own folder, `data/collections/<collection id>`. The folder is worked out from the collection id; a request never gives it, and `sourcePath` is not accepted (`400 INVALID_REQUEST_BODY`). Add the documents with the [files endpoints](#documents-of-a-collection). The one alternative is `sourceFolder`: a folder of the machine owner's server folders root, read instead of uploads (see [Server folders](#server-folders)).
 - Embedding service (`openai-compatible` only): `embeddingServiceId` must be one of the tenant's services (`404 EMBEDDING_SERVICE_NOT_FOUND` otherwise; `400` with the `builtin` provider). Left out, the server picks the service of the tenant's default for new collections when that is one, else the tenant's only service; with several services it asks for `embeddingServiceId` (`400`), with none it returns `422 EMBEDDING_PROVIDER_NOT_CONFIGURED` (add a service first). The response's `collection.embeddingServiceId` shows the choice. Changing it later (PATCH) is a re-index field, like the model; a PATCH that switches a collection to `openai-compatible` without `embeddingServiceId` picks the service the same way.
+- Vector store: omitted `vectorStoreId` means the tenant's default store (chosen on the setup page or under Settings, `GET /v1/admin/collection-defaults`; else the first installed one); a store that is not installed returns `422 VECTOR_STORE_NOT_INSTALLED` (`details.vectorStoreId`, `details.installedVectorStores`) and nothing is created. The response's `collection.vectorStoreId` shows the choice.
 - Embedding: omitted `embeddingProvider` / `embeddingModel` mean the built-in model (`modelDefaults`). `openai-compatible` needs an explicit `embeddingModel` (otherwise `422 UNAVAILABLE_MODEL`). The stored provider and model belong to the collection and never change by themselves.
 - Collections have no chat model. Sending `chatModel` (or any other unknown field) returns `400 INVALID_REQUEST_BODY`. The chat LLM used by `/query` is chosen per tenant and optional (see [chat services and the chat choice](#chat-services-and-the-chat-choice)).
 - Omitted create fields are filled from the *New collections* settings and the model defaults.
@@ -521,8 +548,11 @@ Reindex-bound fields:
 - `embeddingModel`
 - `embeddingServiceId`
 - `sourceFolder` (see [Server folders](#server-folders))
+- `vectorStoreId`
 
 If any reindex-bound field changes, the backend persists the configuration but expects a reindex before the indexed snapshot fully matches the desired settings.
+
+Moving a collection to another vector store (`vectorStoreId`) is cheap: searches keep reading the active index in its old store until the next re-index, and that re-index (`mode: "auto"`) copies every stored chunk and vector from the old store into the new one instead of embedding again (`CHUNKS_REUSED` events, `reusedChunkCount`). Files that changed meanwhile are embedded as usual. The old index is retired in its own store and deleted there by cleanup. Only a change that also needs new vectors (embedding, chunking, metric) rebuilds everything.
 
 This classification applies to `PATCH` (update). On **create**, only `displayName`, `description`, the rerank fields (`rerankModel`, `rerankCandidates`, `rerankMinScore`), the hybrid search fields (`hybridSearch`, `keywordWeight`) and the neighbouring passages fields (`neighbourPassages`, `neighbourWindow`) are treated as immediate; every other field (including `retrievalK`, `retrievalDistanceThreshold`, and `distanceMetric`) is reported under `impact.reindexFields`, because a new collection must be indexed before any indexed setting takes effect.
 
@@ -568,7 +598,7 @@ A collection can also return each passage found together with the chunks around 
 
 ## Live Read Model vs Desired Model
 
-- A collection stores the desired `embeddingProvider` / `embeddingModel` and the `activeEmbeddingProvider` / `activeEmbeddingModel` its active index was built with.
+- A collection stores the desired `embeddingProvider` / `embeddingModel` and the `activeEmbeddingProvider` / `activeEmbeddingModel` its active index was built with; the same for the store: `vectorStoreId` (desired) and `activeVectorStoreId` (where the active index is, what reads use).
 - Updating `embeddingProvider`, `embeddingModel` or `embeddingServiceId` does not immediately change the embedding used by public RAG reads: until the next successful reindex completes, `query` and `retrieve` keep using the collection's snapshotted `activeEmbeddingProvider` / `activeEmbeddingModel`. Reads never fall back to the configured default embedding. So an admin save can succeed while the public query path still runs on the previous embedding.
 - The public readiness payload shows both: `modelAvailability.embeddingProvider` / `embeddingModel` (live reads) and `modelAvailability.desiredEmbeddingProvider` / `desiredEmbeddingModel` when they differ (see [collection readiness](./user_api_endpoints.md#get-v1ragcollectionscollectionidready)).
 
@@ -1305,7 +1335,7 @@ Files that cannot be accepted are listed in `rejected` (`UNSUPPORTED_FILE` or `I
 
 Deletes one document and returns `204 No Content`. URL-encode the name (for example `my%20notes.md`). An unknown name returns `404 DOCUMENT_NOT_FOUND`.
 
-If the collection has an active index, the document's chunks are removed from it first, and the collection's `chunkCount` and `documentCount` are lowered accordingly and `indexedFileCount` by one; the document no longer appears in search results. If Chroma cannot be reached, the response is `503 COLLECTION_STORAGE_INCONSISTENT` and nothing is deleted, so the request can be retried.
+If the collection has an active index, the document's chunks are removed from it first (in the vector store the active index is in), and the collection's `chunkCount` and `documentCount` are lowered accordingly and `indexedFileCount` by one; the document no longer appears in search results. If that store cannot be reached, the response is `503 COLLECTION_STORAGE_INCONSISTENT` (`details.vectorStoreId`) and nothing is deleted, so the request can be retried; if it is not installed any more, `503 VECTOR_STORE_NOT_INSTALLED`.
 
 ## Server folders
 
@@ -1669,7 +1699,8 @@ Rules:
 | `CHAT_SERVICE_IN_USE` | `409` | The chat service is the tenant's chat choice (`details.chatSettings`) |
 | `CHAT_MODEL_MISSING` | `422` | `PUT /chat-settings`: the chat service does not offer the model (`details.availableModels`) |
 | `ACCESS_KEY_NOT_FOUND` | `404` | The access key does not exist for this tenant (or, for snippets, not for this collection) |
-| `COLLECTION_STORAGE_INCONSISTENT` | `503` | Document delete: the document's chunks could not be removed from the search index (Chroma unreachable); nothing was deleted, retry later |
+| `COLLECTION_STORAGE_INCONSISTENT` | `503` | Document delete: the document's chunks could not be removed from the search index (its vector store is unreachable, `details.vectorStoreId`); nothing was deleted, retry later |
+| `VECTOR_STORE_NOT_INSTALLED` | `422` or `503` | `422`: create, update or validate names a `vectorStoreId` that is not installed (`details.installedVectorStores`). `503`: the active index is in a store that is not installed any more (document delete, searches); add it to `RAG_VECTOR_STORES` again or move the collection and re-index |
 | `INVALID_JOB_STATUS` | `400` | Job action was attempted in the wrong job state |
 | `UNAVAILABLE_MODEL` | `422` | Create or reindex preflight: no embedding model for `openai-compatible`, a built-in model outside the catalog, or a model the embedding service does not offer; see `details.availableModels` and `details.recommendedActions` |
 | `EMBEDDING_PROVIDER_NOT_CONFIGURED` | `422` | Create: `openai-compatible` was chosen without a service and the tenant has no embedding service yet; create or reindex: the collection's embedding service was removed |

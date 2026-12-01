@@ -2,12 +2,17 @@ import type { CollectionRegistry } from "../collections/types.js";
 import type { ResolvedConfig } from "../config.js";
 import { deletePhysicalChromaCollection } from "../collections/chromaCollections.js";
 import { isVectorStoreError } from "../vectorstores/errors.js";
+import { vectorStoresFor } from "../vectorstores/resolver.js";
+import { LEGACY_VECTOR_STORE_ID } from "../vectorstores/settings.js";
+import type { VectorStore, VectorStoreResolver } from "../vectorstores/types.js";
 import { emitOperationalLog, type OperationalLogSink } from "../observability/logger.js";
 import type { KeywordIndex } from "../keywordIndex/index.js";
 
 export type DeletePhysicalCollectionFn = (input: {
   name: string;
   runtimeConfig: ResolvedConfig;
+  /** The store the index is in (its record's vectorStoreId). */
+  store?: VectorStore;
 }) => Promise<void>;
 
 export async function cleanupRetiredPhysicalCollections(input: {
@@ -20,12 +25,15 @@ export async function cleanupRetiredPhysicalCollections(input: {
   deletePhysicalCollection?: DeletePhysicalCollectionFn;
   /** Its table of a retired collection is dropped with the Chroma collection (hybrid search). */
   keywordIndex?: KeywordIndex;
+  /** The installed stores; each index is deleted in its own record's store (default: the runtime config's stores). */
+  vectorStores?: VectorStoreResolver;
 }): Promise<number> {
   const { registry, runtimeConfig } = input;
   const nowIso = (input.now ?? new Date()).toISOString();
   const limit = input.limit ?? 10;
   const log = input.log ?? console.log;
   const deletePhysicalCollection = input.deletePhysicalCollection ?? deletePhysicalChromaCollection;
+  const vectorStores = vectorStoresFor(runtimeConfig, input.vectorStores);
 
   // Never throws: a keyword index problem must not block the Chroma cleanup bookkeeping.
   const dropKeywordTable = (name: string) => {
@@ -45,11 +53,24 @@ export async function cleanupRetiredPhysicalCollections(input: {
 
   for (const record of dueCollections) {
     const startedAt = Date.now();
+    const storeId = record.vectorStoreId || LEGACY_VECTOR_STORE_ID;
     log(`Attempting to clean up retired physical collection: ${record.name}`);
     try {
+      let store: VectorStore;
+      try {
+        store = vectorStores.get(storeId);
+      } catch (error) {
+        // Never a crash, never a silent "deleted": the index stays listed until its store is installed again.
+        const reason = error instanceof Error ? error.message : String(error);
+        throw new Error(
+          `Cannot delete ${record.name}: its vector store "${storeId}" is not installed on this server. Add "${storeId}" to RAG_VECTOR_STORES `
+            + `(with its address) and restart to delete it, or remove the index in that database by hand. (${reason})`,
+        );
+      }
       await deletePhysicalCollection({
         name: record.name,
         runtimeConfig,
+        store,
       });
       dropKeywordTable(record.name);
       await registry.markPhysicalCollectionDeleted(record.name);
@@ -63,6 +84,7 @@ export async function cleanupRetiredPhysicalCollections(input: {
         latencyMs: Date.now() - startedAt,
         details: {
           previousStatus: record.status,
+          vectorStoreId: storeId,
           idempotentStorageMissing: false,
         },
       });
@@ -81,6 +103,7 @@ export async function cleanupRetiredPhysicalCollections(input: {
           latencyMs: Date.now() - startedAt,
           details: {
             previousStatus: record.status,
+            vectorStoreId: storeId,
             idempotentStorageMissing: true,
           },
         });
@@ -102,6 +125,7 @@ export async function cleanupRetiredPhysicalCollections(input: {
         message,
         details: {
           previousStatus: record.status,
+          vectorStoreId: storeId,
         },
       });
     }

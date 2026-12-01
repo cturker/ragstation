@@ -11,7 +11,7 @@ import { chatServiceName, loadChatSettings } from "./chatSettings.js";
 import { hasUnsavedChatbotChanges, loadChatbotTab, resetChatbotTab } from "./chatbot.js";
 import { loadAdminCollectionDetail, loadCollections, mergeCollectionIntoState } from "./collections.js";
 import { loadCollectionFiles, resetFilesTab } from "./documents.js";
-import { clearEditorForm, embeddingServiceName, hasUnsavedCollectionChanges, hasValidationBlockers, hasValidationWarnings, loadConfigDefaults, loadModelDiscovery, providerName, setupEditorTab, validateCollectionOnServer } from "./editor.js";
+import { clearEditorForm, embeddingServiceName, hasUnsavedCollectionChanges, hasValidationBlockers, hasValidationWarnings, loadConfigDefaults, loadModelDiscovery, providerName, setupEditorTab, validateCollectionOnServer, vectorStoreLabel } from "./editor.js";
 import { appendIssueSection } from "./health.js";
 import { loadJobs } from "./jobs.js";
 import { loadUseInAppTab } from "./useInApp.js";
@@ -870,12 +870,19 @@ export function renderReadinessData(readiness) {
     clearNode(elements.readinessStatusGrid);
     const availability = readiness.modelAvailability || {};
     const capabilities = readiness.capabilities || {};
+    // The store of the active index (vectorStore), and the one the next re-index builds in when it differs.
+    const store = readiness.vectorStore;
+    const storeName = store ? (store.installed === false ? `${store.label || store.id} (not installed)` : store.label || store.id) : "-";
+    const movingTo = store && readiness.desiredVectorStoreId && readiness.desiredVectorStoreId !== store.id
+        ? ` (moves to ${vectorStoreLabel(readiness.desiredVectorStoreId)} at the next re-index)`
+        : "";
     const rows = [
         createReadinessRow("Collection status", readiness.status),
         createReadinessRow("Active index", readiness.hasActivePhysicalCollection, Boolean(readiness.hasActivePhysicalCollection)),
         createReadinessRow("Active version", readiness.activeVersion || "-"),
-        createReadinessRow("Vector store readable", readiness.chromaReadable, Boolean(readiness.chromaReadable)),
-        createReadinessRow("Chunks in the vector store", formatCount(readiness.chromaCount)),
+        createReadinessRow("Vector DB of the active index", `${storeName}${movingTo}`),
+        createReadinessRow("Vector store readable", store ? store.readable : readiness.chromaReadable, Boolean(store ? store.readable : readiness.chromaReadable)),
+        createReadinessRow("Chunks in the vector store", formatCount(store ? store.count : readiness.chromaCount)),
         createReadinessRow(
             `Embedding: ${providerName(availability.embeddingProvider)}, ${availability.embeddingModel || "-"}`
                 + (availability.embeddingServiceId ? ` via ${embeddingServiceName(availability.embeddingServiceId)}` : ""),
@@ -1116,5 +1123,6 @@ export function describeIndexedValue(field, value) {
     if (value === undefined || value === null || value === "") return field === "embeddingServiceId" ? "server default" : "-";
     if (field === "embeddingProvider") return providerName(value);
     if (field === "embeddingServiceId") return embeddingServiceName(value);
+    if (field === "vectorStoreId") return vectorStoreLabel(value);
     return String(value);
 }

@@ -2,7 +2,7 @@
 
 One server serves one organisation: the admin is the server's owner. Settings live in two places, with one rule: **`.env` is the machine; the admin panel is everything else.**
 
-1. **`.env`** (or the process environment): the machine the server runs on (port, Chroma address, folders, CPU threads). Set once at install, read at start; a change needs a restart. Every variable is optional.
+1. **`.env`** (or the process environment): the machine the server runs on (port, the vector databases and their addresses, folders, CPU threads). Set once at install, read at start; a change needs a restart. Every variable is optional.
 2. **The admin panel** (**Settings**, **Users**, **Embedding services**, **Chat services**, **Use in your app**): everything else. It is stored in the registry (`data/registry.sqlite`) and applies at once, without a restart.
 
 There is no config file. Every setting has a default, so a fresh server runs without any setup; the first start only asks you to create the first admin (see [admin_auth.md](./admin_auth.md)).
@@ -19,6 +19,16 @@ There is no config file. Every setting has a default, so a fresh server runs wit
 | `RAG_SAMPLE_COLLECTION` | `true` | `false` skips the "Sample documents" collection. On a new install it is created when the first admin finishes the setup page, with the defaults chosen there; installs from before that page get it on the very first start |
 | `RAG_SOURCE_FOLDERS_DIR` | empty | Root of the server folders a collection can read instead of uploads (folder sources). Empty = the feature is off. Only admins choose a subfolder, and only inside this root; it is read, never written |
 | `RAG_TRUST_PROXY` | empty | Behind a reverse proxy: which proxies' `X-Forwarded-For` names the client. Empty = off (the address is the one that connects). A number = that many proxies in front (`1`); otherwise a comma-separated list of `loopback`, `linklocal`, `uniquelocal`, addresses or CIDR ranges. `true` and `/0` ranges are refused, and a wrong value stops the server. See [Behind a reverse proxy](#behind-a-reverse-proxy) |
+| `RAG_VECTOR_STORES` | `chroma` | The vector databases installed on this server, a comma list of `chroma`, `qdrant`, `pgvector`, `weaviate`, `milvus`, `lancedb`; the first one is the fallback default (new collections get the default chosen on the setup page or under Settings). See [vector databases](#vector-databases) |
+| `RAG_QDRANT_URL` | none | Qdrant's REST address, e.g. `http://localhost:6333` (required when `qdrant` is listed) |
+| `RAG_QDRANT_API_KEY` | none | Qdrant API key, when the server requires one |
+| `RAG_PGVECTOR_URL` | none | PostgreSQL connection string with the pgvector extension, e.g. `postgres://rag:password@localhost:5432/rag` (required when `pgvector` is listed) |
+| `RAG_WEAVIATE_URL` | none | Weaviate's REST address, e.g. `http://localhost:8080` (required when `weaviate` is listed) |
+| `RAG_WEAVIATE_GRPC_URL` | the REST host, port `50051` | Weaviate's gRPC address, e.g. `http://localhost:50051` |
+| `RAG_MILVUS_ADDRESS` | none | Milvus's gRPC address, e.g. `localhost:19530` (required when `milvus` is listed) |
+| `RAG_MILVUS_TOKEN` | none | Milvus credentials as `user:password`, or a Zilliz Cloud API key |
+| `RAG_LANCEDB_DIR` | `data/lancedb` | The folder of the embedded LanceDB store (no server needed) |
+| `RAG_OLLAMA_URL` | none | An Ollama server's address, e.g. `http://localhost:11434`; the setup page offers its embedding models (`install.sh` writes it; Ollama is used as an embedding or chat service) |
 
 Docker-only variables, read by `docker-compose.yml`: `BACKEND_HOST_PORT` (default `3010`), `CHROMA_HOST_PORT` (default `8000`), `RAG_SOURCE_FOLDERS_HOST_DIR` (default `./source-folders`, the host folder mounted as the root of the server folders) and the choice of vector databases below ([Vector databases, Ollama and a company CA](#vector-databases-ollama-and-a-company-ca-docker)).
 
@@ -30,6 +40,17 @@ Where `.env` is read:
 - **Without Docker**: `npm run dev`, `npm start`, `npm run index` and `npm run admin:reset-password` read a `.env` in the project folder (`--env-file-if-exists=.env`, Node 22.9 or newer). Without a `.env` file the defaults are used.
 
 `RAG_EMBEDDING_BUILTIN_THREADS` sets how many CPU threads the built-in model uses for one inference call (onnxruntime intra-op threads). `0` means automatic (values up to 256 are accepted, a higher one stops the server): half of the available CPUs, at least 1 and at most 8 (6 on a 12-thread machine). In a container the CPU limit counts (cgroup v2 `cpu.max` or cgroup v1 `cpu.cfs_quota_us`/`cpu.cfs_period_us`, so `--cpus 2` gives 1 thread); without a limit, or on Windows and macOS, it is the machine's CPU count. Without a limit onnxruntime uses every core, which competes with the HTTP thread, the document parsing worker and Chroma. A number above 0 is used as given; it is read when the model starts, so a change needs a restart. The effective value is shown as `threads` in `GET /v1/admin/runtime` and as `builtinThreads` in `GET /v1/admin/server-info`. It has no effect on external (`openai-compatible`) embedding services.
+
+### Vector databases
+
+Only the stores listed in `RAG_VECTOR_STORES` are installed: the API lists only these (`GET /v1/admin/server-info` `vectorStores`, `GET /v1/admin/vector-stores`), and a collection can use only one of them. Each collection uses one store, chosen when it is created (the tenant's default store, chosen on the setup page or under Settings, is preselected, else the first listed one; `vectorStoreId` in the API, **Vector DB** in the collection editor, shown when two or more are installed) and changeable later: a change takes effect with the next re-index, which copies the stored vectors from the old store into the new one (nothing is embedded again).
+
+- Unset or empty: `chroma` only, at `RAG_CHROMA_URL` (as in every earlier version).
+- Duplicates are dropped and the order is kept. An unknown name, or a listed store without its address variable (`RAG_QDRANT_URL`, `RAG_PGVECTOR_URL`, `RAG_WEAVIATE_URL`, `RAG_MILVUS_ADDRESS`), stops the server at start with a message that says what to set. A store that is not listed needs no address, even when its variable is set.
+- A store's client is loaded on its first use, so a store that is listed but never used costs nothing.
+- Passwords in addresses (`postgres://user:password@...`) and the API keys and tokens are never returned by the API or shown in the panel: addresses are reported with `***` in their place.
+- Removing a store from the list while collections still use it does not delete anything: their searches answer `503 VECTOR_STORE_NOT_INSTALLED`, their retired indexes wait in `cleanup_failed`, and moving them to an installed store re-embeds everything (the re-index cannot read their stored vectors: `fullReason` `active_index_unreadable`). Add the store back to recover.
+- With Docker, `docker-compose.yml` passes these variables and runs only the databases you chose; `install.sh` writes the choice (next section).
 
 ### Vector databases, Ollama and a company CA (Docker)
 
