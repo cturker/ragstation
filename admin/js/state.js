@@ -1,4 +1,5 @@
 import { emptyChatSettingsState } from "./views/chatSettings.js";
+import { emptyDefaultPromptState } from "./views/promptEditor.js";
 import { emptyModelDiscovery } from "./views/editor.js";
 import { emptyEmbeddingServicesState, emptyServiceViewState } from "./views/services.js";
 
@@ -44,6 +45,8 @@ export let state = {
     embeddingServices: emptyEmbeddingServicesState(),
     chatServices: emptyServiceViewState(),
     chatSettings: emptyChatSettingsState(),
+    // GET /v1/admin/chat-settings/system-prompt: the tenant default prompt, with the no-answer signal and the length limit.
+    defaultPrompt: emptyDefaultPromptState(),
     // GET /v1/admin/users (admins): the users, the roles and the rules.
     users: { loaded: false, loading: false, data: null, error: null },
     // GET /v1/admin/settings: the server's settings, by group.
@@ -247,6 +250,7 @@ export const elements = {
     playgroundTabBtn: document.querySelector('.tab-btn[data-tab="playground"]'),
     filesTabBtn: document.querySelector('.tab-btn[data-tab="files"]'),
     useTabBtn: document.querySelector('.tab-btn[data-tab="use"]'),
+    chatbotTabBtn: document.querySelector('.tab-btn[data-tab="chatbot"]'),
 
     readinessStatusGrid: document.getElementById("readinessStatusGrid"),
     readinessRefreshNotice: document.getElementById("readinessRefreshNotice"),

@@ -1,10 +1,11 @@
-import { adminMutationRequest, apiRequest } from "../api.js";
+import { adminChatSystemPromptUrl, adminMutationRequest, apiRequest } from "../api.js";
 import { canAdminAction } from "../auth.js";
 import { comboboxFor } from "../combobox.js";
 import { confirmDialog } from "../dialog.js";
-import { clearNode, createEl, setButtonLoading, showErrorToast, showToast } from "../dom.js";
+import { clearNode, createEl, formatDateTime, setButtonLoading, showErrorToast, showToast } from "../dom.js";
 import { API, state } from "../state.js";
 import { loadModelDiscovery, renderChatLlmStatus } from "./editor.js";
+import { isPromptDirty, loadDefaultPrompt, promptText, setPromptBadge, syncPromptMeta } from "./promptEditor.js";
 import { SERVICE_VIEWS, loadServices } from "./services.js";
 
 // ---- Answer generation: the tenant's chat choice (a client of /v1/admin/chat-settings) ----
@@ -201,7 +202,105 @@ export async function resetChatSettings() {
     }
 }
 
+// ---- Default system prompt: what collections without their own prompt use (a client of /v1/admin/chat-settings/system-prompt) ----
+
+const dpEl = (id) => document.getElementById(id);
+
+/** Fills the card from the loaded prompt; the text is kept while the user has unsaved edits of it. */
+export function renderDefaultPrompt() {
+    const text = dpEl("dpText");
+    if (!text) return;
+    const { data, error } = state.defaultPrompt;
+    if (data && (!text.dataset.ready || !isPromptDirty(text, text.dataset.saved))) text.value = data.systemPrompt;
+    if (data) {
+        text.dataset.ready = "1";
+        text.dataset.saved = data.systemPrompt;
+    }
+    syncDefaultPromptControls();
+    const errorBox = dpEl("dpError");
+    errorBox.textContent = error && !data ? "Could not load the default prompt." : "";
+    errorBox.classList.toggle("hidden", !(error && !data));
+}
+
+/** Badge, buttons, counter and notes from the loaded prompt and what is typed now (never touches the text). */
+function syncDefaultPromptControls() {
+    const text = dpEl("dpText");
+    if (!text) return;
+    const info = state.defaultPrompt.data;
+    const canManage = canAdminAction("manageChatServices");
+    const dirty = Boolean(info) && isPromptDirty(text, info.systemPrompt);
+    setPromptBadge(dpEl("dpBadge"), !info ? "" : info.source === "tenant" ? "Custom" : "RAGStation default", info?.source === "tenant" ? "custom" : "default");
+    dpEl("dpMeta").textContent = info?.source === "tenant" && info.updatedAt
+        ? `Saved${info.updatedBy ? ` by ${info.updatedBy}` : ""} ${formatDateTime(info.updatedAt)}`
+        : "";
+    text.disabled = !canManage || !info;
+    const save = dpEl("btnDpSave");
+    save.disabled = !canManage || !info || !dirty || !text.value.trim();
+    save.classList.toggle("opacity-50", save.disabled);
+    save.title = canManage ? "" : "Your role cannot change the default prompt.";
+    const reset = dpEl("btnDpReset");
+    reset.disabled = !canManage || info?.source !== "tenant";
+    reset.classList.toggle("opacity-50", reset.disabled);
+    syncPromptMeta({ textarea: text, counter: dpEl("dpCounter"), warning: dpEl("dpWarning"), unsaved: dpEl("dpUnsaved"), saved: info?.systemPrompt ?? "" });
+}
+
+/** After sign-out: the card shows nothing of the previous session. */
+export function resetDefaultPromptCard() {
+    const text = dpEl("dpText");
+    if (!text) return;
+    text.value = "";
+    delete text.dataset.ready;
+    delete text.dataset.saved;
+}
+
+async function saveDefaultPrompt() {
+    const value = promptText(dpEl("dpText"));
+    if (!value) {
+        showToast("The prompt cannot be empty. Use Restore RAGStation default to follow the built-in prompt.", "error");
+        return;
+    }
+    const button = dpEl("btnDpSave");
+    setButtonLoading(button, true, "Saving...");
+    try {
+        state.defaultPrompt.data = await adminMutationRequest(adminChatSystemPromptUrl(), { method: "PUT", body: JSON.stringify({ systemPrompt: value }) });
+        dpEl("dpText").value = state.defaultPrompt.data.systemPrompt;
+        showToast("Default prompt saved. Collections without their own prompt use it from the next question.", "success");
+    } catch (error) {
+        showErrorToast(error, "Saving the default prompt failed");
+    } finally {
+        setButtonLoading(button, false);
+        renderDefaultPrompt();
+    }
+}
+
+async function restoreDefaultPrompt() {
+    const confirmed = await confirmDialog({
+        title: "Restore the RAGStation default prompt?",
+        message: "Your default prompt is removed. Collections without their own prompt use the RAGStation prompt again.",
+        confirmLabel: "Restore default",
+    });
+    if (!confirmed) return;
+    const button = dpEl("btnDpReset");
+    setButtonLoading(button, true, "Restoring...");
+    try {
+        state.defaultPrompt.data = await adminMutationRequest(adminChatSystemPromptUrl(), { method: "DELETE" });
+        dpEl("dpText").value = state.defaultPrompt.data.systemPrompt;
+        showToast("The RAGStation default prompt is in use again.", "success");
+    } catch (error) {
+        showErrorToast(error, "Restoring the default prompt failed");
+    } finally {
+        setButtonLoading(button, false);
+        renderDefaultPrompt();
+    }
+}
+
 export function bindChatSettingsEvents() {
+    dpEl("dpForm")?.addEventListener("submit", (event) => {
+        event.preventDefault();
+        if (!dpEl("btnDpSave").disabled) void saveDefaultPrompt();
+    });
+    dpEl("dpText")?.addEventListener("input", () => syncDefaultPromptControls());
+    dpEl("btnDpReset")?.addEventListener("click", () => void restoreDefaultPrompt());
     document.getElementById("csSettingsForm")?.addEventListener("submit", (event) => {
         event.preventDefault();
         saveChatSettings();
@@ -215,6 +314,7 @@ export function bindChatSettingsEvents() {
 
 /** Opens the Chat services view: the services, the tenant's choice and the models to choose from. */
 export async function loadChatServicesView() {
-    await Promise.all([loadServices(SERVICE_VIEWS.chat), loadChatSettings(), loadModelDiscovery()]);
+    await Promise.all([loadServices(SERVICE_VIEWS.chat), loadChatSettings(), loadModelDiscovery(), loadDefaultPrompt()]);
     renderChatSettings();
+    renderDefaultPrompt();
 }

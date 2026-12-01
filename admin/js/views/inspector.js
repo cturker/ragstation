@@ -8,6 +8,7 @@ import { formatJobCounts, jobRoute, watchJob } from "../jobWatch.js";
 import { recordRoute } from "../router.js";
 import { API, elements, state } from "../state.js";
 import { chatServiceName, loadChatSettings } from "./chatSettings.js";
+import { hasUnsavedChatbotChanges, loadChatbotTab, resetChatbotTab } from "./chatbot.js";
 import { loadAdminCollectionDetail, loadCollections, mergeCollectionIntoState } from "./collections.js";
 import { loadCollectionFiles, resetFilesTab } from "./documents.js";
 import { clearEditorForm, embeddingServiceName, hasUnsavedCollectionChanges, hasValidationBlockers, hasValidationWarnings, loadConfigDefaults, loadModelDiscovery, providerName, setupEditorTab, validateCollectionOnServer } from "./editor.js";
@@ -315,6 +316,7 @@ export async function openInspector(id, options = {}) {
         clearCollectionValidation();
         clearEditorForm();
         resetFilesTab();
+        resetChatbotTab();
         elements.inspectorTitle.textContent = "New collection";
         clearNode(elements.inspectorStatusBadge);
         elements.inspectorStatusBadge.classList.add("hidden");
@@ -346,6 +348,7 @@ export async function openInspector(id, options = {}) {
     elements.inspectorFooter?.classList.remove("hidden");
     elements.btnSave.textContent = "Save changes";
     resetFilesTab();
+    resetChatbotTab();
     resetReadinessAndPlayground("Readiness has not been loaded yet.");
     resetPhysicalCollectionsSection({ message: "Loading the index versions..." });
     renderCollectionIndexStateBanner();
@@ -409,7 +412,7 @@ export function handleOverlayClick(event) {
 /** Closes the inspector the user asked to close; asks first when the settings form has unsaved changes. */
 export async function requestCloseInspector() {
     if (!state.inspectorOpen) return true;
-    const dirty = state.selectedCollection ? hasUnsavedCollectionChanges() : Boolean(elements.editDisplayName?.value.trim());
+    const dirty = state.selectedCollection ? hasUnsavedCollectionChanges() || hasUnsavedChatbotChanges() : Boolean(elements.editDisplayName?.value.trim());
     if (dirty) {
         const discard = await confirmDialog({
             title: "Discard your changes?",
@@ -433,6 +436,7 @@ export function activateTab(tabName) {
     if (tabName === "files" && state.selectedCollection) loadCollectionFiles();
     if (tabName === "playground") updatePlaygroundCapabilityState();
     if (tabName === "use" && state.selectedCollection) loadUseInAppTab();
+    if (tabName === "chatbot" && state.selectedCollection) loadChatbotTab();
 }
 
 export function switchTab(tabName) {
@@ -456,7 +460,7 @@ export function switchTab(tabName) {
 }
 
 export function setCollectionTabsEnabled(enabled) {
-    [elements.readyTabBtn, elements.filesTabBtn, elements.playgroundTabBtn, elements.useTabBtn].forEach((button) => {
+    [elements.readyTabBtn, elements.filesTabBtn, elements.playgroundTabBtn, elements.useTabBtn, elements.chatbotTabBtn].forEach((button) => {
         if (!button) return;
         button.classList.toggle("hidden", !enabled);
         button.disabled = !enabled;

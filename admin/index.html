@@ -346,6 +346,28 @@
                         </div>
                     </form>
                 </div>
+                <!-- Default system prompt (GET/PUT/DELETE /v1/admin/chat-settings/system-prompt) -->
+                <div id="dpCard" class="bg-white rounded-xl border border-slate-200 shadow-sm p-4 space-y-3">
+                    <div class="flex flex-col gap-1 sm:flex-row sm:items-center sm:justify-between">
+                        <h3 class="text-sm font-semibold text-slate-800">Default system prompt</h3>
+                        <span id="dpBadge" class="shrink-0"></span>
+                    </div>
+                    <p class="text-xs text-slate-500">Collections without their own prompt use this. RAGStation adds the retrieved passages after it.</p>
+                    <p id="dpError" class="hidden rounded-lg border border-rose-200 bg-rose-50 p-2 text-xs text-rose-800"></p>
+                    <form id="dpForm" class="space-y-3">
+                        <textarea id="dpText" rows="16" aria-label="Default system prompt" spellcheck="false" class="w-full p-3 border border-slate-200 rounded-lg text-sm font-mono leading-relaxed disabled:bg-slate-50 disabled:text-slate-600"></textarea>
+                        <div class="flex flex-wrap items-center justify-between gap-2">
+                            <span id="dpCounter" class="text-xs text-slate-500"></span>
+                            <span id="dpMeta" class="text-xs text-slate-500"></span>
+                        </div>
+                        <p id="dpWarning" class="hidden rounded-lg border border-amber-200 bg-amber-50 p-2 text-xs text-amber-800"></p>
+                        <div class="flex flex-wrap items-center justify-end gap-3">
+                            <span id="dpUnsaved" role="status" class="hidden mr-auto inline-flex items-center gap-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-sm font-bold text-amber-800"><span class="h-2 w-2 rounded-full bg-amber-500" aria-hidden="true"></span>Unsaved changes</span>
+                            <button type="button" id="btnDpReset" class="px-4 py-2 border border-slate-200 text-slate-700 hover:bg-slate-50 rounded-lg text-sm font-medium">Restore RAGStation default</button>
+                            <button type="submit" id="btnDpSave" class="bg-indigo-600 hover:bg-indigo-700 text-white px-6 py-2 rounded-lg text-sm font-bold shadow-sm">Save</button>
+                        </div>
+                    </form>
+                </div>
                 <div class="bg-white rounded-xl border border-slate-200 shadow-sm p-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                     <p class="text-sm text-slate-600">Connections to OpenAI-compatible chat APIs such as Ollama, OpenAI, OpenRouter or LM Studio. Add one, test it, then choose it with a model under Answer generation. Changes take effect at once, without a restart.</p>
                     <p id="csRoleNote" class="hidden shrink-0 text-xs text-slate-500">Your role can view chat services but not add or change them, or choose the chat LLM.</p>
@@ -557,6 +579,7 @@
                 <button type="button" role="tab" aria-controls="tab-files" aria-selected="false" data-tab="files" class="tab-btn px-4 py-2 text-sm font-medium border-b-2 border-transparent text-slate-500 hover:text-slate-700">Documents</button>
                 <button type="button" role="tab" aria-controls="tab-playground" aria-selected="false" data-tab="playground" class="tab-btn px-4 py-2 text-sm font-medium border-b-2 border-transparent text-slate-500 hover:text-slate-700">Playground</button>
                 <button type="button" role="tab" aria-controls="tab-use" aria-selected="false" data-tab="use" class="tab-btn px-4 py-2 text-sm font-medium border-b-2 border-transparent text-slate-500 hover:text-slate-700 whitespace-nowrap">Use in your app</button>
+                <button type="button" role="tab" aria-controls="tab-chatbot" aria-selected="false" data-tab="chatbot" class="tab-btn px-4 py-2 text-sm font-medium border-b-2 border-transparent text-slate-500 hover:text-slate-700">Chatbot</button>
                 <button type="button" role="tab" aria-controls="tab-editor" aria-selected="false" data-tab="editor" class="tab-btn px-4 py-2 text-sm font-medium border-b-2 border-transparent text-slate-500 hover:text-slate-700">Settings</button>
             </div>
             <a id="tabHelp" target="_blank" rel="noopener noreferrer" class="hidden shrink-0 rounded-full px-2 text-slate-400 transition-colors hover:text-slate-600 focus-visible:outline focus-visible:outline-2 focus-visible:outline-indigo-500">
@@ -693,6 +716,34 @@
                         <p class="text-xs text-slate-500">To try a question without code, use the Playground tab.</p>
                     </div>
                 </section>
+            </div>
+
+            <!-- Tab: Chatbot (the collection's system prompt: PATCH /v1/admin/collections/:id { systemPrompt }) -->
+            <div id="tab-chatbot" role="tabpanel" aria-label="Chatbot" class="tab-content hidden space-y-4">
+                <p class="text-sm text-slate-600">Edit Role and Answer style for the character, Additional instructions for your own rules. Changing Grounding rules can lead to made-up answers.</p>
+                <p id="cbNoLlm" class="hidden rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-800">Answers are off: no chat LLM is chosen, so Query returns no written answers and this prompt has no effect yet. Choose a chat service and model in <a href="#" id="linkChatbotChatServices" class="font-semibold underline">Chat services</a> first.</p>
+                <div class="flex flex-col gap-1 sm:flex-row sm:items-center sm:justify-between">
+                    <label for="cbText" class="text-xs font-bold text-slate-500 uppercase">System prompt</label>
+                    <span id="cbBadge" class="shrink-0"></span>
+                </div>
+                <p id="cbError" class="hidden rounded-lg border border-rose-200 bg-rose-50 p-2 text-xs text-rose-800"></p>
+                <form id="cbForm" class="space-y-3">
+                    <div class="space-y-3">
+                        <textarea id="cbText" rows="18" spellcheck="false" class="w-full p-3 border border-slate-200 rounded-lg text-sm font-mono leading-relaxed disabled:bg-slate-50 disabled:text-slate-600"></textarea>
+                        <div class="flex flex-wrap items-center justify-between gap-2">
+                            <span id="cbCounter" class="text-xs text-slate-500"></span>
+                            <span class="text-xs text-slate-500">RAGStation adds the retrieved passages after this prompt.</span>
+                        </div>
+                        <p id="cbWarning" class="hidden rounded-lg border border-amber-200 bg-amber-50 p-2 text-xs text-amber-800"></p>
+                        <div class="flex flex-wrap items-center justify-end gap-3">
+                            <span id="cbUnsaved" role="status" class="hidden mr-auto inline-flex items-center gap-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-sm font-bold text-amber-800"><span class="h-2 w-2 rounded-full bg-amber-500" aria-hidden="true"></span>Unsaved changes</span>
+                            <button type="button" id="btnCbPlayground" class="px-4 py-2 border border-slate-200 text-slate-700 hover:bg-slate-50 rounded-lg text-sm font-medium">Try it in Playground</button>
+                            <button type="button" id="btnCbReset" class="px-4 py-2 border border-slate-200 text-slate-700 hover:bg-slate-50 rounded-lg text-sm font-medium">Back to default</button>
+                            <button type="submit" id="btnCbSave" class="bg-indigo-600 hover:bg-indigo-700 text-white px-6 py-2 rounded-lg text-sm font-bold shadow-sm">Save</button>
+                        </div>
+                    </div>
+                </form>
+                <p id="cbRoleNote" class="hidden text-xs text-slate-500">Your role can read the prompt but not change it.</p>
             </div>
 
             <!-- Tab: Editor -->

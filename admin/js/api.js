@@ -19,6 +19,11 @@ export function adminCollectionUrl(id) {
     return `${API.admin}/collections/${id}`;
 }
 
+/** The tenant's default system prompt for Query answers (GET/PUT/DELETE). */
+export function adminChatSystemPromptUrl() {
+    return `${API.admin}/chat-settings/system-prompt`;
+}
+
 export function adminCollectionFilesUrl(id, fileName) {
     const base = `${API.admin}/collections/${id}/files`;
     return fileName === undefined ? base : `${base}/${encodeURIComponent(fileName)}`;
