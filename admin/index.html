@@ -799,6 +799,30 @@
                         </div>
                     </section>
 
+                    <section id="editReranking" class="space-y-3 border-t border-slate-100 pt-4">
+                        <h4 class="text-xs font-bold text-indigo-600 uppercase tracking-wider">Reranking</h4>
+                        <p class="text-xs text-slate-500">A reranker reads each candidate passage together with the question and puts the best first, which finds the right passage more often than the search alone. Example: with 5 results and 10 candidates, the search takes the 10 closest passages, the reranker scores them from 0 to 1 and the best 5 are returned. It applies at once, with no re-index. If the model is still loading or busy, searches keep working in the usual order.</p>
+                        <div class="grid grid-cols-1 gap-4 md:grid-cols-2">
+                            <div class="md:col-span-2">
+                                <label class="block text-xs font-medium text-slate-500 mb-1" for="editRerankModel">Reranker model</label>
+                                <select id="editRerankModel" class="w-full p-2 border border-slate-200 rounded-lg text-sm bg-white">
+                                    <option value="">Off</option>
+                                </select>
+                                <div id="editRerankStatus" class="mt-2 hidden flex items-start justify-between gap-3 rounded-lg border border-slate-200 bg-slate-50 p-3"></div>
+                            </div>
+                            <div>
+                                <label class="block text-xs font-medium text-slate-500 mb-1" for="editRerankCandidates">Candidates to score</label>
+                                <input type="number" min="5" max="50" step="1" id="editRerankCandidates" class="w-full p-2 border border-slate-200 rounded-lg text-sm">
+                                <p class="mt-1 text-xs text-slate-500">How many of the closest passages the reranker reads per search (at least the number of results). It can only choose among these. More is slower: 10 take about 0.6 s on a CPU.</p>
+                            </div>
+                            <div>
+                                <label class="block text-xs font-medium text-slate-500 mb-1" for="editRerankMinScore">Minimum rerank score (0-1)</label>
+                                <input type="number" min="0" max="1" step="0.05" id="editRerankMinScore" class="w-full p-2 border border-slate-200 rounded-lg text-sm">
+                                <p class="mt-1 text-xs text-slate-500">Empty means no filter. Passages scoring lower are left out; if none is left, the search finds nothing.</p>
+                            </div>
+                        </div>
+                    </section>
+
                     <section class="space-y-2 border-t border-slate-100 pt-4">
                         <h4 class="text-xs font-bold text-indigo-600 uppercase tracking-wider">Language Model</h4>
                         <p id="chatLlmStatus" class="rounded-lg border border-slate-200 bg-slate-50 p-2 text-sm text-slate-600">Loading the chat choice...</p>
@@ -816,7 +840,7 @@
                                 <span id="configDefaultsStatus" class="rounded-full bg-slate-200 px-2 py-1 text-[11px] font-bold uppercase tracking-wider text-slate-600">Loading</span>
                             </div>
                         </div>
-                        <p class="text-xs text-slate-500">Leave a field empty to use the server default. Chunk settings and the distance metric apply at the next re-index; the number of results and the threshold apply at once.</p>
+                        <p class="text-xs text-slate-500">Leave a field empty to use the server default. Chunk settings and the distance metric apply at the next re-index; the number of results, the threshold and reranking apply at once.</p>
                         <div class="grid grid-cols-1 gap-4 md:grid-cols-2">
                             <div>
                                 <label class="block text-xs font-medium text-slate-500 mb-1" for="editChunkSize">Chunk size (characters)</label>

@@ -11,6 +11,7 @@ import { assertNoRemovedSettings, config, type ResolvedConfig } from "./config.j
 import { loadStoredSettings } from "./settings.js";
 import { ensureSampleCollection } from "./samples/sampleCollection.js";
 import { closeBuiltinModels, defaultEmbeddingTarget } from "./embeddings/index.js";
+import { closeRerankModels, prepareRerankModel, rerankModelState } from "./reranking/builtinReranker.js";
 import { closeParsingWorker } from "./ingestion/parsingWorkerHost.js";
 import {
   createConsoleLogSink,
@@ -222,6 +223,14 @@ export async function startServer(input: {
     log.log(formatSetupCode(runtimeConfig, adminAuth.setup.code()));
   }
 
+  // Rerank models used by a collection and already downloaded are loaded now, so the first search after a restart is
+  // reranked (a model that is not downloaded yet waits until a collection turns it on or a search needs it).
+  for (const model of registry.listRerankModelsInUse?.() ?? []) {
+    if (rerankModelState(model, runtimeConfig.embedding.cacheDir).state === "loading") {
+      prepareRerankModel(model, runtimeConfig.embedding.cacheDir, { threads: runtimeConfig.embedding.builtinThreads });
+    }
+  }
+
   // Maintenance first (fails stale running jobs), then the jobs still queued from before the restart are queued
   // again (in their order), then the first-run sample collection. None of it blocks serving.
   const startupMaintenancePromise = Promise.resolve()
@@ -294,7 +303,8 @@ async function main(): Promise<void> {
       await jobsStopped;
       console.log("Job runner shut down.");
 
-      // The built-in embedding model runs in a worker thread: stop it once no job uses it.
+      // The built-in models run in worker threads: stop them once no job uses them.
+      await closeRerankModels();
       await closeBuiltinModels();
       // The document parsing worker too (index jobs are done).
       await closeParsingWorker();

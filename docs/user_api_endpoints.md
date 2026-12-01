@@ -577,9 +577,25 @@ Notes:
 - `query` internally performs retrieval first.
 - `query.sources` may be a subset of the broader retrieval result set because the backend trims context to fit generation limits. They carry the same location fields as retrieve sources, and the chat model sees each passage labelled with its file and location (page, slide, section, sheet and rows), so an answer can cite them.
 - `query.embeddingProvider` / `query.embeddingModel` are the effective embedding (the collection's active pair) used to retrieve the grounding context.
+- **Reranking.** When the collection has a reranker, see [Reranking](#reranking): each source may carry `rerankScore` and the response carries `rerank`.
 - `query.chatModel` / `query.chatServiceId` are the chat LLM that generated the answer.
 - The answer is grounded only in the retrieved context. Its character (tone, length, format, language; by default the language of the question) follows the collection's **system prompt**, set by admins (collection default, else the tenant's default, else the built-in prompt). This API neither shows nor changes it, and there is no per-request prompt. A custom prompt that drops the no-answer signal makes a "no answer" undetectable: the model then answers in its own words instead of the `422` below. See [The system prompt of answers](./admin_api_endpoints.md#the-system-prompt-of-answers).
 - The backend may return `422` even when the request is syntactically valid, because the model could not produce a grounded answer.
+
+### Reranking
+
+An admin can turn on a built-in reranker per collection ([Reranking](./admin_api_endpoints.md#reranking)). Then `retrieve` and `query` (JSON and `text/event-stream`) behave as follows; a collection without a reranker is unchanged and has none of these fields.
+
+- How a search runs, for example with `k` 5 and `rerankCandidates` 10:
+  1. The search fetches the 30 closest chunks (three times the larger of `k` and `rerankCandidates`, at most 150).
+  2. Chunks beyond the distance threshold and repeated texts are left out.
+  3. The first 10 of what is left go to the reranker. It reads each one together with the question and scores it from 0 to 1 (1 = best).
+  4. They are sorted by that score, those under `rerankMinScore` (if set) are left out, and the best 5 are returned.
+
+  So a passage the vector search ranked 6th to 10th can reach the top 5, but the reranker never sees a passage outside the first 10 or one the distance threshold removed. More candidates are slower (10 took about 0.6 s per search on a CPU). `rerankCandidates` below `k` counts as `k`. Each scored source carries `rerankScore` beside `distanceScore`; `query` gives the returned passages to the chat LLM as usual.
+- The response carries `rerank`: `{ "model": "...", "applied": true, "candidates": 10 }`. When the reranker could not run, the search does **not** fail: the passages come back in vector order and `applied` is `false` with a `reason`: `model_loading` (downloading or loading), `busy` (waiting for the model longer than the setting `queueTimeoutMs`), `timeout` (scoring longer than the step timeout) or `failed` (the model raised an error). A client can show or ignore this.
+- If the collection's `rerankMinScore` leaves no passage, the result is treated like a distance threshold that removes everything: no sources, and `query` answers with the no-answer `422`.
+- `timings.rerankMs` and the `reranking` stage appear only for such collections.
 
 ### Request stages and timings
 
@@ -590,6 +606,7 @@ Every `retrieve` and `query` response has `timings` (milliseconds), so a client 
 | `queueMs` | Waiting before the query embedding started: the built-in model loading, or the model's queue (an indexing batch or other searches ahead) |
 | `embeddingMs` | Embedding the question |
 | `searchMs` | The vector search in Chroma |
+| `rerankMs` | Scoring the passages with the reranker; only when the collection has one |
 | `generationQueueMs` | `query` only: waiting in RAGStation's queue for the chat service (more requests than its `maxParallelRequests`) |
 | `generationMs` | `query` only: generating the answer, as long as the LLM server takes (including any wait inside it) |
 | `totalMs` | The whole request, from its arrival: the collection and readiness checks before these stages included |
@@ -612,7 +629,7 @@ event: result
 data: { ...the same body as the JSON response... }
 ```
 
-- `stage` is `queued` (waiting before the query embedding starts), `embedding`, `searching`, `generation_queued` (waiting for a chat LLM slot, `query` only) or `generating` (`query` only). Stages arrive in this order and only when they happen: a request that does not wait gets no `queued` event.
+- `stage` is `queued` (waiting before the query embedding starts), `embedding`, `searching`, `reranking` (scoring the passages; only when the collection has a reranker), `generation_queued` (waiting for a chat LLM slot, `query` only) or `generating` (`query` only). Stages arrive in this order and only when they happen: a request that does not wait gets no `queued` event.
 - `waitingFor` is only on `queued` / `generation_queued`: `indexing` (the embedding model is busy with an index job's batch), `other_requests` (other searches or answers hold the slots) or `model_loading` (the built-in model is loading; on its very first use it is also downloaded). It never names other collections or tenants.
 - A client that disconnects, or a search that times out, leaves the queue: its search is never embedded (how searches are queued and merged: [concurrency.md](./concurrency.md#what-you-can-rely-on)).
 - The last event is exactly one `result` (the JSON response body) or one `error` (the same error envelope as in JSON mode; its `status` field is the HTTP status the JSON mode would have used).

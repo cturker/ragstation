@@ -4,6 +4,14 @@ What each release changed. The Docker image `ghcr.io/kmkarakaya/ragstation:lates
 
 Before 1.0, a release may change the API or settings in ways that need action; its notes then say what to do (for example re-index a collection).
 
+## Unreleased
+
+Better ordering of search results.
+
+- **Reranking per collection.** An admin can turn on a built-in reranker for a collection (Settings tab, **Reranking**; fields `rerankModel`, `rerankCandidates`, `rerankMinScore`). It reads the best candidate passages together with the question and puts the most relevant first. On the evaluation set the right passage is first in 98% of the questions instead of 96% (mean reciprocal rank 0.99 instead of 0.97), at about 0.6 s (10 candidates) to 1.2 s (20) more per search on a CPU. The model (`Horizon-Labs/multilingual-reranker-small`, multilingual, about 303 MB) downloads in the background when a collection turns it on; it is not part of the Docker image.
+- **No re-index, no failures.** It applies at once. While the model is downloading, busy or failing, searches keep working in vector order and the response says `rerank.applied: false` with a reason.
+- **In the API.** Sources may carry `rerankScore`, responses `rerank`, timings `rerankMs`, and the stage stream a `reranking` stage. `GET /v1/admin/server-info` has `reranking`, `GET /v1/admin/runtime` has `rerankModels`, and the Playground and Health views show them. `npm run eval -- --rerank` measures it.
+
 ## 0.3.0 (2026-12-01)
 
 Each collection can have its own chatbot character.

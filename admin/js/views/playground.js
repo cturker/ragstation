@@ -25,6 +25,7 @@ export function setPlaygroundMode(mode) {
 const STAGE_TEXT = {
     embedding: "Embedding the question…",
     searching: "Searching the collection…",
+    reranking: "Reranking the passages…",
     generation_queued: "Waiting for the chat LLM: other answers are being generated…",
     generating: "Generating the answer…",
 };
@@ -47,6 +48,7 @@ const TIMING_LABELS = [
     ["queueMs", "queue"],
     ["embeddingMs", "embedding"],
     ["searchMs", "search"],
+    ["rerankMs", "rerank"],
     ["generationQueueMs", "chat queue"],
     ["generationMs", "generation"],
     ["totalMs", "total"],
@@ -60,7 +62,24 @@ export function formatTimings(timings) {
     return parts.length > 0 ? parts.join(" · ") : null;
 }
 
+const RERANK_REASON_TEXT = {
+    model_loading: "the reranker model is still loading",
+    busy: "the reranker was busy",
+    timeout: "the reranker took too long",
+    failed: "the reranker failed",
+};
+
+/** "Reranked by <model>" or "Not reranked: <reason>" from the response's rerank block; null when the collection has no reranker. */
+export function describeRerank(rerank) {
+    if (!rerank || typeof rerank !== "object") return null;
+    if (rerank.applied) return `Reranked by ${rerank.model} (${rerank.candidates} candidates)`;
+    const reason = rerank.reason ? (RERANK_REASON_TEXT[rerank.reason] ?? rerank.reason) : "";
+    return `Not reranked${reason ? `: ${reason}` : ""}`;
+}
+
 function appendTimings(meta, data) {
+    const rerank = describeRerank(data?.rerank);
+    if (rerank) meta.appendChild(createMetaItem("Reranking", rerank, "sm:col-span-2"));
     const text = formatTimings(data?.timings);
     if (text) meta.appendChild(createMetaItem("Timings", text, "sm:col-span-2"));
 }
@@ -94,6 +113,7 @@ export function renderSourceFields(source, index) {
         ["Location", location],
         ["Chunk", source.chunkIndex],
         ["Distance", formatMetric(source.distanceScore)],
+        ["Rerank score", formatMetric(source.rerankScore)],
     ].forEach(([label, value]) => {
         if (value !== undefined && value !== null && value !== "") grid.appendChild(createMetaItem(label, value));
     });

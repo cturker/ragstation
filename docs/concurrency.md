@@ -54,6 +54,15 @@ RAGStation serves many collections, tenants and users from one backend process, 
 - **Built-in model threads** (`RAG_EMBEDDING_BUILTIN_THREADS`, rules in [configuration.md](./configuration.md#the-machine-env)): onnxruntime otherwise uses every core and competes with the HTTP thread, the parsing worker and Chroma. In a one-off micro-benchmark on a 12-thread development machine, 6 threads were the fastest for a search (about 240 ms; 10-12 threads gave 230-440 ms and were noisier) and for a document batch. Searches got markedly slower when other programs loaded the CPU; that was observed during the load test, not measured on its own.
 - One Chroma readability check per retrieve/query (not two).
 
+## Reranking
+
+A collection with a reranker ([admin fields](./admin_api_endpoints.md#reranking)) scores its candidate passages with a built-in cross-encoder after the vector search. The model runs in its own worker thread, so it never blocks the HTTP server, with the same onnx threads as the built-in embedding model (`RAG_EMBEDDING_BUILTIN_THREADS`).
+
+- **One request at a time per rerank model.** Each model has one slot (a semaphore); tenants take turns for it, like for chat services. The model is shared by every collection that uses it.
+- **Waiting is bounded, and never fatal.** A search waits for the slot at most the setting `queueTimeoutMs`; scoring may take at most the step timeout. When the wait or the scoring runs out, the model is still downloading or loading, or it fails, the search does not fail and does not return `503`: it returns the passages in vector order with `rerank.applied: false` and a `reason` (`busy`, `timeout`, `model_loading`, `failed`), and writes an operational log line (operation `rerank`, status `skipped`).
+- **Cost.** Scoring takes time in proportion to `rerankCandidates` (on the evaluation set, on a CPU: about 0.6 s with 10 candidates and 1.2 s with 20). It is reported as `timings.rerankMs` and as the `reranking` stage.
+- **What you can see.** `GET /v1/admin/runtime` lists `rerankModels` with `state`, `inUse` and `waiting`.
+
 ## Query and the LLM
 
 Retrieval is RAGStation's own work and everything above applies to it. Answers (`/query`) are different:
@@ -78,6 +87,7 @@ Every part of this is visible through the API. The admin panel only displays it.
 | Where a search's time went | `timings` on every retrieve and query response ([fields](./user_api_endpoints.md#request-stages-and-timings)) |
 | What a request is doing right now, and why it waits | `Accept: text/event-stream` and the `stage` events with `waitingFor` ([stage stream](./user_api_endpoints.md#request-stages-and-timings)) |
 | How far an index job is, and where it waits | `progress` and `queuePosition` of `GET /v1/admin/jobs/:id` ([job fields](./admin_api_endpoints.md#get-v1adminjobsjobid)); `mode`, `fullReason` and reuse counts for an incremental re-index |
+| Rerank models and their queue | `rerankModels` in `GET /v1/admin/runtime` |
 | What the server is busy with | `GET /v1/admin/runtime` ([fields](./admin_api_endpoints.md#get-v1adminruntime); how the Health view reads it: [operations.md](./operations.md#logs-and-timings)) |
 | The settings in force | `GET /v1/admin/settings`; the machine's CPU threads in `GET /v1/admin/server-info` → `builtinThreads` |
 

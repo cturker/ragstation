@@ -55,6 +55,9 @@ export type CollectionValidationDraft = {
   chunkOverlap: number;
   retrievalK: number;
   retrievalDistanceThreshold: number;
+  rerankModel?: string | null;
+  rerankCandidates?: number | null;
+  rerankMinScore?: number | null;
   changedFields: string[];
   activePhysicalCollection?: string;
   activeVersion?: string;
@@ -75,11 +78,16 @@ function makeIssue(
   return recommendedAction ? { code, message, recommendedAction } : { code, message };
 }
 
+const RERANK_FIELDS = ["rerankModel", "rerankCandidates", "rerankMinScore"];
+
 const IMMEDIATE_FIELDS = new Set([
   "displayName",
   "description",
   "retrievalK",
   "retrievalDistanceThreshold",
+  "rerankModel",
+  "rerankCandidates",
+  "rerankMinScore",
 ]);
 
 const REINDEX_FIELDS = new Set([
@@ -105,6 +113,9 @@ const VALIDATION_FIELD_ORDER = [
   "chunkOverlap",
   "retrievalK",
   "retrievalDistanceThreshold",
+  "rerankModel",
+  "rerankCandidates",
+  "rerankMinScore",
   "embeddingProvider",
   "embeddingModel",
   "embeddingServiceId",
@@ -116,8 +127,9 @@ function buildImpact(draft: CollectionValidationDraft): CollectionValidationImpa
   const reindexFields = changedFields.filter((field) => REINDEX_FIELDS.has(field));
 
   if (draft.mode === "create") {
-    const createImmediateFields = changedFields.filter((field) => ["displayName", "description"].includes(field));
-    const createReindexFields = changedFields.filter((field) => !["displayName", "description"].includes(field));
+    const createImmediate = ["displayName", "description", ...RERANK_FIELDS];
+    const createImmediateFields = changedFields.filter((field) => createImmediate.includes(field));
+    const createReindexFields = changedFields.filter((field) => !createImmediate.includes(field));
     return {
       reindexRequired: true,
       immediateFields: createImmediateFields,
@@ -169,6 +181,9 @@ export function buildCreateCollectionInput(
     description: input.description,
     embeddingServiceId: input.embeddingServiceId,
     systemPrompt: input.systemPrompt,
+    rerankModel: input.rerankModel,
+    rerankCandidates: input.rerankCandidates,
+    rerankMinScore: input.rerankMinScore,
     distanceMetric: input.distanceMetric ?? runtimeConfig.collectionDefaults.distanceMetric,
     chunkSize: input.chunkSize ?? runtimeConfig.collectionDefaults.chunkSize,
     chunkOverlap: input.chunkOverlap ?? runtimeConfig.collectionDefaults.chunkOverlap,
@@ -198,6 +213,7 @@ export function buildCreateValidationDraft(
 ): CollectionValidationDraft {
   const changedFields = VALIDATION_FIELD_ORDER.filter((field) => {
     if (field === "description") return input.description !== undefined;
+    if (RERANK_FIELDS.includes(field)) return input[field as keyof CreateCollectionInput] != null;
     return true;
   });
 
@@ -213,6 +229,9 @@ export function buildCreateValidationDraft(
     chunkOverlap: input.chunkOverlap,
     retrievalK: input.retrievalK,
     retrievalDistanceThreshold: input.retrievalDistanceThreshold,
+    rerankModel: input.rerankModel ?? null,
+    rerankCandidates: input.rerankCandidates ?? null,
+    rerankMinScore: input.rerankMinScore ?? null,
     changedFields,
   };
 }
@@ -232,6 +251,9 @@ function buildChangedFields(collection: RagCollection, patch: UpdateCollectionPa
   pushIfChanged("chunkOverlap", collection.chunkOverlap);
   pushIfChanged("retrievalK", collection.retrievalK);
   pushIfChanged("retrievalDistanceThreshold", collection.retrievalDistanceThreshold);
+  for (const field of RERANK_FIELDS as ("rerankModel" | "rerankCandidates" | "rerankMinScore")[]) {
+    if (patch[field] !== undefined && (patch[field] ?? null) !== (collection[field] ?? null)) changed.push(field);
+  }
   pushIfChanged("embeddingProvider", collection.embeddingProvider);
   pushIfChanged("embeddingModel", collection.embeddingModel);
   if (patch.embeddingServiceId !== undefined) {
@@ -280,6 +302,9 @@ export function buildUpdateValidationDraft(
     chunkOverlap: patch.chunkOverlap ?? collection.chunkOverlap,
     retrievalK: patch.retrievalK ?? collection.retrievalK,
     retrievalDistanceThreshold: patch.retrievalDistanceThreshold ?? collection.retrievalDistanceThreshold,
+    rerankModel: patch.rerankModel !== undefined ? patch.rerankModel : collection.rerankModel ?? null,
+    rerankCandidates: patch.rerankCandidates !== undefined ? patch.rerankCandidates : collection.rerankCandidates ?? null,
+    rerankMinScore: patch.rerankMinScore !== undefined ? patch.rerankMinScore : collection.rerankMinScore ?? null,
     changedFields,
     activePhysicalCollection: collection.activePhysicalCollection,
     activeVersion: collection.activeVersion,

@@ -1,20 +1,13 @@
-import { Worker } from "node:worker_threads";
-import { spawnWorker, workerScriptUrl } from "../workers/spawnWorker.js";
-import type { BuiltinModelLoader, EmbedOptions, LoadedBuiltinModel } from "./builtin.js";
+import { closeModelWorkers, startModelWorker } from "../workers/modelWorkerClient.js";
+import { workerScriptUrl } from "../workers/spawnWorker.js";
+import type { BuiltinModelLoader, LoadedBuiltinModel } from "./builtin.js";
 
 /**
- * Runs a built-in embedding model in a worker thread. onnxruntime-node runs inference synchronously on the
- * thread that calls it, so in the main thread every embedding batch would stop the HTTP server from answering
- * (other collections' searches, the admin panel, /health). The worker owns the model (one copy, as before);
- * the main thread only queues texts and gets vectors back.
+ * Runs a built-in embedding model in a worker thread (see ../workers/modelWorkerClient.ts for the protocol and the
+ * queue). The order of calls is decided before that, by the model's EmbeddingScheduler (scheduler.ts), which sends
+ * one call at a time; the worker client's small queue only keeps queries ahead if it ever holds more.
  *
- * One batch is sent to the worker at a time. The order is decided before that, by the model's EmbeddingScheduler
- * (scheduler.ts), which sends one call at a time; the small queue here only keeps queries ahead if it ever holds more.
- *
- * Protocol (see builtinWorker.ts):
- *   worker -> main  { type: "loaded" } | { type: "load-error", message }
- *   main -> worker  { type: "embed", id, texts }
- *   worker -> main  { type: "vectors", id, vectors: Float32Array[] } | { type: "embed-error", id, message }
+ * Payload: the texts to embed; result: one Float32Array per text.
  */
 
 export type WorkerModelLoaderOptions = {
@@ -24,153 +17,30 @@ export type WorkerModelLoaderOptions = {
   workerData?: Record<string, unknown>;
 };
 
-type QueuedEmbed = {
-  id: number;
-  texts: string[];
-  priority: "query" | "document";
-  onStart?: () => void;
-  resolve: (vectors: number[][]) => void;
-  reject: (error: Error) => void;
-};
-
-/** Every worker that is starting or running, so they can all be stopped at shutdown. */
-const liveWorkers = new Set<Worker>();
-/** Workers stopped on purpose (close, shutdown): their exit is not reported as a crash. */
-const closedWorkers = new WeakSet<Worker>();
-
 export function defaultBuiltinWorkerUrl(): URL {
   return workerScriptUrl(import.meta.url, "builtinWorker");
 }
 
-/** Stops every built-in embedding worker (server shutdown, tests). Requests still waiting are rejected. */
+/** Stops every built-in model worker (server shutdown, tests). Requests still waiting are rejected. */
 export async function closeBuiltinWorkers(): Promise<void> {
-  const workers = [...liveWorkers];
-  liveWorkers.clear();
-  workers.forEach((worker) => closedWorkers.add(worker));
-  await Promise.allSettled(workers.map((worker) => worker.terminate()));
+  await closeModelWorkers();
 }
-
-class WorkerModel implements LoadedBuiltinModel {
-  private readonly queue: QueuedEmbed[] = [];
-  private running: QueuedEmbed | null = null;
-  private nextId = 1;
-  private stopped: Error | null = null;
-  private readonly stoppedListeners: Array<() => void> = [];
-
-  constructor(private readonly worker: Worker, private readonly modelId: string) {
-    worker.on("message", (message: WorkerMessage) => this.onMessage(message));
-    worker.on("error", (error) => this.stop(new Error(`Built-in embedding worker for ${modelId} failed: ${error.message}`)));
-    worker.on("exit", (code) => this.stop(new Error(closedWorkers.has(worker)
-      ? "The built-in embedding worker was stopped (the server is shutting down)."
-      : `Built-in embedding worker stopped unexpectedly (exit code ${code}). The next request starts it again.`)));
-    this.syncRef();
-  }
-
-  embed(texts: string[], options: EmbedOptions = {}): Promise<number[][]> {
-    if (this.stopped) return Promise.reject(this.stopped);
-    return new Promise((resolve, reject) => {
-      const item: QueuedEmbed = {
-        id: this.nextId++,
-        texts,
-        priority: options.priority ?? "document",
-        onStart: options.onStart,
-        resolve,
-        reject,
-      };
-      this.queue.push(item);
-      this.pump();
-    });
-  }
-
-  onStopped(listener: () => void): void {
-    if (this.stopped) listener();
-    else this.stoppedListeners.push(listener);
-  }
-
-  async close(): Promise<void> {
-    closedWorkers.add(this.worker);
-    liveWorkers.delete(this.worker);
-    await this.worker.terminate();
-  }
-
-  private pump(): void {
-    if (this.running || this.stopped || this.queue.length === 0) {
-      this.syncRef();
-      return;
-    }
-    const queryIndex = this.queue.findIndex((item) => item.priority === "query");
-    const [next] = this.queue.splice(queryIndex >= 0 ? queryIndex : 0, 1);
-    this.running = next;
-    this.syncRef();
-    this.worker.postMessage({ type: "embed", id: next.id, texts: next.texts });
-    try {
-      next.onStart?.();
-    } catch {
-      // A progress callback must never break the queue.
-    }
-  }
-
-  private onMessage(message: WorkerMessage): void {
-    const running = this.running;
-    if (!running || !("id" in message) || message.id !== running.id) return;
-    this.running = null;
-    if (message.type === "vectors") running.resolve(message.vectors.map((vector) => Array.from(vector)));
-    else if (message.type === "embed-error") running.reject(new Error(message.message));
-    this.pump();
-  }
-
-  /** Keeps the process alive only while there is work, so a CLI or test run can exit once it is done. */
-  private syncRef(): void {
-    if (this.running || this.queue.length > 0) this.worker.ref();
-    else this.worker.unref();
-  }
-
-  private stop(error: Error): void {
-    if (this.stopped) return;
-    this.stopped = error;
-    liveWorkers.delete(this.worker);
-    const waiting = [...(this.running ? [this.running] : []), ...this.queue.splice(0)];
-    this.running = null;
-    waiting.forEach((item) => item.reject(error));
-    this.stoppedListeners.splice(0).forEach((listener) => listener());
-  }
-}
-
-type WorkerMessage =
-  | { type: "loaded" }
-  | { type: "load-error"; message: string }
-  | { type: "vectors"; id: number; vectors: Float32Array[] }
-  | { type: "embed-error"; id: number; message: string };
 
 /** A BuiltinModelLoader that loads the model in a worker thread (the default for BuiltinEmbeddings). */
 export function createWorkerModelLoader(options: WorkerModelLoaderOptions = {}): BuiltinModelLoader {
-  return (spec, cacheDir, loadOptions) => new Promise<LoadedBuiltinModel>((resolve, reject) => {
-    const worker = spawnWorker(options.workerUrl ?? defaultBuiltinWorkerUrl(), { ...options.workerData, modelId: spec.id, cacheDir, threads: loadOptions?.threads });
-    liveWorkers.add(worker);
-    let settled = false;
-    const fail = (error: Error) => {
-      if (settled) return;
-      settled = true;
-      liveWorkers.delete(worker);
-      void worker.terminate();
-      reject(error);
+  return async (spec, cacheDir, loadOptions) => {
+    const worker = await startModelWorker<string[], Float32Array[]>(
+      options.workerUrl ?? defaultBuiltinWorkerUrl(),
+      { ...options.workerData, modelId: spec.id, cacheDir, threads: loadOptions?.threads },
+      `built-in embedding (${spec.id})`,
+    );
+    const model: LoadedBuiltinModel = {
+      embed: async (texts, embedOptions = {}) => (await worker.run(texts, embedOptions)).map((vector) => Array.from(vector)),
+      onStopped: (listener) => worker.onStopped(listener),
+      close: () => worker.close(),
     };
-    worker.once("error", (error) => fail(error));
-    worker.once("exit", (code) => fail(new Error(`The built-in embedding worker exited while loading the model (exit code ${code}).`)));
-    worker.on("message", function onLoad(message: WorkerMessage) {
-      if (message.type === "load-error") {
-        worker.off("message", onLoad);
-        fail(new Error(message.message));
-      } else if (message.type === "loaded") {
-        worker.off("message", onLoad);
-        if (settled) return;
-        settled = true;
-        worker.removeAllListeners("error");
-        worker.removeAllListeners("exit");
-        resolve(new WorkerModel(worker, spec.id));
-      }
-    });
-  });
+    return model;
+  };
 }
 
 export const loadBuiltinModelInWorker: BuiltinModelLoader = createWorkerModelLoader();

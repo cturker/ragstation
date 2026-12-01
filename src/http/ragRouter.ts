@@ -6,7 +6,7 @@ import { HttpError } from "./errors.js";
 import { config, MAX_RETRIEVAL_K, type ResolvedConfig } from "../config.js";
 import type { RequestContext } from "./requestContext.js";
 import { requireVisibleRagCollection, resolveReadableCollection } from "../collections/resolveReadableCollection.js";
-import { retrieveSources, answerQuestion } from "../rag.js";
+import { retrieveSources, answerQuestion, type RerankSettings } from "../rag.js";
 import { activeEmbeddingTarget } from "../embeddings/index.js";
 import { resolveEmbeddingTarget } from "../embeddings/services.js";
 import { chatNotConfiguredMessage, isChatTargetReady } from "../chat.js";
@@ -184,6 +184,7 @@ export function createRagRouter(deps: AppDependencies, runtimeConfig: ResolvedCo
         embeddingModel: embedding.model,
         embeddingTarget: embedding,
         retrievalDistanceThreshold: collection.retrievalDistanceThreshold,
+        ...collectionRerank(collection),
         context,
         abortSignal,
         logEvent: deps.logEvent,
@@ -264,6 +265,7 @@ export function createRagRouter(deps: AppDependencies, runtimeConfig: ResolvedCo
         chatTarget,
         systemPrompt: systemPrompt.text,
         retrievalDistanceThreshold: collection.retrievalDistanceThreshold,
+        ...collectionRerank(collection),
         context,
         abortSignal,
         logEvent: deps.logEvent,
@@ -292,4 +294,11 @@ export function createRagRouter(deps: AppDependencies, runtimeConfig: ResolvedCo
   });
 
   return router;
+}
+
+/** The collection's reranker settings for retrieveSources / answerQuestion; none when it has no reranker. */
+function collectionRerank(collection: RagCollection): { rerank?: RerankSettings } {
+  return collection.rerankModel
+    ? { rerank: { model: collection.rerankModel, candidates: collection.rerankCandidates, minScore: collection.rerankMinScore } }
+    : {};
 }

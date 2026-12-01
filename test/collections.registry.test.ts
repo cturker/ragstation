@@ -168,9 +168,27 @@ describe("sqlite collection registry", () => {
     assert.equal(updated.chunkCount, 34);
     assert.equal(updated.lastIndexedAt, lastIndexedAt);
 
+    const reranked = await registry.updateCollection(context, collection.id, {
+      rerankModel: "some/rerank-model",
+      rerankCandidates: 12,
+      rerankMinScore: 0.25,
+    });
+    assert.equal(reranked.rerankModel, "some/rerank-model");
+    assert.equal(reranked.rerankCandidates, 12);
+    assert.equal(reranked.rerankMinScore, 0.25);
+    assert.deepEqual(registry.listRerankModelsInUse?.(), ["some/rerank-model"]);
+    const unranked = await registry.updateCollection(context, collection.id, {
+      rerankModel: null,
+      rerankCandidates: null,
+      rerankMinScore: null,
+    });
+    assert.equal(unranked.rerankModel, undefined);
+    assert.equal(unranked.rerankCandidates, undefined);
+    assert.equal(unranked.rerankMinScore, undefined);
+
     const noOp = await registry.updateCollection(context, collection.id, {});
-    assert.equal(noOp.updatedAt, updated.updatedAt);
-    assert.deepEqual(noOp, updated);
+    assert.equal(noOp.updatedAt, unranked.updatedAt);
+    assert.deepEqual(noOp, unranked);
   });
 
   it("prevents a second queued or running job for the same collection", async () => {

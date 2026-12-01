@@ -67,6 +67,9 @@ type CollectionRow = {
   display_name: string;
   description: string | null;
   system_prompt: string | null;
+  rerank_model: string | null;
+  rerank_candidates: number | null;
+  rerank_min_score: number | null;
   status: CollectionStatus;
   active_physical_collection: string | null;
   active_version: string | null;
@@ -266,6 +269,9 @@ function initializeSchema(db: SqliteDatabase): void {
       display_name TEXT NOT NULL,
       description TEXT,
       system_prompt TEXT,
+      rerank_model TEXT,
+      rerank_candidates INTEGER,
+      rerank_min_score REAL,
       status TEXT NOT NULL,
       active_physical_collection TEXT,
       active_version TEXT,
@@ -484,6 +490,10 @@ function initializeSchema(db: SqliteDatabase): void {
 function migrateSchema(db: SqliteDatabase): void {
   // A collection's own system prompt for answers.
   ensureColumn(db, "collections", "system_prompt", "TEXT");
+  // A collection's optional reranker (query time only, never a re-index).
+  ensureColumn(db, "collections", "rerank_model", "TEXT");
+  ensureColumn(db, "collections", "rerank_candidates", "INTEGER");
+  ensureColumn(db, "collections", "rerank_min_score", "REAL");
   // Incremental re-index (mode, full rebuild reason, reuse counts).
   ensureColumn(db, "index_jobs", "requested_mode", "TEXT NOT NULL DEFAULT 'auto'");
   ensureColumn(db, "index_jobs", "index_mode", "TEXT");
@@ -642,6 +652,13 @@ class SqliteCollectionRegistry implements CollectionRegistry, AdminUserStore, Se
     if (others === 0) {
       throw new AdminUserError("LAST_ADMIN", "This is the last admin: make another user an admin first.");
     }
+  }
+
+  listRerankModelsInUse(): string[] {
+    const rows = this.db
+      .prepare("SELECT DISTINCT rerank_model FROM collections WHERE rerank_model IS NOT NULL AND status != 'archived' ORDER BY rerank_model")
+      .all() as Array<{ rerank_model: string }>;
+    return rows.map((row) => row.rerank_model);
   }
 
   async listVisibleCollections(context: RequestContext): Promise<RagCollection[]> {
@@ -1380,6 +1397,9 @@ class SqliteCollectionRegistry implements CollectionRegistry, AdminUserStore, Se
         display_name,
         description,
         system_prompt,
+        rerank_model,
+        rerank_candidates,
+        rerank_min_score,
         status,
         embedding_provider,
         embedding_model,
@@ -1399,6 +1419,9 @@ class SqliteCollectionRegistry implements CollectionRegistry, AdminUserStore, Se
         @displayName,
         @description,
         @systemPrompt,
+        @rerankModel,
+        @rerankCandidates,
+        @rerankMinScore,
         'creating',
         @embeddingProvider,
         @embeddingModel,
@@ -1419,6 +1442,9 @@ class SqliteCollectionRegistry implements CollectionRegistry, AdminUserStore, Se
       displayName: input.displayName,
       description: input.description ?? null,
       systemPrompt: input.systemPrompt ?? null,
+      rerankModel: input.rerankModel ?? null,
+      rerankCandidates: input.rerankCandidates ?? null,
+      rerankMinScore: input.rerankMinScore ?? null,
       embeddingProvider: input.embeddingProvider ?? "builtin",
       embeddingModel: input.embeddingModel,
       embeddingServiceId: input.embeddingProvider === "openai-compatible" ? input.embeddingServiceId ?? null : null,
@@ -1467,6 +1493,9 @@ class SqliteCollectionRegistry implements CollectionRegistry, AdminUserStore, Se
     addPatch("displayName", "display_name", patch.displayName, updates, values);
     addNullablePatch("description", "description", patch.description, updates, values);
     addNullablePatch("systemPrompt", "system_prompt", patch.systemPrompt, updates, values);
+    addNullablePatch("rerankModel", "rerank_model", patch.rerankModel, updates, values);
+    addNullablePatch("rerankCandidates", "rerank_candidates", patch.rerankCandidates, updates, values);
+    addNullablePatch("rerankMinScore", "rerank_min_score", patch.rerankMinScore, updates, values);
     addPatch("status", "status", patch.status, updates, values);
     addPatch("embeddingProvider", "embedding_provider", patch.embeddingProvider, updates, values);
     addPatch("embeddingModel", "embedding_model", patch.embeddingModel, updates, values);
@@ -2591,6 +2620,9 @@ function mapCollectionRow(row: CollectionRow): RagCollection {
     displayName: row.display_name,
     description: row.description ?? undefined,
     systemPrompt: row.system_prompt ?? undefined,
+    rerankModel: row.rerank_model ?? undefined,
+    rerankCandidates: row.rerank_candidates ?? undefined,
+    rerankMinScore: row.rerank_min_score ?? undefined,
     status: row.status,
     activePhysicalCollection: row.active_physical_collection ?? undefined,
     activeVersion: row.active_version ?? undefined,

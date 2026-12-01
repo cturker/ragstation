@@ -96,11 +96,11 @@ export type StatFs = (dir: string) => Promise<{ bavail: number | bigint; bsize: 
  * A failing statfs skips the check: the check itself must never block a setup.
  */
 export async function assertDiskSpaceForBuiltinModel(
-  spec: BuiltinEmbeddingModelSpec,
+  spec: DownloadableModelSpec,
   cacheDir: string,
   statfs: StatFs = fs.promises.statfs,
 ): Promise<void> {
-  if (isBuiltinModelCached(spec.id, cacheDir)) return;
+  if (isModelCached(spec, cacheDir)) return;
   // On the first start cacheDir may not exist yet: measure the nearest folder that does.
   let dir = path.resolve(cacheDir);
   while (!fs.existsSync(dir) && path.dirname(dir) !== dir) dir = path.dirname(dir);
@@ -250,12 +250,19 @@ function loadOnce(spec: BuiltinEmbeddingModelSpec, cacheDir: string, loader: Bui
   return pending;
 }
 
+/** What the download checks need to know about a local model (embedding or rerank). */
+export type DownloadableModelSpec = { id: string; requiredFiles: string[]; approxDownloadMb: number };
+
 /** True when every file the model needs is already in the cache, so no download will happen. */
-export function isBuiltinModelCached(model: string, cacheDir: string): boolean {
-  const spec = getBuiltinEmbeddingModelSpec(model);
-  if (!spec) return false;
+export function isModelCached(spec: Pick<DownloadableModelSpec, "id" | "requiredFiles">, cacheDir: string): boolean {
   const modelDir = path.join(cacheDir, ...spec.id.split("/"));
   return spec.requiredFiles.every((file) => fs.existsSync(path.join(modelDir, file)));
+}
+
+/** True when every file the built-in embedding model needs is already in the cache. */
+export function isBuiltinModelCached(model: string, cacheDir: string): boolean {
+  const spec = getBuiltinEmbeddingModelSpec(model);
+  return spec ? isModelCached(spec, cacheDir) : false;
 }
 
 export class BuiltinEmbeddings extends Embeddings {

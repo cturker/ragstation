@@ -2579,6 +2579,31 @@ components:
               type: string
               description: >-
                 The limit of answer generation, stated by the server for clients to show: RAGStation manages retrieval for many collections, users and jobs itself. Answer generation (query) runs on the LLM server you connect; that server decides how many answers are generated at once and how fast. RAGStation sends up to the chat service's maxParallelRequests requests at once, keeps the rest in its own queue and reports the wait (generation_queued, generationQueueMs). Waiting inside the LLM server is not visible to RAGStation and counts as generationMs.
+        reranking:
+          type: object
+          description: >-
+            The built-in rerankers a collection can use (rerankModel) and the limits of rerankCandidates, for forms
+            to show. A model downloads in the background when a collection first turns it on.
+          required: [models, defaultCandidates, minCandidates, maxCandidates]
+          properties:
+            models:
+              type: array
+              items:
+                type: object
+                required: [id, approxDownloadMb]
+                properties:
+                  id:
+                    type: string
+                    description: The value of rerankModel.
+                  approxDownloadMb:
+                    type: integer
+            defaultCandidates:
+              type: integer
+              description: Used when a collection's rerankCandidates is null.
+            minCandidates:
+              type: integer
+            maxCandidates:
+              type: integer
         builtinThreads:
           type: integer
           description: >-
@@ -3530,6 +3555,13 @@ components:
           type: integer
         distanceScore:
           type: number
+        rerankScore:
+          type: number
+          minimum: 0
+          maximum: 1
+          description: >-
+            Relevance to the question as scored by the collection's reranker (1 = best). Only on passages the reranker
+            scored (see rerank.applied); the passages are ordered by it.
         content:
           type: string
         pageNumber:
@@ -3617,8 +3649,31 @@ components:
         embeddingServiceId:
           type: string
           description: openai-compatible only; the embedding service used for the query embedding.
+        rerank:
+          $ref: "#/components/schemas/RerankInfo"
         timings:
           $ref: "#/components/schemas/RetrievalTimings"
+    RerankInfo:
+      type: object
+      description: >-
+        Only when the collection has a reranker. When it could not run, the search did not fail: the passages are in
+        vector order and applied is false with a reason.
+      required: [model, applied, candidates]
+      properties:
+        model:
+          type: string
+        applied:
+          type: boolean
+        reason:
+          type: string
+          enum: [model_loading, busy, timeout, failed]
+          description: >-
+            Only when applied is false. model_loading: the model is downloading or loading; busy: waiting for the model
+            took longer than the setting queueTimeoutMs; timeout: scoring took longer than the step timeout; failed:
+            the model raised an error.
+        candidates:
+          type: integer
+          description: How many passages were (or would have been) scored.
     RetrievalTimings:
       type: object
       description: >-
@@ -3636,6 +3691,9 @@ components:
         searchMs:
           type: integer
           description: The vector search in Chroma.
+        rerankMs:
+          type: integer
+          description: Scoring the passages with the reranker. Only when the collection has a reranker.
         totalMs:
           type: integer
           description: >-
@@ -3661,9 +3719,10 @@ components:
       properties:
         stage:
           type: string
-          enum: [queued, embedding, searching, generation_queued, generating]
+          enum: [queued, embedding, searching, reranking, generation_queued, generating]
           description: >-
             queued: waiting before the query embedding starts; embedding; searching: the vector search;
+            reranking: scoring the passages (only when the collection has a reranker);
             generation_queued: waiting for a chat LLM slot (query only); generating (query only).
         waitingFor:
           type: string
@@ -3735,6 +3794,29 @@ components:
                 description: >-
                   External services only: the service's maxParallelRequests, i.e. index calls in flight at once. The
                   merged search call always goes beside them. A built-in model runs one call at a time (see threads).
+        rerankModels:
+          type: array
+          description: >-
+            The built-in reranker models loaded or loading in this process (shared by every tenant). A model scores one
+            request at a time; tenants take turns.
+          items:
+            type: object
+            required: [model, threads, state, inUse, waiting]
+            properties:
+              model:
+                type: string
+              threads:
+                type: [integer, "null"]
+                description: The onnxruntime threads the model runs with (RAG_EMBEDDING_BUILTIN_THREADS, resolved).
+              state:
+                type: string
+                enum: [loading, ready, stopped, failed]
+              inUse:
+                type: integer
+                description: Requests being scored (0 or 1).
+              waiting:
+                type: integer
+                description: Requests waiting for the model.
         indexJobs:
           type: object
           required: [running, queued, maxConcurrent]
@@ -3853,6 +3935,8 @@ components:
           type: string
         activeVersion:
           type: [string, "null"]
+        rerank:
+          $ref: "#/components/schemas/RerankInfo"
         timings:
           $ref: "#/components/schemas/QueryTimings"
     CreateCollectionRequest:
@@ -3883,6 +3967,23 @@ components:
         retrievalDistanceThreshold:
           type: number
           minimum: 0
+        rerankModel:
+          type: [string, "null"]
+          description: >-
+            A reranker from GET /v1/admin/server-info (reranking.models); null = off, any other id is 400. The model
+            downloads in the background when a collection turns it on. Applies at once, never needs a re-index.
+        rerankCandidates:
+          type: [integer, "null"]
+          minimum: 5
+          maximum: 50
+          description: Passages the reranker scores per search (at least retrievalK are always scored); null = the server default (reranking.defaultCandidates).
+        rerankMinScore:
+          type: [number, "null"]
+          minimum: 0
+          maximum: 1
+          description: >-
+            Passages scoring lower are left out; null = no filter. If none is left the search finds nothing, as when
+            the distance threshold removes everything.
         embeddingProvider:
           allOf:
             - $ref: "#/components/schemas/EmbeddingProvider"
@@ -3937,6 +4038,23 @@ components:
         retrievalDistanceThreshold:
           type: number
           minimum: 0
+        rerankModel:
+          type: [string, "null"]
+          description: >-
+            A reranker from GET /v1/admin/server-info (reranking.models); null = off, any other id is 400. The model
+            downloads in the background when a collection turns it on. Applies at once, never needs a re-index.
+        rerankCandidates:
+          type: [integer, "null"]
+          minimum: 5
+          maximum: 50
+          description: Passages the reranker scores per search (at least retrievalK are always scored); null = the server default (reranking.defaultCandidates).
+        rerankMinScore:
+          type: [number, "null"]
+          minimum: 0
+          maximum: 1
+          description: >-
+            Passages scoring lower are left out; null = no filter. If none is left the search finds nothing, as when
+            the distance threshold removes everything.
         embeddingProvider:
           allOf:
             - $ref: "#/components/schemas/EmbeddingProvider"
@@ -4036,6 +4154,34 @@ components:
           type: integer
         retrievalDistanceThreshold:
           type: number
+        rerankModel:
+          type: [string, "null"]
+          description: >-
+            A reranker from GET /v1/admin/server-info (reranking.models); null = off, any other id is 400. The model
+            downloads in the background when a collection turns it on. Applies at once, never needs a re-index.
+        rerankCandidates:
+          type: [integer, "null"]
+          minimum: 5
+          maximum: 50
+          description: Passages the reranker scores per search (at least retrievalK are always scored); null = the server default (reranking.defaultCandidates).
+        rerankMinScore:
+          type: [number, "null"]
+          minimum: 0
+          maximum: 1
+          description: >-
+            Passages scoring lower are left out; null = no filter. If none is left the search finds nothing, as when
+            the distance threshold removes everything.
+        rerankModelState:
+          type: object
+          description: Admin routes only, and only when rerankModel is set.
+          required: [state]
+          properties:
+            state:
+              type: string
+              enum: [not_downloaded, downloading, loading, ready, failed]
+            error:
+              type: string
+              description: Only when state is failed.
         systemPrompt:
           type: string
           description: The collection's own system prompt. Absent when it follows the default. Admin routes only; the public API never returns it.

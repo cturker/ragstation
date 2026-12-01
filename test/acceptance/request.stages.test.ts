@@ -331,7 +331,7 @@ describe("a request that waits too long in the model's queue gets 503 with Retry
       releaseLoad();
       await loading;
 
-      assert.deepEqual(Object.keys(runtime).sort(), ["embeddingQueues", "generation", "indexJobs", "process", "uptimeSec"]);
+      assert.deepEqual(Object.keys(runtime).sort(), ["embeddingQueues", "generation", "indexJobs", "process", "rerankModels", "uptimeSec"]);
       assert.ok(Array.isArray(runtime.embeddingQueues));
       assert.ok(Array.isArray(runtime.generation));
       assert.deepEqual(runtime.indexJobs, { running: 1, queued: 0, maxConcurrent: 2 });

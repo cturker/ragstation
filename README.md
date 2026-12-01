@@ -26,6 +26,7 @@ Who it is for:
 - **Search that shows its sources.** A question returns the closest passages with their file, their place in it (page, slide, section, or sheet and rows) and their distance, ready to pass to the language model you prefer.
 - **Optional written answers, grounded in your documents.** Connect any OpenAI-compatible chat model; answers use only the retrieved passages and say so when the documents do not contain the answer.
 - **A character for each chatbot.** Give every collection its own system prompt (role, tone, length, format, language) in its Chatbot tab, or set a default for all of them in Chat services; changes apply at once, with no re-index.
+- **Better ordering with a reranker.** Turn on a built-in multilingual reranker per collection (a switch in its Settings tab, downloaded in the background) to put the most relevant passage first; no re-index, and searches keep working while it loads.
 - **Re-index without downtime.** A new index is built next to the active one and replaces it only when it is complete; an incremental re-index embeds only the files that changed.
 - **Ready for your app or website.** Per-collection access keys (read only, allowed websites, their own request limit) and ready-made code: a chat widget to paste into any web page, JavaScript, curl, PowerShell and Python.
 - **An admin panel for everything.** Collections, documents, index jobs, a Playground to try searches, embedding and chat services, users, settings, the audit log and system health.

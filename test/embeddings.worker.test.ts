@@ -186,8 +186,9 @@ describe("built-in embeddings in a worker thread", () => {
     for (const file of files) {
       if ((await fs.readFile(path.join(root, file), "utf8")).includes("@huggingface/transformers")) importers.push(file.split(path.sep).join("/"));
     }
-    // builtin.ts only imports it lazily inside loadBuiltinModelWithTransformers, which only builtinWorker.ts calls.
-    assert.deepEqual(importers, ["embeddings/builtin.ts"]);
+    // Both import it lazily inside their loaders, which only their workers (builtinWorker.ts, rerankWorker.ts) call
+    // (and the eval script, which runs in process).
+    assert.deepEqual(importers.sort(), ["embeddings/builtin.ts", "reranking/builtinReranker.ts"]);
     const builtin = await fs.readFile(path.join(root, "embeddings", "builtin.ts"), "utf8");
     assert.ok(builtin.includes("this.loader = fields.loader ?? loadBuiltinModelInWorker;"));
     const callers: string[] = [];

@@ -97,6 +97,12 @@ Server facts a client needs to build its UI, so it never keeps its own copy of t
     { "id": "ollama", "label": "Ollama on this computer", "name": "Ollama", "baseUrl": "http://host.docker.internal:11434/v1", "apiKeyRequired": false, "kinds": ["embedding", "chat"] }
   ],
   "generation": { "note": "RAGStation manages retrieval for many collections, users and jobs itself. Answer generation (query) runs on the LLM server you connect; that server decides how many answers are generated at once and how fast. RAGStation sends up to the chat service's maxParallelRequests requests at once, keeps the rest in its own queue and reports the wait (generation_queued, generationQueueMs). Waiting inside the LLM server is not visible to RAGStation and counts as generationMs." },
+  "reranking": {
+    "models": [{ "id": "Horizon-Labs/multilingual-reranker-small", "approxDownloadMb": 303 }],
+    "defaultCandidates": 10,
+    "minCandidates": 5,
+    "maxCandidates": 50
+  },
   "builtinThreads": 6
 }
 ```
@@ -105,6 +111,7 @@ Server facts a client needs to build its UI, so it never keeps its own copy of t
 - `uploads.maxFileSizeBytes` follows the Settings value *Largest file* live (a saved change shows at once).
 - `uploads.formats` has one entry per extension in `uploads.extensions` (the example shows three): a label to show and `locations`, the source fields passages of that format carry (see [where a passage is in its file](user_api_endpoints.md#post-v1ragcollectionscollectionidretrieve)).
 - `generation.note` states the limit of answer generation, for clients to show: the LLM runs outside RAGStation.
+- `reranking` lists the built-in rerankers a collection can choose (`rerankModel`) with their approximate download size, and the limits of `rerankCandidates`. See [Reranking](#reranking).
 - `builtinThreads` is the built-in model's CPU threads (the effective number; a machine setting, `RAG_EMBEDDING_BUILTIN_THREADS`, see [configuration](./configuration.md)). The server-wide limits (queue wait, index jobs at once, requests per minute, ...) and the public API settings are in [`GET /v1/admin/settings`](#server-settings), not here.
 - `servicePresets` are starting points for `POST /v1/admin/embedding-services` and `POST /v1/admin/chat-services` (`kinds` says which fit). Their URLs assume the backend runs in Docker and the service on the same computer; outside Docker use `localhost`.
 
@@ -124,6 +131,9 @@ What the server is busy with right now, read from its live queues, generation sl
       "waitingJobs": 2
     }
   ],
+  "rerankModels": [
+    { "model": "Horizon-Labs/multilingual-reranker-small", "threads": 6, "state": "ready", "inUse": 1, "waiting": 2 }
+  ],
   "indexJobs": { "running": 2, "queued": 1, "maxConcurrent": 2 },
   "generation": [
     { "target": { "serviceId": "ollama-4f2a9c1b7e" }, "maxParallelRequests": 2, "inFlight": 2, "waiting": 1 }
@@ -140,6 +150,7 @@ What the server is busy with right now, read from its live queues, generation sl
 ```
 
 - `embeddingQueues`: one scheduler per embedding target this process has used: every built-in model (`state` `loading`, `ready` or `stopped`) and every external service + model (`state` always `ready`). `busyWith` is what it embeds now (`query` = searches, `document` = an index job's batch, `null` = idle), `queued` what waits and `waitingJobs` how many index jobs have batches waiting. How searches and document batches are scheduled: [concurrency.md](./concurrency.md#what-you-can-rely-on). Built-in entries also have `threads`: the onnxruntime threads the model runs with (`RAG_EMBEDDING_BUILTIN_THREADS`, resolved; see [configuration](./configuration.md)). External services have no `threads`; they have `maxParallelRequests` (the service's setting: index calls at once; the merged search call goes beside them) and `inFlight` (`{ query, document }` calls sent and not answered yet).
+- `rerankModels`: the built-in reranker models loaded or loading in this process (`state` `loading`, `ready`, `stopped` or `failed`), shared by every tenant. A model scores one request at a time: `inUse` is 0 or 1, `waiting` the requests queued for it, `threads` the onnxruntime threads (`RAG_EMBEDDING_BUILTIN_THREADS`). See [concurrency.md](./concurrency.md#reranking).
 - `indexJobs`: index jobs this server process runs and the ones waiting for a slot (Settings > Load > *Index jobs at once*). The CLI indexer runs in its own process and is not counted.
 - `generation`: one entry per chat service used since the server started: `inFlight` answers being generated, `waiting` answers in RAGStation's queue, and the service's `maxParallelRequests`. Waiting inside the LLM server itself is not visible to RAGStation (it counts in `generationMs`).
 - `process`: measured inside the server process. `cpuPercent` is the share of one core used (user + system, all threads, so the built-in model's and the parsing worker's threads count and the value can exceed 100); `eventLoopLagMs` is how late the main thread's timers fired (a high `p99` or `max` means the HTTP thread was blocked; document parsing and the built-in model run in worker threads, so they do not show up here). CPU and lag cover the last ~10 seconds, sampled once a second; the first read after the server started has no window yet and shows 0. `rssMb` and `heapUsedMb` are current.
@@ -359,6 +370,7 @@ Optional:
 - `chunkOverlap`
 - `retrievalK`
 - `retrievalDistanceThreshold`
+- `rerankModel`, `rerankCandidates`, `rerankMinScore` (see [Reranking](#reranking))
 - `embeddingProvider`: `builtin` or `openai-compatible`
 - `embeddingServiceId`: `openai-compatible` only; the id of one of the tenant's embedding services
 - `embeddingModel`
@@ -397,6 +409,7 @@ Immediate fields:
 - `description`
 - `retrievalK`
 - `retrievalDistanceThreshold`
+- `rerankModel`, `rerankCandidates`, `rerankMinScore` (see [Reranking](#reranking); never touch the index)
 - `systemPrompt` (see [The system prompt of answers](#the-system-prompt-of-answers); it never touches the index)
 
 Reindex-bound fields:
@@ -411,6 +424,21 @@ Reindex-bound fields:
 If any reindex-bound field changes, the backend persists the configuration but expects a reindex before the indexed snapshot fully matches the desired settings.
 
 This classification applies to `PATCH` (update). On **create**, only `displayName` and `description` are treated as immediate; every other field (including `retrievalK`, `retrievalDistanceThreshold`, and `distanceMetric`) is reported under `impact.reindexFields`, because a new collection must be indexed before any indexed setting takes effect.
+
+## Reranking
+
+A collection can rerank its search results with a built-in cross-encoder model: it reads each candidate passage together with the question and puts the best first. All three fields are optional and nullable on create and `PATCH`, apply at once and never need a re-index:
+
+| Field | Meaning |
+| --- | --- |
+| `rerankModel` | A model id from `GET /v1/admin/server-info` (`reranking.models`); `null` = off. Any other id is `400 INVALID_REQUEST_BODY`. |
+| `rerankCandidates` | How many passages are scored per search, 5-50; `null` = the server default (`reranking.defaultCandidates`). At least `retrievalK` are always scored. |
+| `rerankMinScore` | 0-1; passages scoring lower are left out; `null` = no filter. If none is left, the search finds nothing, exactly as when the distance threshold removes everything. |
+
+- The model is downloaded into the model cache (`RAG_EMBEDDING_CACHE_DIR`, `models/`) in the background as soon as a collection turns it on (about 303 MB for the one model, `Horizon-Labs/multilingual-reranker-small`, multilingual, Apache-2.0); it is not part of the Docker image. At server start, models used by a collection and already downloaded are loaded.
+- Admin responses for a collection with `rerankModel` set include `rerankModelState`: `{ "state": "not_downloaded" | "downloading" | "loading" | "ready" | "failed", "error"?: string }`.
+- Until the model is `ready`, searches keep working: the passages come back in vector order and the response says `rerank.applied: false` with a `reason` (see [user_api_endpoints.md](./user_api_endpoints.md#reranking)).
+- How a reranked search runs and how much it costs under load: [concurrency.md](./concurrency.md#reranking).
 
 ## Live Read Model vs Desired Model
 

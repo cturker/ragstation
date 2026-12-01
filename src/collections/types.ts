@@ -126,6 +126,14 @@ export type RagCollection = {
    * default, else the built-in prompt (systemPrompts.ts). Never part of the public /v1/rag DTO.
    */
   systemPrompt?: string;
+  /**
+   * Optional reranker (query time only, never a re-index): a built-in rerank model id; absent = off.
+   * rerankCandidates: passages reranked per search (absent = DEFAULT_RERANK_CANDIDATES);
+   * rerankMinScore: 0..1, passages scoring lower are dropped (absent = no filter).
+   */
+  rerankModel?: string;
+  rerankCandidates?: number;
+  rerankMinScore?: number;
   /** Embedding the active index was built with; queries must use it. */
   activeEmbeddingProvider?: EmbeddingProvider;
   activeEmbeddingModel?: string;
@@ -303,6 +311,9 @@ export type CreateCollectionInput = {
   retrievalK: number;
   retrievalDistanceThreshold: number;
   systemPrompt?: string;
+  rerankModel?: string | null;
+  rerankCandidates?: number | null;
+  rerankMinScore?: number | null;
 };
 
 export type UpdateCollectionPatch = {
@@ -320,6 +331,10 @@ export type UpdateCollectionPatch = {
   retrievalDistanceThreshold?: RagCollection["retrievalDistanceThreshold"];
   /** null: back to the default (the tenant's, else the built-in one). */
   systemPrompt?: RagCollection["systemPrompt"] | null;
+  /** null: reranker off / back to the default. */
+  rerankModel?: RagCollection["rerankModel"] | null;
+  rerankCandidates?: RagCollection["rerankCandidates"] | null;
+  rerankMinScore?: RagCollection["rerankMinScore"] | null;
   activeEmbeddingProvider?: RagCollection["activeEmbeddingProvider"] | null;
   activeEmbeddingModel?: RagCollection["activeEmbeddingModel"] | null;
   activeEmbeddingServiceId?: RagCollection["activeEmbeddingServiceId"] | null;
@@ -600,6 +615,8 @@ export interface CollectionRegistry {
   listDuePhysicalCollectionsForCleanup(nowIso: string, limit: number): Promise<PhysicalCollectionRecord[]>;
   deleteCollection(context: RequestContext, collectionId: string): Promise<string[]>;
   collectionExists(collectionId: string): Promise<boolean>;
+  /** Distinct rerank models of all tenants' live collections (to start them at server start). */
+  listRerankModelsInUse?(): string[];
 
   close?(): void;
 }

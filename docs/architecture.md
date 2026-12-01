@@ -485,12 +485,12 @@ Implementation in the repo:
 
 - Retrieval is done over the Chroma vector store in [src/rag.ts](../src/rag.ts).
 - The `createVectorStore({ collectionName, runtimeConfig, embeddingProvider, embeddingModel })` function creates the Chroma client through LangChain.
-- The retrieval step is currently limited to pure similarity search.
+- The retrieval step is a similarity search, with an optional rerank of its top passages.
 
 What this means:
 
 - There is no MMR.
-- There is no reranker.
+- Reranking is optional, per collection, and built in: a cross-encoder (`Horizon-Labs/multilingual-reranker-small`, ONNX, in a worker thread) reads each candidate passage together with the question and scores it. It runs at query time only, so it needs no re-index and changes nothing in the index. When it cannot run (still downloading, busy, too slow, failed) the search does not fail: the passages come back in vector order with `rerank.applied: false` and a reason, because a slower or weaker search is better than none. See [Reranking](./admin_api_endpoints.md#reranking) and [concurrency.md](./concurrency.md#reranking).
 - There is a distance threshold.
 - There is no metadata filter.
 - There is no query rewriting.

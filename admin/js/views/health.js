@@ -355,6 +355,14 @@ export function renderRuntimeCard(grid, runtime) {
         embedding.appendChild(keyValueRow(label, parts.join(" · ")));
     });
 
+    // Rerank models (one request at a time each); only those a collection uses are listed.
+    (Array.isArray(runtime.rerankModels) ? runtime.rerankModels : []).forEach((entry) => {
+        const parts = [entry.state ?? "-", entry.inUse ? "scoring" : "idle"];
+        if (Number(entry.waiting) > 0) parts.push(`${plural(entry.waiting, "search", "searches")} waiting`);
+        if (entry.threads) parts.push(`${formatCount(entry.threads)} CPU threads`);
+        embedding.appendChild(keyValueRow(`Reranker · ${entry.model ?? "-"}`, parts.join(" · ")));
+    });
+
     const jobs = runtime.indexJobs;
     if (jobs) {
         const limit = jobs.maxConcurrent === null || jobs.maxConcurrent === undefined ? "no limit" : `at most ${formatCount(jobs.maxConcurrent)} at once`;

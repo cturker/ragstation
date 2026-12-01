@@ -103,6 +103,12 @@ describe("server facts for API clients", () => {
     assert.equal(body.limits, undefined);
     assert.equal(body.publicApi, undefined);
     assert.equal(body.builtinThreads, runtimeConfig.embedding.builtinThreads);
+    assert.deepEqual(body.reranking, {
+      models: [{ id: "Horizon-Labs/multilingual-reranker-small", approxDownloadMb: 303 }],
+      defaultCandidates: 10,
+      minCandidates: 5,
+      maxCandidates: 50,
+    });
     assert.match(body.generation.note, /LLM server/);
     assert.match(body.generation.note, /maxParallelRequests/);
     const ollama = body.servicePresets.find((preset: any) => preset.id === "ollama");

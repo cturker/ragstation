@@ -46,6 +46,13 @@ import {
 } from "../embeddings/index.js";
 import { resolveEmbeddingTarget, serviceConnection } from "../embeddings/services.js";
 import { registerServiceConnectionRoutes, type ServiceKind } from "./serviceRoutes.js";
+import {
+  builtinRerankModelIds,
+  DEFAULT_RERANK_CANDIDATES,
+  getBuiltinRerankModelSpec,
+  MAX_RERANK_CANDIDATES,
+  MIN_RERANK_CANDIDATES,
+} from "../reranking/models.js";
 import { registerChatRoutes } from "./chatRoutes.js";
 import { registerAccessKeyRoutes } from "./accessKeyRoutes.js";
 import { registerSnippetRoutes } from "./snippetRoutes.js";
@@ -67,6 +74,7 @@ import { describeFileFormats } from "../ingestion/formats.js";
 import { concurrencyLimitStates } from "../rag.js";
 import { forgetEmbeddingService, setServiceDocumentLimit } from "../embeddings/scheduler.js";
 import { builtinModelRuntimeStates } from "../embeddings/builtin.js";
+import { rerankRuntimeStates } from "../reranking/builtinReranker.js";
 import { externalEmbeddingQueueStates } from "../embeddings/index.js";
 import { waitingForSlotMessage } from "../indexing/jobRunner.js";
 import { LLM_CONCURRENCY_NOTE } from "../chat.js";
@@ -74,6 +82,7 @@ import { EMBEDDING_PROVIDERS } from "../embeddings/models.js";
 import { SERVICE_PRESETS } from "../providers/presets.js";
 import { describeRelease } from "../release.js";
 import { appVersion } from "../version.js";
+import { prepareRerankModel, rerankModelState } from "../reranking/builtinReranker.js";
 import { loadCollectionSystemPrompt, loadDefaultSystemPrompt, storedSystemPrompt } from "../systemPrompts.js";
 import { processStats } from "../observability/processStats.js";
 import { isActiveJob, summarizeJobProgress, type IndexJobProgressSummary } from "../indexing/jobProgress.js";
@@ -97,7 +106,7 @@ export function changedCollectionFields(before: RagCollection, after: RagCollect
   const fields: Array<keyof RagCollection> = [
     "displayName", "description", "status", "embeddingProvider", "embeddingModel", "embeddingServiceId",
     "distanceMetric", "chromaCollectionConfiguration", "chunkSize", "chunkOverlap", "retrievalK", "retrievalDistanceThreshold",
-    "systemPrompt",
+    "systemPrompt", "rerankModel", "rerankCandidates", "rerankMinScore",
   ];
   return fields.filter((field) => JSON.stringify(before[field] ?? null) !== JSON.stringify(after[field] ?? null));
 }
@@ -613,7 +622,26 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
    */
   async function withSystemPrompt(context: RequestContext, collection: RagCollection) {
     const resolved = await loadCollectionSystemPrompt(deps.registry, context, collection);
-    return { ...collection, effectiveSystemPrompt: resolved.text, systemPromptSource: resolved.source };
+    return {
+      ...collection,
+      effectiveSystemPrompt: resolved.text,
+      systemPromptSource: resolved.source,
+      ...rerankModelStateFields(collection),
+    };
+  }
+
+  /** The state of a collection's rerank model (download/load), omitted when it has none. */
+  function rerankModelStateFields(collection: RagCollection) {
+    if (!collection.rerankModel) return {};
+    return { rerankModelState: rerankModelState(collection.rerankModel, runtimeConfig.embedding.cacheDir) };
+  }
+
+  /** Starts downloading/loading a collection's rerank model in the background so the first search is not slow. */
+  function prepareCollectionRerankModel(collection: RagCollection): void {
+    if (!collection.rerankModel) return;
+    (deps.prepareRerankModel ?? prepareRerankModel)(collection.rerankModel, runtimeConfig.embedding.cacheDir, {
+      threads: runtimeConfig.embedding.builtinThreads,
+    });
   }
 
   /** A prompt equal to the default it would follow is stored as null, so it keeps following that default live. */
@@ -685,12 +713,14 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
 
       const collection = await deps.registry!.createCollection(context, input);
       res.locals.collectionId = collection.id;
+      prepareCollectionRerankModel(collection);
       res.status(201).json({
         collection: {
           id: collection.id,
           displayName: collection.displayName,
           status: collection.status,
           ...(collection.embeddingServiceId ? { embeddingServiceId: collection.embeddingServiceId } : {}),
+          ...rerankModelStateFields(collection),
         },
       });
     } catch (error) {
@@ -718,6 +748,13 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
         // themselves are at GET /v1/admin/settings.
         generation: { note: LLM_CONCURRENCY_NOTE },
         builtinThreads: runtimeConfig.embedding.builtinThreads,
+        // Built-in rerank models and the allowed range of passages scored per search (collection settings).
+        reranking: {
+          models: builtinRerankModelIds().map((id) => ({ id, approxDownloadMb: getBuiltinRerankModelSpec(id)?.approxDownloadMb ?? null })),
+          defaultCandidates: DEFAULT_RERANK_CANDIDATES,
+          minCandidates: MIN_RERANK_CANDIDATES,
+          maxCandidates: MAX_RERANK_CANDIDATES,
+        },
       });
     } catch (error) {
       next(error);
@@ -745,6 +782,8 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
         serviceId === null || chatServiceIds.has(serviceId)
       );
       res.json({
+        // Built-in rerank models this process has started (state, slot in use, searches waiting).
+        rerankModels: rerankRuntimeStates(),
         embeddingQueues: [
           ...builtinModelRuntimeStates().map((model) => ({
             target: { provider: "builtin", model: model.model, serviceId: null },
@@ -970,6 +1009,7 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
       const collection = await deps.registry!.updateCollection(context, collectionId, patch);
       // The audit log names the settings that changed (not their values).
       res.locals.auditDetails = { changedFields: changedCollectionFields(existing, collection) };
+      prepareCollectionRerankModel(collection);
       res.json({ collection: await withSystemPrompt(context, collection) });
     } catch (error) {
       next(error);
