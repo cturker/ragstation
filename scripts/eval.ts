@@ -11,7 +11,7 @@
  * phrase (case-insensitive, whitespace-normalised), however the chunks happen to be cut.
  *
  * Usage: npm run eval -- [--chunk-size N] [--chunk-overlap N] [--k N] [--threshold X] [--corpus DIR] [--questions FILE]
- *        [--no-titles] [--no-dedupe] [--rerank] [--rerank-model ID] [--candidates N] [--min-score X]
+ *        [--no-titles] [--no-dedupe] [--embedding-model ID] [--rerank] [--rerank-model ID] [--candidates N] [--min-score X]
  * Writes the full per-question result to .local/eval/<ISO timestamp>.json.
  */
 import fs from "node:fs";
@@ -20,7 +20,9 @@ import { parseArgs } from "node:util";
 import type { Document } from "@langchain/core/documents";
 import { loadConfig, SETTING_DEFAULTS } from "../src/config.js";
 import { BuiltinEmbeddings, closeBuiltinModels } from "../src/embeddings/builtin.js";
-import { DEFAULT_BUILTIN_EMBEDDING_MODEL } from "../src/embeddings/models.js";
+import { builtinEmbeddingModelIds, DEFAULT_BUILTIN_EMBEDDING_MODEL } from "../src/embeddings/models.js";
+import { createSqliteCollectionRegistry } from "../src/collections/sqliteRegistry.js";
+import { loadLocalModels } from "../src/localModels/catalog.js";
 import { documentEmbeddingBatchSize } from "../src/embeddings/index.js";
 import { chunkTitle, splitDocumentsInProcess } from "../src/ingestion/chunking.js";
 import { overFetchCount, removeOverlappingSources } from "../src/rag.js";
@@ -158,6 +160,7 @@ async function main(): Promise<void> {
       "no-dedupe": { type: "boolean" },
       rerank: { type: "boolean" },
       "rerank-model": { type: "string" },
+      "embedding-model": { type: "string" },
       candidates: { type: "string" },
       "min-score": { type: "string" },
     },
@@ -173,10 +176,21 @@ async function main(): Promise<void> {
   const chunkOverlap = number("chunk-overlap", SETTING_DEFAULTS.chunkOverlap);
   const k = number("k", SETTING_DEFAULTS.retrievalK);
   const threshold = number("threshold", SETTING_DEFAULTS.retrievalDistanceThreshold);
+  // Models an admin added (Retrieval models) are read from the registry, so they can be evaluated too.
+  const config = loadConfig();
+  if (fs.existsSync(config.registryPath)) {
+    const registry = createSqliteCollectionRegistry({ dbPath: config.registryPath });
+    await loadLocalModels(registry);
+    registry.close?.();
+  }
+  const embeddingModel = values["embedding-model"] ?? DEFAULT_BUILTIN_EMBEDDING_MODEL;
+  if (!builtinEmbeddingModelIds().includes(embeddingModel)) {
+    throw new Error(`--embedding-model: ${embeddingModel} is not a ready built-in or added model (${builtinEmbeddingModelIds().join(", ")}).`);
+  }
   const rerankModel = values["rerank-model"] ?? DEFAULT_BUILTIN_RERANK_MODEL;
   const rerank = values.rerank === true || values["rerank-model"] !== undefined;
   const rerankSpec = getBuiltinRerankModelSpec(rerankModel);
-  if (rerank && !rerankSpec) throw new Error(`--rerank-model: ${rerankModel} is not a built-in rerank model (${builtinRerankModelIds().join(", ")}).`);
+  if (rerank && !rerankSpec) throw new Error(`--rerank-model: ${rerankModel} is not a ready built-in or added rerank model (${builtinRerankModelIds().join(", ")}).`);
   const rerankCandidates = number("candidates", DEFAULT_RERANK_CANDIDATES);
   const minScore = values["min-score"] === undefined ? null : number("min-score", 0);
   const corpusDir = path.resolve(values.corpus ?? "test/eval/corpus");
@@ -222,13 +236,12 @@ async function main(): Promise<void> {
   }
 
   // ---- Embed -------------------------------------------------------------------------------------------------
-  const config = loadConfig();
   const embeddings = new BuiltinEmbeddings({
-    model: DEFAULT_BUILTIN_EMBEDDING_MODEL,
+    model: embeddingModel,
     cacheDir: config.embedding.cacheDir,
     threads: config.embedding.builtinThreads,
   });
-  console.log(`Corpus: ${fileNames.length} files, ${chunkRecords.length} chunks (chunkSize ${chunkSize}, overlap ${chunkOverlap}); k ${k}, threshold ${threshold}`
+  console.log(`Corpus: ${fileNames.length} files, ${chunkRecords.length} chunks (chunkSize ${chunkSize}, overlap ${chunkOverlap}); model ${embeddingModel}; k ${k}, threshold ${threshold}`
     + (rerank ? `; rerank ${rerankModel}, ${rerankCandidates} candidates, min score ${minScore ?? "none"}` : ""));
   // In process (no worker): the eval runs one request at a time.
   const reranker = rerank
@@ -374,7 +387,7 @@ async function main(): Promise<void> {
   fs.writeFileSync(outFile, JSON.stringify({
     startedAt: new Date().toISOString(),
     parameters: {
-      chunkSize, chunkOverlap, k, threshold, model: DEFAULT_BUILTIN_EMBEDDING_MODEL,
+      chunkSize, chunkOverlap, k, threshold, model: embeddingModel,
       ...(rerank ? { rerankModel, rerankCandidates, minScore, rerankMsPerQuestion: Math.round(rerankMs / results.length) } : {}),
     },
     files: fileStatus,

@@ -6,11 +6,15 @@ Before 1.0, a release may change the API or settings in ways that need action; i
 
 ## Unreleased
 
-Better ordering of search results.
+Better ordering of search results, and your own retrieval models.
 
 - **Reranking per collection.** An admin can turn on a built-in reranker for a collection (Settings tab, **Reranking**; fields `rerankModel`, `rerankCandidates`, `rerankMinScore`). It reads the best candidate passages together with the question and puts the most relevant first. On the evaluation set the right passage is first in 98% of the questions instead of 96% (mean reciprocal rank 0.99 instead of 0.97), at about 0.6 s (10 candidates) to 1.2 s (20) more per search on a CPU. The model (`Horizon-Labs/multilingual-reranker-small`, multilingual, about 303 MB) downloads in the background when a collection turns it on; it is not part of the Docker image.
 - **No re-index, no failures.** It applies at once. While the model is downloading, busy or failing, searches keep working in vector order and the response says `rerank.applied: false` with a reason.
 - **In the API.** Sources may carry `rerankScore`, responses `rerank`, timings `rerankMs`, and the stage stream a `reranking` stage. `GET /v1/admin/server-info` has `reranking`, `GET /v1/admin/runtime` has `rerankModels`, and the Playground and Health views show them. `npm run eval -- --rerank` measures it.
+
+- **Retrieval models.** An admin can add any transformers.js-compatible embedding or reranker model from Hugging Face by its id (the **Retrieval models** view, or `/v1/admin/retrieval-models`; admin only, capability `manageRetrievalModels`). The server first checks it on huggingface.co (public, with ONNX weights) and shows its size, license, warnings and, for embedding models, the suggested pooling and query/document prefixes. Adding downloads it in the background into the models folder, then tests it with ten sample questions and, for an embedding model, switches to a better pooling when the test finds one (documented prefixes are kept; guessed ones may be dropped) (the settings are also read from the original model when the ONNX copy lacks them); only `ready` models can be chosen for collections. An embedding model is used like the built-in one (changing it needs a re-index); a reranker applies at once.
+- **Fixed once added, removed safely.** Pooling and prefixes cannot change afterwards (remove the model and add it again). A download can be cancelled (Cancel in the panel, or `DELETE`). Removing is refused while a collection uses it and deletes its files; the two catalog models cannot be removed. Models are server-wide. A restart resumes interrupted downloads, and the disk space is checked first (`507 NOT_ENOUGH_DISK_SPACE`). `npm run index` loads added models too, and `npm run eval -- --embedding-model <id>` / `--rerank-model <id>` accept them.
+- **Fixed: the default system prompt loads at once.** In Chat services it no longer waits until every service has listed its models.
 
 ## 0.3.0 (2026-12-01)
 

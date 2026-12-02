@@ -124,19 +124,30 @@ export function renderServices(view) {
         return;
     }
 
-    services.items.forEach((service) => {
+    // The models inside RAGStation are listed once, under Retrieval models; this page lists connections only.
+    const connections = services.items.filter((service) => service.source !== "builtin");
+    if (connections.length === 0) {
+        const row = createEl("tr");
+        const cell = createEl("td", "px-4 py-6 text-center text-slate-500 italic", `No ${view.noun}s yet.`);
+        cell.colSpan = 7;
+        row.appendChild(cell);
+        tableBody.appendChild(row);
+        return;
+    }
+
+    connections.forEach((service) => {
         const row = createEl("tr", "hover:bg-slate-50");
         row.appendChild(createEl("td", "px-4 py-3 font-medium text-slate-800", service.name));
         const isBuiltin = service.source === "builtin";
         const builtinModels = Array.isArray(service.models) ? service.models : [];
         const urlText = isBuiltin
-            ? `No URL: runs inside the backend. Model${builtinModels.length === 1 ? "" : "s"}: ${builtinModels.join(", ") || "-"}`
+            ? `No URL: runs inside RAGStation. Model${builtinModels.length === 1 ? "" : "s"}: ${builtinModels.join(", ") || "-"}`
             : service.baseUrl || "-";
         row.appendChild(createEl("td", "px-4 py-3 text-slate-600 break-all", urlText));
         row.appendChild(createEl("td", "px-4 py-3 text-slate-600", isBuiltin ? "Not needed" : service.apiKeyConfigured ? "Set" : "Not set"));
-        const sourceText = service.source === "builtin" ? "Built-in (read-only)" : "Admin panel / API";
+        const sourceText = service.source === "builtin" ? "RAGStation (read-only; models under Retrieval models)" : "Admin panel / API";
         row.appendChild(createEl("td", "px-4 py-3 text-slate-500", sourceText));
-        // The service's maxParallelRequests as the server reports it (the built-in model: one call at a time).
+        // The service's maxParallelRequests as the server reports it (a model inside RAGStation: one call at a time).
         const atOnce = isBuiltin ? "1 (one call at a time)" : service.maxParallelRequests ?? "-";
         const atOnceCell = createEl("td", "px-4 py-3 text-slate-600", String(atOnce));
         row.appendChild(atOnceCell);

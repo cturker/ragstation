@@ -45,9 +45,9 @@ const ACTIVE_CLASSES = ["bg-indigo-50", "text-indigo-900"];
 
 /**
  * Sets up a combobox on an input that sits in the markup above. Returns { open, close, refresh, isOpen }.
- * `emptyText` is shown when no suggestion matches.
+ * `emptyText` is shown when no suggestion matches; `getHint(value)` may return a note shown after a name.
  */
-export function createCombobox({ input, getOptions, emptyText = "No match. You can type any name." }) {
+export function createCombobox({ input, getOptions, getHint, emptyText = "No match. You can type any name." }) {
     if (!input) return null;
     const existing = instances.get(input);
     if (existing) return existing;
@@ -83,6 +83,14 @@ export function createCombobox({ input, getOptions, emptyText = "No match. You c
             option.setAttribute("aria-selected", value === current ? "true" : "false");
             option.className = OPTION_CLASS + (value === current ? " font-semibold" : "");
             option.textContent = value;
+            // An optional note after the name (e.g. where a model comes from); the value chosen stays the name.
+            const hint = getHint?.(value);
+            if (hint) {
+                const note = document.createElement("span");
+                note.className = "ml-2 text-xs font-normal text-slate-500";
+                note.textContent = hint;
+                option.appendChild(note);
+            }
             // Keep focus in the field while the mouse picks a suggestion.
             option.addEventListener("mousedown", (event) => event.preventDefault());
             option.addEventListener("click", () => choose(value));

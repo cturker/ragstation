@@ -21,6 +21,8 @@ export function emptyModelDiscovery() {
         defaultProvider: "",
         defaultModel: "",
         builtinModels: [],
+        /** Those of builtinModels an admin added (Retrieval models); the others come with RAGStation. */
+        addedModels: [],
         /** GET /v1/admin/models embeddingServices: [{ id, name, reachable, authOk, models, error }]. */
         services: [],
         /** GET /v1/admin/models chatServices: the same shape, for choosing the chat model. */
@@ -56,6 +58,12 @@ export function getModelDiscoveryFieldConfig(_kind) {
 /** The model field's suggestions: the models of the chosen provider or service (GET /v1/admin/models). */
 export function embeddingModelOptions() {
     return normalizeModelList(getModelDiscoveryFieldConfig("embedding").models);
+}
+
+/** Where a retrieval model comes from, shown after its name in the model list (external services: nothing). */
+export function embeddingModelHint(model) {
+    if (selectedEmbeddingProvider() !== "builtin" || !state.modelDiscovery.builtinModels.includes(model)) return "";
+    return state.modelDiscovery.addedModels.includes(model) ? "added in Retrieval models" : "comes with RAGStation";
 }
 
 /** Redraws the model field's suggestion list (a combobox) when it is open; its options are embeddingModelOptions(). */
@@ -127,7 +135,10 @@ export function syncModelDiscoveryPanel() {
         if (discovery.error) {
             providerText = `Model suggestions could not be loaded (${discovery.error}). You can still type a model name.`;
         } else if (provider === "builtin") {
-            providerText = `Built-in: ${discovery.builtinModels.length} model${discovery.builtinModels.length === 1 ? "" : "s"}, run inside the backend and downloaded on first use.`;
+            const added = discovery.addedModels.length;
+            const shipped = discovery.builtinModels.length - added;
+            providerText = `Inside RAGStation: ${discovery.builtinModels.length} model${discovery.builtinModels.length === 1 ? "" : "s"}, ${shipped} coming with RAGStation`
+                + (added ? `, ${added} added in Retrieval models.` : ". Add others under Retrieval models.");
         } else if (discovery.services.length === 0) {
             providerText = EXTERNAL_EMBEDDING_SETUP_HINT;
         } else if (!service) {
@@ -403,6 +414,7 @@ export async function loadModelDiscovery() {
             defaultProvider: typeof data?.default?.provider === "string" ? data.default.provider : "",
             defaultModel: typeof data?.default?.model === "string" ? data.default.model : "",
             builtinModels: normalizeModelList(data?.providers?.builtin?.models),
+            addedModels: normalizeModelList(data?.providers?.builtin?.addedModels),
             services: normalizeServiceModels(data?.embeddingServices),
             chatServices: normalizeServiceModels(data?.chatServices),
             defaultServiceId: typeof data?.defaultEmbeddingServiceId === "string" ? data.defaultEmbeddingServiceId : null,
@@ -456,7 +468,8 @@ const RERANK_STATE_LABELS = {
 };
 
 function rerankModelLabel(model) {
-    return Number.isFinite(model.approxDownloadMb) ? `${model.id} (~${model.approxDownloadMb} MB)` : model.id;
+    const from = model.source === "added" ? "added in Retrieval models" : "comes with RAGStation";
+    return Number.isFinite(model.approxDownloadMb) ? `${model.id} (${from}, ~${model.approxDownloadMb} MB)` : `${model.id} (${from})`;
 }
 
 /** Options and limits of the reranking fields, from server-info (reranking); the panel keeps no list of models. */
@@ -522,7 +535,10 @@ function renderRerankStatus(collection) {
         : modelState.state === "failed" ? "bg-red-100 text-red-700" : "bg-amber-100 text-amber-700";
     const badge = createEl("span", `shrink-0 rounded-full px-2 py-1 text-[11px] font-bold uppercase tracking-wider ${tone}`, label);
     let text = "";
-    if (modelState.state === "ready") text = "Built-in reranker, runs inside the backend. Searches of this collection are reranked.";
+    if (modelState.state === "ready") {
+        const added = state.serverInfo?.reranking?.models?.find((model) => model.id === collection.rerankModel)?.source === "added";
+        text = `Runs inside RAGStation, ${added ? "added in Retrieval models" : "comes with RAGStation"}. Searches of this collection are reranked.`;
+    }
     if (modelState.state === "downloading" && Number.isFinite(size)) text = `~${size} MB. `;
     if (modelState.state === "downloading" || modelState.state === "loading") text += "Searches work in the usual order until it is ready.";
     if (modelState.state === "not_downloaded") text = "It downloads when the collection is saved.";
@@ -802,9 +818,9 @@ export async function saveCollection() {
     }
 }
 
-/** A provider value from the API in words ("builtin" -> "Built-in"). */
+/** A provider value from the API in words ("builtin" -> "Inside RAGStation"). */
 export function providerName(provider) {
-    if (provider === "builtin") return "Built-in";
+    if (provider === "builtin") return "Inside RAGStation";
     if (provider === "openai-compatible") return "External service";
     return provider || "-";
 }

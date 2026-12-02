@@ -48,6 +48,7 @@ import { resolveEmbeddingTarget, serviceConnection } from "../embeddings/service
 import { registerServiceConnectionRoutes, type ServiceKind } from "./serviceRoutes.js";
 import {
   builtinRerankModelIds,
+  isCatalogRerankModel,
   DEFAULT_RERANK_CANDIDATES,
   getBuiltinRerankModelSpec,
   MAX_RERANK_CANDIDATES,
@@ -55,6 +56,7 @@ import {
 } from "../reranking/models.js";
 import { registerChatRoutes } from "./chatRoutes.js";
 import { registerAccessKeyRoutes } from "./accessKeyRoutes.js";
+import { registerLocalModelRoutes } from "./localModelRoutes.js";
 import { registerSnippetRoutes } from "./snippetRoutes.js";
 import { assertEmbeddingAvailable } from "./modelAvailability.js";
 import { deleteSourceChunks } from "../collections/chromaCollections.js";
@@ -541,6 +543,10 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
     healthChecks: deps.healthChecks,
   }, { middleware: [requireRegistry] });
 
+  // ---- Retrieval models (/v1/admin/retrieval-models) ----
+
+  registerLocalModelRoutes(router, { localModels: deps.localModels });
+
   // ---- Collection access keys (/v1/admin/collections/:id/access-keys, /v1/admin/access-keys/:keyId) ----
 
   registerAccessKeyRoutes(router, {
@@ -750,7 +756,12 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
         builtinThreads: runtimeConfig.embedding.builtinThreads,
         // Built-in rerank models and the allowed range of passages scored per search (collection settings).
         reranking: {
-          models: builtinRerankModelIds().map((id) => ({ id, approxDownloadMb: getBuiltinRerankModelSpec(id)?.approxDownloadMb ?? null })),
+          // source: "catalog" comes with RAGStation, "added" was added under Retrieval models.
+          models: builtinRerankModelIds().map((id) => ({
+            id,
+            approxDownloadMb: getBuiltinRerankModelSpec(id)?.approxDownloadMb ?? null,
+            source: isCatalogRerankModel(id) ? "catalog" : "added",
+          })),
           defaultCandidates: DEFAULT_RERANK_CANDIDATES,
           minCandidates: MIN_RERANK_CANDIDATES,
           maxCandidates: MAX_RERANK_CANDIDATES,

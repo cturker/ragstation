@@ -4,7 +4,7 @@ import { BaseDocumentCompressor } from "@langchain/core/retrievers/document_comp
 import { assertDiskSpaceForBuiltinModel, isModelCached } from "../embeddings/builtin.js";
 import { QueueTimeoutError, Semaphore } from "../http/semaphore.js";
 import { isTimeoutOrAbortError, OperationAbortError, withTimeoutAndAbort } from "../observability/timeout.js";
-import { startModelWorker } from "../workers/modelWorkerClient.js";
+import { startModelWorker, transformersProgressCallback, type ModelLoadProgress } from "../workers/modelWorkerClient.js";
 import { workerScriptUrl } from "../workers/spawnWorker.js";
 import {
   getBuiltinRerankModelSpec,
@@ -32,7 +32,7 @@ export type LoadedRerankModel = {
 export type RerankModelLoader = (
   spec: BuiltinRerankModelSpec,
   cacheDir: string,
-  options?: { threads?: number },
+  options?: { threads?: number; signal?: AbortSignal; onProgress?: (progress: ModelLoadProgress) => void },
 ) => Promise<LoadedRerankModel>;
 
 export const loadRerankModelWithTransformers: RerankModelLoader = async (spec, cacheDir, options) => {
@@ -40,11 +40,13 @@ export const loadRerankModelWithTransformers: RerankModelLoader = async (spec, c
   // Imported lazily: the runtime (onnxruntime-node) is only loaded when a built-in model is used.
   const { AutoModelForSequenceClassification, AutoTokenizer, env } = await import("@huggingface/transformers");
   env.cacheDir = cacheDir;
-  const tokenizer = await AutoTokenizer.from_pretrained(spec.id, { cache_dir: cacheDir });
+  const progress_callback = transformersProgressCallback(options?.onProgress);
+  const tokenizer = await AutoTokenizer.from_pretrained(spec.id, { cache_dir: cacheDir, progress_callback });
   const model = await AutoModelForSequenceClassification.from_pretrained(spec.id, {
     dtype: spec.dtype,
     device: "cpu",
     cache_dir: cacheDir,
+    progress_callback,
     ...(options?.threads ? { session_options: { intraOpNumThreads: options.threads } } : {}),
   });
   return {
@@ -70,8 +72,9 @@ export const loadRerankModelWithTransformers: RerankModelLoader = async (spec, c
 export const loadRerankModelInWorker: RerankModelLoader = async (spec, cacheDir, options) => {
   const worker = await startModelWorker<RerankPayload, number[]>(
     workerScriptUrl(import.meta.url, "rerankWorker"),
-    { modelId: spec.id, cacheDir, threads: options?.threads },
+    { modelId: spec.id, spec, cacheDir, threads: options?.threads },
     `built-in rerank (${spec.id})`,
+    { signal: options?.signal, onProgress: options?.onProgress },
   );
   return {
     score: (query, texts) => worker.run({ query, texts }, { priority: "query" }),
@@ -249,6 +252,14 @@ export const rerankTexts: RerankRunner = async (request) => {
     return { applied: false, reason: "failed", error: error instanceof Error ? error.message : String(error) };
   }
 };
+
+/** Unloads one rerank model and stops its worker (a retrieval model that was removed). */
+export async function forgetRerankModel(model: string, cacheDir: string): Promise<void> {
+  const key = entryKey(model, cacheDir);
+  const entry = entries.get(key);
+  entries.delete(key);
+  await entry?.loaded?.close?.();
+}
 
 /** Forgets every rerank model state (tests). */
 export function clearRerankModels(): void {

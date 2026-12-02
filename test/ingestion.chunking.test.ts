@@ -105,7 +105,9 @@ describe("embedded titles", () => {
     assert.equal(builtinDocumentInput(spec, { text: "Body" }), "title: none | text: Body");
     assert.equal(builtinDocumentInput(spec, { text: "Body", title: "a.md — Intro" }), "title: a.md — Intro | text: Body");
     assert.equal(builtinDocumentInput(spec, { text: "Body", title: "x | y\nz" }), "title: x y z | text: Body");
-    assert.equal(builtinDocumentInput({ documentPrefix: "passage: " }, { text: "Body", title: "T" }), "passage: Body");
+    // A prompt without a title slot (an added model): the title becomes the first line.
+    assert.equal(builtinDocumentInput({ documentPrefix: "passage: " }, { text: "Body", title: "T" }), "passage: T\n\nBody");
+    assert.equal(builtinDocumentInput({ documentPrefix: "passage: " }, { text: "Body" }), "passage: Body");
   });
 });
 

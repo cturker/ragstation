@@ -68,6 +68,7 @@ export function syncAuthChrome() {
     }
     // The Users view is for those who may manage users (the server checks every request too).
     elements.navUsers?.classList.toggle("hidden", !canAdminAction("manageUsers"));
+    elements.navLocalModels?.classList.toggle("hidden", !canAdminAction("manageRetrievalModels"));
     syncHeaderAction();
     syncSaveButtonAccess();
 }

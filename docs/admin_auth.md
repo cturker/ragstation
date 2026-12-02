@@ -40,9 +40,9 @@ It prints a new random password once and signs that user out. Change it after si
 | ---- | ------------ |
 | `viewer` | `read` |
 | `operator` | `read`, `createCollection`, `validateCollection`, `updateCollection`, `reindexCollection`, `cancelJob`, `manageDocuments` |
-| `admin` | everything of `operator`, plus `deleteCollection`, `deleteJob`, `bulkDeleteJobs`, `manageEmbeddingServices`, `manageChatServices` (also the chat choice and the default system prompt), `manageAccessKeys`, `manageUsers`, `manageSettings` |
+| `admin` | everything of `operator`, plus `deleteCollection`, `deleteJob`, `bulkDeleteJobs`, `manageEmbeddingServices`, `manageChatServices` (also the chat choice and the default system prompt), `manageRetrievalModels`, `manageAccessKeys`, `manageUsers`, `manageSettings` |
 
-`manageEmbeddingServices` and `manageChatServices` decide where questions and document text are sent, and the server makes requests to the URLs entered there; `manageAccessKeys` opens a collection to other apps and websites; `manageUsers` decides who signs in; `manageSettings` changes server-wide limits. That is why only admins have them. Everyone signed in can read the settings (`GET /v1/admin/settings`). `GET /v1/admin/auth/session` and `GET /v1/admin/users` (roles) return the capability lists, so clients never keep their own.
+`manageEmbeddingServices` and `manageChatServices` decide where questions and document text are sent, and the server makes requests to the URLs entered there; `manageRetrievalModels` adds and removes the embedding and reranker models of the whole server (they are downloaded from Hugging Face and use disk space; see [Retrieval models](./admin_api_endpoints.md#retrieval-models)); `manageAccessKeys` opens a collection to other apps and websites; `manageUsers` decides who signs in; `manageSettings` changes server-wide limits. That is why only admins have them. Everyone signed in can read the settings (`GET /v1/admin/settings`). `GET /v1/admin/auth/session` and `GET /v1/admin/users` (roles) return the capability lists, so clients never keep their own.
 
 ## Sessions
 

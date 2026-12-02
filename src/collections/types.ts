@@ -1,5 +1,6 @@
 import type { DistanceMetric } from "../config.js";
 import type { EmbeddingProvider } from "../embeddings/models.js";
+import type { LocalModelStore } from "../localModels/types.js";
 import type { OperationalLogEvent, OperationalLogStatus } from "../observability/logger.js";
 
 export type RequestContext = {
@@ -508,7 +509,8 @@ export type AccessKey = {
 export type CreateAccessKeyInput = { name: string; allowedOrigins: string[]; maxRequestsPerMinute: number };
 export type UpdateAccessKeyPatch = { name?: string; allowedOrigins?: string[]; maxRequestsPerMinute?: number };
 
-export interface CollectionRegistry {
+/** The local-model methods are optional here so test doubles can leave them out; the SQLite registry has them all. */
+export interface CollectionRegistry extends Partial<LocalModelStore> {
   listVisibleCollections(context: RequestContext): Promise<RagCollection[]>;
   /** Every collection ever created, across tenants and including archived (deleted) ones. */
   countAllCollections(): Promise<number>;

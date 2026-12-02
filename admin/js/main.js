@@ -11,11 +11,12 @@ import { loadCollections } from "./views/collections.js";
 import { bindDocumentsTabEvents } from "./views/documents.js";
 import { setupChatbotTab } from "./views/chatbot.js";
 import { setupUseInAppTab } from "./views/useInApp.js";
-import { embeddingModelOptions, loadModelDiscovery, reconcileEmbeddingModelField, saveCollection, syncEmbeddingReindexNote, syncModelDiscoveryPanel } from "./views/editor.js";
+import { embeddingModelHint, embeddingModelOptions, loadModelDiscovery, reconcileEmbeddingModelField, saveCollection, syncEmbeddingReindexNote, syncModelDiscoveryPanel } from "./views/editor.js";
 import { loadHealth } from "./views/health.js";
 import { activateTab, deleteCollection, handleOverlayClick, reindexCollection, requestCloseInspector, updateReadinessTab } from "./views/inspector.js";
 import { changeJobsStatusFilter, closeJobDetail, getVisibleSelectableJobIds, goToNextJobsPage, goToPreviousJobsPage, loadJobs, refreshJobsList, removeSelectedJobs, renderJobs } from "./views/jobs.js";
 import { runPlayground, setPlaygroundMode } from "./views/playground.js";
+import { bindLocalModelsEvents } from "./views/localModels.js";
 import { bindEmbeddingServicesEvents } from "./views/services.js";
 
 export function bindEvents() {
@@ -234,6 +235,7 @@ export function bindEvents() {
     setupUseInAppTab();
     setupChatbotTab();
     bindEmbeddingServicesEvents();
+    bindLocalModelsEvents();
 
     elements.pgModeBtns.forEach((button) => {
         button.addEventListener("click", () => {
@@ -289,6 +291,7 @@ document.addEventListener("DOMContentLoaded", async () => {
     createCombobox({
         input: elements.editEmbeddingModel,
         getOptions: embeddingModelOptions,
+        getHint: embeddingModelHint,
         emptyText: "No matching model. You can type any model name.",
     });
     createCombobox({

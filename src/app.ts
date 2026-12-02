@@ -40,6 +40,7 @@ import {
 import { checkEmbeddingTarget, listConnectionModels, listEmbeddingModels } from "./embeddings/index.js";
 import type { IndexJobRunner } from "./indexing/jobRunner.js";
 import type { prepareRerankModel } from "./reranking/builtinReranker.js";
+import type { LocalModelService } from "./localModels/service.js";
 
 // The admin panel and the browser example ship with the code (src/ or dist/ sits next to them), so they are found
 // wherever the server is started from; data paths (registry, documents) stay relative to the working directory.
@@ -56,6 +57,8 @@ export type AppDependencies = {
   adminAuth?: AdminAuthService;
   /** Starts a collection's rerank model in the background (tests replace it: the real one downloads the model). */
   prepareRerankModel?: typeof prepareRerankModel;
+  /** Retrieval models an admin adds (/v1/admin/retrieval-models); without it those routes answer 503. */
+  localModels?: LocalModelService;
   ragHandlers?: {
     /** Test doubles may leave out `timings`; the real retrieveSources always returns them. */
     retrieveSources?: (

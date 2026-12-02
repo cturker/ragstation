@@ -31,8 +31,9 @@ export function createWorkerModelLoader(options: WorkerModelLoaderOptions = {}):
   return async (spec, cacheDir, loadOptions) => {
     const worker = await startModelWorker<string[], Float32Array[]>(
       options.workerUrl ?? defaultBuiltinWorkerUrl(),
-      { ...options.workerData, modelId: spec.id, cacheDir, threads: loadOptions?.threads },
+      { ...options.workerData, modelId: spec.id, spec, cacheDir, threads: loadOptions?.threads },
       `built-in embedding (${spec.id})`,
+      { signal: loadOptions?.signal, onProgress: loadOptions?.onProgress },
     );
     const model: LoadedBuiltinModel = {
       embed: async (texts, embedOptions = {}) => (await worker.run(texts, embedOptions)).map((vector) => Array.from(vector)),

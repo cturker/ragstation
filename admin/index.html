@@ -91,6 +91,10 @@
                 <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 11H5m14 0a2 2 0 012 2v6a2 2 0 01-2 2H5a2 2 0 01-2-2v-6a2 2 0 012-2m14 0V9a2 2 0 00-2-2M5 11V9a2 2 0 012-2m0 0V5a2 2 0 012-2h6a2 2 0 012 2v2M7 7h10"></path></svg>
                 Collections
             </a>
+            <a href="#" id="navLocalModels" data-view="retrieval-models" class="nav-item hidden flex items-center gap-3 px-3 py-2 rounded-md transition-colors hover:text-white hover:bg-slate-800">
+                <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 3v2m6-2v2M9 19v2m6-2v2M3 9h2m-2 6h2m14-6h2m-2 6h2M7 5h10a2 2 0 012 2v10a2 2 0 01-2 2H7a2 2 0 01-2-2V7a2 2 0 012-2zm2 4h6v6H9V9z"></path></svg>
+                Retrieval models
+            </a>
             <a href="#" data-view="embedding-services" class="nav-item flex items-center gap-3 px-3 py-2 rounded-md transition-colors hover:text-white hover:bg-slate-800">
                 <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13.828 10.172a4 4 0 00-5.656 0l-4 4a4 4 0 105.656 5.656l1.102-1.101m-.758-4.899a4 4 0 005.656 0l4-4a4 4 0 00-5.656-5.656l-1.1 1.1"></path></svg>
                 Embedding services
@@ -256,7 +260,7 @@
             <div id="view-embedding-services" class="view-container hidden space-y-6">
                 <div id="esWarnings" class="hidden rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-800"></div>
                 <div class="bg-white rounded-xl border border-slate-200 shadow-sm p-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-                    <p class="text-sm text-slate-600">The embeddings your collections can use. <span class="font-semibold">Built-in</span> runs inside the backend and needs no setup. The others are connections to OpenAI-compatible embedding APIs such as Ollama, OpenAI or LM Studio; a collection that uses an external service picks one of them. Changes take effect at once, without a restart.</p>
+                    <p class="text-sm text-slate-600">Connections to OpenAI-compatible embedding APIs such as Ollama, OpenAI or LM Studio; a collection that uses an external service picks one of them. The models that run inside RAGStation need no connection: they are under <span class="font-semibold">Retrieval models</span>. Changes take effect at once, without a restart.</p>
                     <p id="esRoleNote" class="hidden shrink-0 text-xs text-slate-500">Your role can view embedding services but not add or change them.</p>
                     <button id="btnAddEmbeddingService" type="button" class="hidden shrink-0 bg-indigo-600 hover:bg-indigo-700 text-white px-4 py-2 rounded-lg text-sm font-medium transition-all shadow-sm">Add service</button>
                 </div>
@@ -311,6 +315,114 @@
                             </thead>
                             <tbody id="esTableBody" class="divide-y divide-slate-100"></tbody>
                         </table>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Retrieval models View (GET/POST /v1/admin/retrieval-models, POST .../check, POST .../<id>/retry, DELETE .../<id>) -->
+            <div id="view-retrieval-models" class="view-container hidden space-y-6">
+                <div class="bg-white rounded-xl border border-slate-200 shadow-sm p-4">
+                    <div class="space-y-2 text-sm text-slate-600">
+                        <p>Here you manage the models RAGStation uses to search your documents. <span class="font-semibold">Embedding models</span> turn texts into vectors so that the passages matching a question can be found; <span class="font-semibold">rerankers</span> then put the best of those passages first. Both run inside RAGStation, so no external service is needed.</p>
+                        <p>RAGStation installs two models by default: <span id="lmDefaultEmbedding" class="font-semibold">its embedding model</span> as the embedding model and <span id="lmDefaultReranker" class="font-semibold">its reranker</span> as the reranker.</p>
+                        <p>To use another model (for example one that is better in your language), click <span class="font-semibold">Add model</span>, enter its Hugging Face id and click <span class="font-semibold">Check</span>. RAGStation downloads the model, finds its settings and tests it. When it shows <span class="font-semibold">Available</span>, choose it in a collection's <span class="font-semibold">Settings</span> tab.</p>
+                    </div>
+                </div>
+                <form id="lmForm" class="hidden bg-white rounded-xl border border-slate-200 shadow-sm p-4 space-y-4">
+                    <h3 class="text-sm font-semibold text-slate-800">Add model</h3>
+                    <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                        <div>
+                            <label class="block text-xs font-bold text-slate-500 uppercase mb-1" for="lmModelId">Model id *</label>
+                            <input type="text" id="lmModelId" required maxlength="200" autocomplete="off" class="w-full p-2 border border-slate-200 rounded-lg text-sm" placeholder="e.g. Xenova/multilingual-e5-small">
+                            <p class="mt-1 text-xs text-slate-500">The Hugging Face repository (owner/name) of a transformers.js-compatible ONNX model.
+                                Find one on Hugging Face:
+                                <a href="https://huggingface.co/models?library=onnx,transformers.js&amp;sort=trending&amp;search=embedding" target="_blank" rel="noopener noreferrer" class="font-medium text-indigo-600 hover:underline">embedding models</a>
+                                ·
+                                <a href="https://huggingface.co/models?library=onnx,transformers.js&amp;sort=trending&amp;search=reranker" target="_blank" rel="noopener noreferrer" class="font-medium text-indigo-600 hover:underline">rerankers</a>
+                                (copy the id from the model page).</p>
+                        </div>
+                        <div>
+                            <label class="block text-xs font-bold text-slate-500 uppercase mb-1" for="lmKind">Type</label>
+                            <select id="lmKind" class="w-full p-2 border border-slate-200 rounded-lg text-sm bg-white">
+                                <option value="embedding">Embedding</option>
+                                <option value="rerank">Reranker</option>
+                            </select>
+                        </div>
+                    </div>
+                    <div id="lmCheckResult" class="hidden rounded-lg border p-3 text-xs space-y-2"></div>
+                    <div id="lmEmbeddingFields" class="hidden space-y-3">
+                        <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
+                            <div>
+                                <label class="block text-xs font-bold text-slate-500 uppercase mb-1" for="lmPooling">Pooling</label>
+                                <select id="lmPooling" class="w-full p-2 border border-slate-200 rounded-lg text-sm bg-white">
+                                    <option value="mean">mean</option>
+                                    <option value="cls">cls</option>
+                                    <option value="last_token">last token</option>
+                                </select>
+                            </div>
+                            <div>
+                                <label class="block text-xs font-bold text-slate-500 uppercase mb-1" for="lmQueryPrefix">Query prefix</label>
+                                <textarea id="lmQueryPrefix" rows="2" autocomplete="off" spellcheck="false" class="w-full p-2 border border-slate-200 rounded-lg text-xs font-mono"></textarea>
+                            </div>
+                            <div>
+                                <label class="block text-xs font-bold text-slate-500 uppercase mb-1" for="lmDocumentPrefix">Document prefix</label>
+                                <textarea id="lmDocumentPrefix" rows="2" autocomplete="off" spellcheck="false" class="w-full p-2 border border-slate-200 rounded-lg text-xs font-mono"></textarea>
+                            </div>
+                        </div>
+                        <p id="lmSuggestNote" class="text-xs text-slate-500"></p>
+                    </div>
+                    <div class="flex justify-end gap-3">
+                        <button type="button" id="btnLmCheck" class="px-4 py-2 border border-slate-200 text-slate-700 hover:bg-slate-50 rounded-lg text-sm font-medium">Check</button>
+                        <button type="button" id="btnLmCancel" class="px-4 py-2 text-slate-500 hover:text-slate-700 text-sm font-medium">Cancel</button>
+                        <button type="submit" id="btnLmAdd" disabled class="bg-indigo-600 hover:bg-indigo-700 text-white px-6 py-2 rounded-lg text-sm font-bold shadow-sm disabled:opacity-50 disabled:cursor-not-allowed">Add</button>
+                    </div>
+                </form>
+                <div class="space-y-2">
+                    <div>
+                        <h3 class="text-sm font-semibold text-slate-800">Embedding models</h3>
+                        <p class="text-xs text-slate-500">Find the passages that match a question. Changing a collection's embedding model needs a re-index.</p>
+                    </div>
+                    <div class="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
+                        <div class="table-responsive">
+                            <table class="w-full text-sm">
+                                <thead class="bg-slate-50 text-xs uppercase text-slate-500">
+                                    <tr>
+                                        <th class="px-4 py-3 text-left font-semibold">Model</th>
+                                        <th class="px-4 py-3 text-left font-semibold">Weights</th>
+                                        <th class="px-4 py-3 text-left font-semibold">Size</th>
+                                        <th class="px-4 py-3 text-left font-semibold">License</th>
+                                        <th class="px-4 py-3 text-left font-semibold">Status</th>
+                                        <th class="px-4 py-3 text-left font-semibold">Used by</th>
+                                        <th class="px-4 py-3 text-right font-semibold"></th>
+                                    </tr>
+                                </thead>
+                                <tbody id="lmEmbeddingBody" class="divide-y divide-slate-100"></tbody>
+                            </table>
+                        </div>
+                    </div>
+                </div>
+                <div class="space-y-2">
+                    <div>
+                        <h3 class="text-sm font-semibold text-slate-800">Rerankers</h3>
+                        <p class="text-xs text-slate-500">Put the best passages first. Turning one on in a collection applies at once.</p>
+                    </div>
+                    <div class="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
+                        <div class="table-responsive">
+                            <table class="w-full text-sm">
+                                <thead class="bg-slate-50 text-xs uppercase text-slate-500">
+                                    <tr>
+                                        <th class="px-4 py-3 text-left font-semibold">Model</th>
+                                        <th class="px-4 py-3 text-left font-semibold">Weights</th>
+                                        <th class="px-4 py-3 text-left font-semibold">Size</th>
+                                        <th class="px-4 py-3 text-left font-semibold">License</th>
+                                        <th class="px-4 py-3 text-left font-semibold">Status</th>
+                                        <th class="px-4 py-3 text-left font-semibold">Used by</th>
+                                        <th class="px-4 py-3 text-right font-semibold"></th>
+                                    </tr>
+                                </thead>
+                                <tbody id="lmRerankBody" class="divide-y divide-slate-100"></tbody>
+                            </table>
+                        </div>
                     </div>
                 </div>
             </div>
@@ -801,7 +913,7 @@
 
                     <section id="editReranking" class="space-y-3 border-t border-slate-100 pt-4">
                         <h4 class="text-xs font-bold text-indigo-600 uppercase tracking-wider">Reranking</h4>
-                        <p class="text-xs text-slate-500">A reranker reads each candidate passage together with the question and puts the best first, which finds the right passage more often than the search alone. Example: with 5 results and 10 candidates, the search takes the 10 closest passages, the reranker scores them from 0 to 1 and the best 5 are returned. It applies at once, with no re-index. If the model is still loading or busy, searches keep working in the usual order.</p>
+                        <p class="text-xs text-slate-500">A reranker reads each candidate passage together with the question and puts the best first, which finds the right passage more often than the search alone. Example: with 5 results and 10 candidates, the search takes the 10 closest passages, the reranker scores them from 0 to 1 and the best 5 are returned. It applies at once, with no re-index. If the model is still loading or busy, searches keep working in the usual order. You can add other rerankers under Retrieval models.</p>
                         <div class="grid grid-cols-1 gap-4 md:grid-cols-2">
                             <div class="md:col-span-2">
                                 <label class="block text-xs font-medium text-slate-500 mb-1" for="editRerankModel">Reranker model</label>

@@ -30,6 +30,7 @@ tags:
   - name: Admin Settings
   - name: Admin Collections
   - name: Admin Embedding Services
+  - name: Admin Local Models
   - name: Admin Chat Services
   - name: Admin Access Keys
     description: Collection access keys and the generated code that uses a collection from apps and websites.
@@ -1761,6 +1762,244 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ApiErrorResponse"
+  /v1/admin/retrieval-models:
+    get:
+      tags: [Admin Local Models]
+      operationId: listLocalModels
+      summary: List the embedding and rerank models that run inside this server (built-in catalog and added)
+      description: >-
+        Server-wide (not per tenant) and admin only (`manageRetrievalModels`). Catalog models are always `ready` and
+        cannot be removed; added models carry their state (`downloading`, `ready`, `failed`) and the collections that
+        use them (`usedBy`, every tenant).
+      security:
+        - AdminSessionCookie: []
+      parameters:
+        - $ref: "#/components/parameters/XTenantId"
+        - $ref: "#/components/parameters/XUserId"
+        - $ref: "#/components/parameters/XRequestId"
+      responses:
+        "200":
+          description: The models
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [models]
+                properties:
+                  models:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/LocalModelListEntry"
+        "401":
+          $ref: "#/components/responses/ApiError"
+        "403":
+          $ref: "#/components/responses/ApiError"
+        "503":
+          $ref: "#/components/responses/ApiError"
+    post:
+      tags: [Admin Local Models]
+      operationId: addLocalModel
+      summary: Add a model from Hugging Face (downloads and tests it in the background)
+      description: >-
+        Checks the model on huggingface.co again, checks the disk, stores it as `downloading` and answers 202. In the
+        background the model is downloaded and tested (an embedding model must rank a relevant text above an
+        unrelated one; a reranker must score the relevant text higher); then it is `ready`, or `failed` with the
+        reason in `error`. Pooling and prefixes (embedding only) are fixed once added; when left out the check's
+        suggestions are used. The audit log records `retrieval_model_add` with `details.modelId` and `details.kind`.
+      security:
+        - AdminSessionCookie: []
+      parameters:
+        - $ref: "#/components/parameters/XTenantId"
+        - $ref: "#/components/parameters/XUserId"
+        - $ref: "#/components/parameters/XRequestId"
+        - $ref: "#/components/parameters/XAdminActionToken"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/LocalModelAddRequest"
+      responses:
+        "202":
+          description: Accepted; the model is downloading
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LocalModelResponse"
+        "400":
+          description: INVALID_REQUEST_BODY or RETRIEVAL_MODEL_NOT_SUPPORTED (not on Hugging Face, private or gated, or no usable ONNX files)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiErrorResponse"
+        "401":
+          $ref: "#/components/responses/ApiError"
+        "403":
+          $ref: "#/components/responses/ApiError"
+        "409":
+          description: RETRIEVAL_MODEL_EXISTS (in the catalog or already added)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiErrorResponse"
+        "502":
+          description: MODEL_HUB_UNREACHABLE
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiErrorResponse"
+        "503":
+          $ref: "#/components/responses/ApiError"
+        "507":
+          description: NOT_ENOUGH_DISK_SPACE
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiErrorResponse"
+  /v1/admin/retrieval-models/check:
+    post:
+      tags: [Admin Local Models]
+      operationId: checkLocalModel
+      summary: Check a Hugging Face model before adding it (reads the hub only, downloads nothing)
+      description: >-
+        Only public, non-gated huggingface.co models with ONNX weights (q8 preferred, else fp32) are supported.
+        Returns what would be downloaded, its size and license, and for an embedding model suggested pooling and
+        prefixes. Needs no action token.
+      security:
+        - AdminSessionCookie: []
+      parameters:
+        - $ref: "#/components/parameters/XTenantId"
+        - $ref: "#/components/parameters/XUserId"
+        - $ref: "#/components/parameters/XRequestId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/LocalModelCheckRequest"
+      responses:
+        "200":
+          description: The check
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [check]
+                properties:
+                  check:
+                    $ref: "#/components/schemas/LocalModelCheck"
+        "400":
+          description: INVALID_REQUEST_BODY or RETRIEVAL_MODEL_NOT_SUPPORTED
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiErrorResponse"
+        "401":
+          $ref: "#/components/responses/ApiError"
+        "403":
+          $ref: "#/components/responses/ApiError"
+        "409":
+          description: RETRIEVAL_MODEL_EXISTS (already part of the catalog)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiErrorResponse"
+        "502":
+          description: MODEL_HUB_UNREACHABLE
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiErrorResponse"
+        "503":
+          $ref: "#/components/responses/ApiError"
+  /v1/admin/retrieval-models/{owner}/{name}/retry:
+    post:
+      tags: [Admin Local Models]
+      operationId: retryLocalModel
+      summary: Download and test a failed model again
+      description: The audit log records `retrieval_model_retry` with `details.modelId`.
+      security:
+        - AdminSessionCookie: []
+      parameters:
+        - $ref: "#/components/parameters/LocalModelOwner"
+        - $ref: "#/components/parameters/LocalModelName"
+        - $ref: "#/components/parameters/XTenantId"
+        - $ref: "#/components/parameters/XUserId"
+        - $ref: "#/components/parameters/XRequestId"
+        - $ref: "#/components/parameters/XAdminActionToken"
+      responses:
+        "202":
+          description: Accepted; the model is downloading again
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LocalModelResponse"
+        "400":
+          description: INVALID_REQUEST_BODY or RETRIEVAL_MODEL_NOT_SUPPORTED (catalog models cannot be changed)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiErrorResponse"
+        "401":
+          $ref: "#/components/responses/ApiError"
+        "403":
+          $ref: "#/components/responses/ApiError"
+        "404":
+          description: RETRIEVAL_MODEL_NOT_FOUND
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiErrorResponse"
+        "409":
+          description: RETRIEVAL_MODEL_EXISTS (the model is not failed)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiErrorResponse"
+        "503":
+          $ref: "#/components/responses/ApiError"
+  /v1/admin/retrieval-models/{owner}/{name}:
+    delete:
+      tags: [Admin Local Models]
+      operationId: deleteLocalModel
+      summary: Remove an added model that no collection uses (its files are deleted from models/); on a downloading model it cancels the download
+      description: A model that is still `downloading` is cancelled first (the download stops and the partial files are deleted). The audit log records `retrieval_model_delete` with `details.modelId`.
+      security:
+        - AdminSessionCookie: []
+      parameters:
+        - $ref: "#/components/parameters/LocalModelOwner"
+        - $ref: "#/components/parameters/LocalModelName"
+        - $ref: "#/components/parameters/XTenantId"
+        - $ref: "#/components/parameters/XUserId"
+        - $ref: "#/components/parameters/XRequestId"
+        - $ref: "#/components/parameters/XAdminActionToken"
+      responses:
+        "204":
+          description: Removed
+        "400":
+          description: INVALID_REQUEST_BODY or RETRIEVAL_MODEL_NOT_SUPPORTED (catalog models cannot be removed)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiErrorResponse"
+        "401":
+          $ref: "#/components/responses/ApiError"
+        "403":
+          $ref: "#/components/responses/ApiError"
+        "404":
+          description: RETRIEVAL_MODEL_NOT_FOUND
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiErrorResponse"
+        "409":
+          description: RETRIEVAL_MODEL_IN_USE (details.usedBy lists the collections)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiErrorResponse"
+        "503":
+          $ref: "#/components/responses/ApiError"
   /v1/admin/chat-services:
     get:
       tags: [Admin Chat Services]
@@ -2375,7 +2614,21 @@ components:
       name: x-admin-action-token
       in: header
       required: false
-      description: Required on POST/PATCH/PUT/DELETE admin mutations, except login, logout, setup, action-token (which mints it), and the validation-only and connection-test endpoints (collection validate, embedding-services/test, chat-services/test).
+      description: Required on POST/PATCH/PUT/DELETE admin mutations, except login, logout, setup, action-token (which mints it), and the validation-only and connection-test endpoints (collection validate, embedding-services/test, chat-services/test, retrieval-models/check).
+      schema:
+        type: string
+    LocalModelOwner:
+      name: owner
+      in: path
+      required: true
+      description: The Hugging Face owner (the part of the model id before the slash).
+      schema:
+        type: string
+    LocalModelName:
+      name: name
+      in: path
+      required: true
+      description: The Hugging Face model name (the part of the model id after the slash).
       schema:
         type: string
     ReadyDetails:
@@ -2481,6 +2734,13 @@ components:
           type: string
           enum:
             - INVALID_REQUEST_BODY
+            - RETRIEVAL_MODEL_NOT_SUPPORTED
+            - RETRIEVAL_MODEL_NOT_FOUND
+            - RETRIEVAL_MODEL_EXISTS
+            - RETRIEVAL_MODEL_IN_USE
+            - RETRIEVAL_MODEL_STATE_CONFLICT
+            - MODEL_HUB_UNREACHABLE
+            - NOT_ENOUGH_DISK_SPACE
             - COLLECTION_FORBIDDEN
             - COLLECTION_NOT_FOUND
             - COLLECTION_NOT_READY
@@ -2539,7 +2799,7 @@ components:
       description: What the session may do. For display; the server checks each request.
       items:
         type: string
-        enum: [read, createCollection, validateCollection, updateCollection, reindexCollection, cancelJob, deleteCollection, deleteJob, bulkDeleteJobs, manageDocuments, manageEmbeddingServices, manageChatServices, manageAccessKeys, manageUsers, manageSettings]
+        enum: [read, createCollection, validateCollection, updateCollection, reindexCollection, cancelJob, deleteCollection, deleteJob, bulkDeleteJobs, manageDocuments, manageEmbeddingServices, manageRetrievalModels, manageChatServices, manageAccessKeys, manageUsers, manageSettings]
     AdminServerInfoResponse:
       type: object
       required: [version, release, uploads, jobStatuses, embeddingProviders, distanceMetrics, servicePresets, generation, builtinThreads]
@@ -2590,13 +2850,17 @@ components:
               type: array
               items:
                 type: object
-                required: [id, approxDownloadMb]
+                required: [id, approxDownloadMb, source]
                 properties:
                   id:
                     type: string
                     description: The value of rerankModel.
                   approxDownloadMb:
                     type: integer
+                  source:
+                    type: string
+                    enum: [catalog, added]
+                    description: catalog = comes with RAGStation; added = added under Retrieval models (ready ones only).
             defaultCandidates:
               type: integer
               description: Used when a collection's rerankCandidates is null.
@@ -4380,11 +4644,16 @@ components:
           properties:
             builtin:
               type: object
-              required: [models, cacheDir]
+              required: [models, addedModels, cacheDir]
               properties:
                 models:
                   type: array
-                  description: The fixed built-in model catalog.
+                  description: The retrieval models a collection can choose (embeddingProvider "builtin"); the catalog that comes with RAGStation, then the ready models added under Retrieval models.
+                  items:
+                    type: string
+                addedModels:
+                  type: array
+                  description: Those of models that were added under Retrieval models.
                   items:
                     type: string
                 cacheDir:
@@ -4425,6 +4694,251 @@ components:
             type: string
         error:
           type: string
+    LocalModelUse:
+      type: object
+      required: [tenantId, collectionId, displayName, as]
+      properties:
+        tenantId:
+          type: string
+        collectionId:
+          type: string
+        displayName:
+          type: string
+        as:
+          type: string
+          enum: [embedding, rerank]
+    LocalModelRecord:
+      type: object
+      description: A model an admin added, as stored.
+      required: [id, kind, dtype, pooling, queryPrefix, documentPrefix, dimensions, maxLength, files, sizeMb, license, state, error, suggestionsFrom, testHitAt1, note, createdBy, createdAt, updatedAt]
+      properties:
+        id:
+          type: string
+          description: The Hugging Face id, owner/name.
+        kind:
+          type: string
+          enum: [embedding, rerank]
+        dtype:
+          type: string
+          enum: [q8, fp32]
+          description: q8 (onnx/model_quantized.onnx) is preferred; fp32 when the repository has no q8 file.
+        pooling:
+          type: string
+          nullable: true
+          enum: [mean, cls, last_token, model, null]
+          description: Embedding only. The test after the download may change it to a better one; fixed afterwards.
+        queryPrefix:
+          type: string
+          description: The test after the download may remove it (set it to an empty string) when the model finds the passages better without.
+        documentPrefix:
+          type: string
+        dimensions:
+          type: integer
+          nullable: true
+          description: Embedding only; known once the test after the download has run.
+        maxLength:
+          type: integer
+          nullable: true
+        files:
+          type: array
+          items:
+            type: string
+        sizeMb:
+          type: number
+        license:
+          type: string
+          nullable: true
+        state:
+          type: string
+          enum: [downloading, ready, failed]
+        error:
+          type: string
+          nullable: true
+          description: Why a failed model failed.
+        suggestionsFrom:
+          type: string
+          nullable: true
+          description: Where the embedding settings came from (model files, original model files, model family, default), or admin when the request changed them. Null for a reranker.
+        testHitAt1:
+          type: number
+          nullable: true
+          description: The share (0 to 1) of the 10 test questions whose own passage came first in the test after the download; null before the test.
+        note:
+          type: string
+          nullable: true
+          description: What the test changed (pooling, prefixes) or a low-score warning (starts with "Low test score"); null when there is nothing to say.
+        createdBy:
+          type: string
+          nullable: true
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+    LocalModelResponse:
+      type: object
+      required: [model]
+      properties:
+        model:
+          $ref: "#/components/schemas/LocalModelRecord"
+    LocalModelListEntry:
+      type: object
+      required: [id, kind, source, dtype, sizeMb, license, state, error, pooling, queryPrefix, documentPrefix, dimensions, testHitAt1, note, createdBy, createdAt, usedBy, progress]
+      properties:
+        id:
+          type: string
+        kind:
+          type: string
+          enum: [embedding, rerank]
+        source:
+          type: string
+          enum: [catalog, added]
+          description: Catalog models ship with the server and cannot be removed.
+        dtype:
+          type: string
+          enum: [q8, fp32]
+        sizeMb:
+          type: number
+        license:
+          type: string
+          nullable: true
+        state:
+          type: string
+          enum: [downloading, ready, failed]
+        error:
+          type: string
+          nullable: true
+        pooling:
+          type: string
+          nullable: true
+          enum: [mean, cls, last_token, model, null]
+        queryPrefix:
+          type: string
+        documentPrefix:
+          type: string
+        dimensions:
+          type: integer
+          nullable: true
+        testHitAt1:
+          type: number
+          nullable: true
+          description: The share (0 to 1) of the 10 test questions whose own passage came first; null for catalog models and before the test.
+        note:
+          type: string
+          nullable: true
+          description: What the test changed, or a low-score warning (starts with "Low test score").
+        createdBy:
+          type: string
+          nullable: true
+        createdAt:
+          type: string
+          nullable: true
+          format: date-time
+        usedBy:
+          type: array
+          items:
+            $ref: "#/components/schemas/LocalModelUse"
+        progress:
+          type: object
+          nullable: true
+          description: Only for a model that is downloading (null otherwise, or when nothing is running for it yet). Kept in memory; a restart starts it again.
+          required: [phase, downloadedMb, totalMb]
+          properties:
+            phase:
+              type: string
+              enum: [downloading, testing]
+              description: "downloading: the files are being fetched; testing: they are downloaded and the model is tried on the test questions."
+            downloadedMb:
+              type: number
+            totalMb:
+              type: number
+              description: The sum of the file sizes reported by the download, at least the model's sizeMb.
+            step:
+              type: integer
+              description: While testing an embedding model, which setting (pooling) is being tried.
+            steps:
+              type: integer
+    LocalModelCheckRequest:
+      type: object
+      required: [model, kind]
+      additionalProperties: false
+      properties:
+        model:
+          type: string
+          minLength: 1
+          maxLength: 200
+          description: Hugging Face id (owner/name).
+        kind:
+          type: string
+          enum: [embedding, rerank]
+    LocalModelAddRequest:
+      type: object
+      required: [model, kind]
+      additionalProperties: false
+      properties:
+        model:
+          type: string
+          minLength: 1
+          maxLength: 200
+        kind:
+          type: string
+          enum: [embedding, rerank]
+        pooling:
+          type: string
+          enum: [mean, cls, last_token]
+          description: Embedding only; the check's suggestion when left out.
+        queryPrefix:
+          type: string
+          maxLength: 300
+        documentPrefix:
+          type: string
+          maxLength: 300
+    LocalModelCheck:
+      type: object
+      required: [model, kind, dtype, files, sizeMb, license, pipelineTag, pooling, queryPrefix, documentPrefix, suggestionsFrom, maxLength, warnings]
+      properties:
+        model:
+          type: string
+        kind:
+          type: string
+          enum: [embedding, rerank]
+        dtype:
+          type: string
+          enum: [q8, fp32]
+        files:
+          type: array
+          items:
+            type: string
+          description: What would be downloaded, relative to the model folder.
+        sizeMb:
+          type: number
+        license:
+          type: string
+          nullable: true
+        pipelineTag:
+          type: string
+          nullable: true
+        pooling:
+          type: string
+          nullable: true
+          enum: [mean, cls, last_token, model, null]
+          description: Embedding only; a suggestion the admin can change before adding.
+        queryPrefix:
+          type: string
+        documentPrefix:
+          type: string
+        suggestionsFrom:
+          type: string
+          nullable: true
+          enum: [model files, original model files, model family, default, null]
+        maxLength:
+          type: integer
+          nullable: true
+        warnings:
+          type: array
+          items:
+            type: string
     EmbeddingService:
       type: object
       required: [id, name, baseUrl, apiKeyConfigured, source, readOnly, configured, collectionCount]

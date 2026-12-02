@@ -314,7 +314,10 @@ export function bindChatSettingsEvents() {
 
 /** Opens the Chat services view: the services, the tenant's choice and the models to choose from. */
 export async function loadChatServicesView() {
-    await Promise.all([loadServices(SERVICE_VIEWS.chat), loadChatSettings(), loadModelDiscovery(), loadDefaultPrompt()]);
+    // The default prompt is shown as soon as it arrives: it does not wait for the model lists, which ask every
+    // service for its models and can take as long as the slowest service.
+    const prompt = loadDefaultPrompt().then(() => renderDefaultPrompt());
+    await Promise.all([loadServices(SERVICE_VIEWS.chat), loadChatSettings(), loadModelDiscovery()]);
     renderChatSettings();
-    renderDefaultPrompt();
+    await prompt;
 }

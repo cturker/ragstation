@@ -12,7 +12,7 @@ import { syncExternalProviderOption, syncRerankOptions } from "./views/editor.js
 
 /** Readable labels for values the API returns; an unknown value is shown as it is. */
 const PROVIDER_LABELS = {
-    builtin: "Built-in (runs in the backend, downloaded on first use)",
+    builtin: "Inside RAGStation (runs in the backend)",
     "openai-compatible": "External service (OpenAI-compatible API)",
 };
 const METRIC_LABELS = {

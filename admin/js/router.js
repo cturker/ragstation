@@ -15,6 +15,7 @@ import { changeJobsStatusFilter, closeJobDetail, openJobDetail } from "./views/j
 const VIEW_ROUTES = {
     collections: "collections",
     "embedding-services": "services/embedding",
+    "retrieval-models": "services/retrieval-models",
     "chat-services": "services/chat",
     jobs: "jobs",
     audit: "audit",

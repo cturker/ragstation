@@ -104,7 +104,7 @@ describe("server facts for API clients", () => {
     assert.equal(body.publicApi, undefined);
     assert.equal(body.builtinThreads, runtimeConfig.embedding.builtinThreads);
     assert.deepEqual(body.reranking, {
-      models: [{ id: "Horizon-Labs/multilingual-reranker-small", approxDownloadMb: 303 }],
+      models: [{ id: "Horizon-Labs/multilingual-reranker-small", approxDownloadMb: 303, source: "catalog" }],
       defaultCandidates: 10,
       minCandidates: 5,
       maxCandidates: 50,

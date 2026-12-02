@@ -12,6 +12,8 @@ import { loadStoredSettings } from "./settings.js";
 import { ensureSampleCollection } from "./samples/sampleCollection.js";
 import { closeBuiltinModels, defaultEmbeddingTarget } from "./embeddings/index.js";
 import { closeRerankModels, prepareRerankModel, rerankModelState } from "./reranking/builtinReranker.js";
+import { createLocalModelService } from "./localModels/service.js";
+import { isLocalModelStore } from "./localModels/types.js";
 import { closeParsingWorker } from "./ingestion/parsingWorkerHost.js";
 import {
   createConsoleLogSink,
@@ -205,8 +207,20 @@ export async function startServer(input: {
   const startupMaintenance = input.startupMaintenance ?? runStartupMaintenance;
   const startupSampleCollection = input.startupSampleCollection ?? ensureSampleCollection;
 
+  // Retrieval models an admin added join the catalog before anything looks a model up; downloads a restart cut short
+  // start again in the background.
+  const localModels = isLocalModelStore(registry)
+    ? createLocalModelService({
+      store: registry,
+      cacheDir: runtimeConfig.embedding.cacheDir,
+      threads: runtimeConfig.embedding.builtinThreads,
+      log: (message) => log.log(message),
+    })
+    : undefined;
+  await localModels?.resumeInterrupted();
+
   const adminAuth = createAdminAuthService({ users: isAdminUserStore(registry) ? registry : NO_ADMIN_USERS });
-  const app = createApp({ registry, jobRunner, runtimeConfig, logEvent: rawLogEvent, adminAuth });
+  const app = createApp({ registry, jobRunner, runtimeConfig, logEvent: rawLogEvent, adminAuth, localModels });
   const server = await new Promise<ReturnType<typeof app.listen>>((resolve) => {
     const startedServer = app.listen(runtimeConfig.port, () => {
       log.log(`RAGStation listening on http://localhost:${runtimeConfig.port}`);

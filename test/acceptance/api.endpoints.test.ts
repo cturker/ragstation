@@ -145,7 +145,7 @@ async function stubListEmbeddingModels(
   return {
     default: defaultEmbeddingTarget(),
     providers: {
-      builtin: { models: builtinEmbeddingModelIds(), cacheDir: runtimeConfig.embedding.cacheDir },
+      builtin: { models: builtinEmbeddingModelIds(), addedModels: [], cacheDir: runtimeConfig.embedding.cacheDir },
     },
     embeddingServices: (options.services ?? []).map((service) => ({
       id: service.connection.serviceId,

@@ -7,12 +7,28 @@ import { spawnWorker } from "./spawnWorker.js";
  * HTTP server keeps answering. One request runs in the worker at a time; queries go ahead of document batches.
  *
  * Protocol (every model worker):
- *   worker -> main  { type: "loaded" } | { type: "load-error", message }
+ *   worker -> main  { type: "progress", file, loaded, total } (while loading, at most ~4 a second) | { type: "loaded" } | { type: "load-error", message }
  *   main -> worker  { type: "run", id, payload }
  *   worker -> main  { type: "result", id, result } | { type: "run-error", id, message }
  */
 
 export type ModelRunPriority = "query" | "document";
+
+/** Download progress of one file of a model that is loading (bytes). */
+export type ModelLoadProgress = { file: string; loaded: number; total: number };
+
+/**
+ * A transformers.js `progress_callback` that passes the per-file "progress" events with a known size to `onProgress`
+ * (shape: { status: "progress", name, file, progress, loaded, total }); undefined when there is nobody to tell.
+ */
+export function transformersProgressCallback(onProgress?: (progress: ModelLoadProgress) => void):
+  ((info: { status: string; file?: string; loaded?: number; total?: number }) => void) | undefined {
+  if (!onProgress) return undefined;
+  return (info) => {
+    if (info.status !== "progress" || !info.file || !(Number(info.total) > 0)) return;
+    onProgress({ file: info.file, loaded: Number(info.loaded) || 0, total: Number(info.total) });
+  };
+}
 
 export type ModelRunOptions = {
   priority?: ModelRunPriority;
@@ -28,6 +44,7 @@ export type ModelWorker<Payload, Result> = {
 };
 
 type WorkerMessage<Result> =
+  | ({ type: "progress" } & ModelLoadProgress)
   | { type: "loaded" }
   | { type: "load-error"; message: string }
   | { type: "result"; id: number; result: Result }
@@ -138,28 +155,46 @@ export function startModelWorker<Payload, Result>(
   url: URL,
   workerData: Record<string, unknown>,
   label: string,
+  options: { signal?: AbortSignal; /** Download progress while the model loads (before it is loaded). */ onProgress?: (progress: ModelLoadProgress) => void } = {},
 ): Promise<ModelWorker<Payload, Result>> {
+  const { signal, onProgress } = options;
+  const cancelled = () => Object.assign(new Error(`Loading the ${label} model was cancelled.`), { name: "AbortError" });
   return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(cancelled());
+      return;
+    }
     const worker = spawnWorker(url, workerData);
     liveWorkers.add(worker);
     let settled = false;
+    const onAbort = () => fail(cancelled());
     const fail = (error: Error) => {
       if (settled) return;
       settled = true;
+      signal?.removeEventListener("abort", onAbort);
       liveWorkers.delete(worker);
       void worker.terminate();
       reject(error);
     };
+    signal?.addEventListener("abort", onAbort, { once: true });
     worker.once("error", (error) => fail(error));
     worker.once("exit", (code) => fail(new Error(`The ${label} worker exited while loading the model (exit code ${code}).`)));
     worker.on("message", function onLoad(message: WorkerMessage<Result>) {
-      if (message.type === "load-error") {
+      if (message.type === "progress") {
+        if (settled) return;
+        try {
+          onProgress?.({ file: message.file, loaded: message.loaded, total: message.total });
+        } catch {
+          // A progress callback must never break the load.
+        }
+      } else if (message.type === "load-error") {
         worker.off("message", onLoad);
         fail(new Error(message.message));
       } else if (message.type === "loaded") {
         worker.off("message", onLoad);
         if (settled) return;
         settled = true;
+        signal?.removeEventListener("abort", onAbort);
         worker.removeAllListeners("error");
         worker.removeAllListeners("exit");
         resolve(new WorkerClient<Payload, Result>(worker, label));
@@ -174,13 +209,21 @@ export function startModelWorker<Payload, Result>(
  */
 export function serveModelWorker<Payload, Result>(
   port: import("node:worker_threads").MessagePort,
-  load: () => Promise<(payload: Payload) => Promise<Result>>,
+  load: (reportProgress: (progress: ModelLoadProgress) => void) => Promise<(payload: Payload) => Promise<Result>>,
   transfer: (result: Result) => ArrayBuffer[] = () => [],
 ): void {
+  /** At most about four a second; a file's last report (loaded = total) is always sent. */
+  let lastReport = 0;
+  const reportProgress = (progress: ModelLoadProgress) => {
+    const at = Date.now();
+    if (at - lastReport < 250 && progress.loaded < progress.total) return;
+    lastReport = at;
+    port.postMessage({ type: "progress", file: progress.file, loaded: progress.loaded, total: progress.total });
+  };
   void (async () => {
     let handle: (payload: Payload) => Promise<Result>;
     try {
-      handle = await load();
+      handle = await load(reportProgress);
     } catch (error) {
       port.postMessage({ type: "load-error", message: error instanceof Error ? error.message : String(error) });
       return;

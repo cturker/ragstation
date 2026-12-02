@@ -17,6 +17,7 @@ import { resetReadinessAndPlayground, updateReadinessTab } from "./views/inspect
 import { isTerminalJobStatus, loadJobs, openJobDetail, renderJobs } from "./views/jobs.js";
 import { setPlaygroundMode } from "./views/playground.js";
 import { SERVICE_VIEWS, closeServiceForm, emptyEmbeddingServicesState, emptyServiceViewState, loadServices, openServiceForm, serviceEl } from "./views/services.js";
+import { closeLocalModelForm, emptyLocalModelsState, hasDownloadingLocalModel, loadLocalModels, openLocalModelForm } from "./views/localModels.js";
 import { emptyUsersState, loadUsers } from "./views/users.js";
 import { emptySettingsState, loadSettings } from "./views/settings.js";
 
@@ -51,6 +52,11 @@ export function startDashboardPolling() {
     dashboardPollingHandles.push(setInterval(() => {
         if (!document.hidden && state.currentView === "health" && !state.inspectorOpen) loadHealth({ quiet: true });
     }, 30000));
+
+    // Models being downloaded: the list refreshes until none is left (and only while the view is on screen).
+    dashboardPollingHandles.push(setInterval(() => {
+        if (!document.hidden && state.currentView === "retrieval-models" && hasDownloadingLocalModel()) void loadLocalModels({ quiet: true });
+    }, 5000));
 
     // Followed jobs are checked whatever is on screen, so their end is announced.
     dashboardPollingHandles.push(setInterval(() => {
@@ -89,6 +95,8 @@ export function resetDashboardState() {
     state.selectedPhysicalCollectionsError = null;
     state.embeddingServices = emptyEmbeddingServicesState();
     state.chatServices = emptyServiceViewState();
+    state.localModels = emptyLocalModelsState();
+    closeLocalModelForm();
     state.chatSettings = emptyChatSettingsState();
     state.defaultPrompt = emptyDefaultPromptState();
     resetDefaultPromptCard();
@@ -186,6 +194,7 @@ export function switchView(viewId) {
         collections: "Collections",
         jobs: "Jobs",
         "embedding-services": "Embedding services",
+        "retrieval-models": "Retrieval models",
         "chat-services": "Chat services",
         audit: "Audit log",
         users: "Users",
@@ -199,6 +208,7 @@ export function switchView(viewId) {
 
     if (viewId === "jobs") loadJobs();
     if (viewId === "embedding-services") loadServices(SERVICE_VIEWS.embedding);
+    if (viewId === "retrieval-models") loadLocalModels();
     if (viewId === "chat-services") loadChatServicesView();
     if (viewId === "audit") {
         loadAuditOperations();
@@ -213,6 +223,7 @@ export function switchView(viewId) {
 const HEADER_ACTIONS = {
     collections: { label: "New collection", capability: "createCollection", run: () => { location.hash = "#/collections/new"; } },
     "embedding-services": { label: "Add service", capability: "manageEmbeddingServices", run: () => openServiceForm(SERVICE_VIEWS.embedding) },
+    "retrieval-models": { label: "Add model", capability: "manageRetrievalModels", run: () => openLocalModelForm() },
     "chat-services": { label: "Add service", capability: "manageChatServices", run: () => openServiceForm(SERVICE_VIEWS.chat) },
 };
 

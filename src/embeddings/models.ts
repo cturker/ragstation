@@ -22,8 +22,11 @@ export const BUILTIN_EMBEDDING_SERVICE_ID = "builtin";
 
 export type BuiltinEmbeddingModelSpec = {
   id: string;
-  /** Quantization is fixed per catalog entry: a different dtype produces different vectors. */
-  dtype: "q8";
+  /** Quantization is fixed per model: a different dtype produces different vectors. */
+  dtype: "q8" | "fp32";
+  /** How token vectors become one vector: "model" = the model returns a sentence embedding itself (EmbeddingGemma). */
+  pooling: "model" | "mean" | "cls" | "last_token";
+  /** 0 while an added model has not been tested yet (the test after its download measures it). */
   dimensions: number;
   /** Task prefixes recommended by the model card; fixed for the same reason. */
   queryPrefix: string;
@@ -39,6 +42,7 @@ export const BUILTIN_EMBEDDING_MODELS: Record<string, BuiltinEmbeddingModelSpec>
   [DEFAULT_BUILTIN_EMBEDDING_MODEL]: {
     id: DEFAULT_BUILTIN_EMBEDDING_MODEL,
     dtype: "q8",
+    pooling: "model",
     dimensions: 768,
     queryPrefix: "task: search result | query: ",
     documentPrefix: "title: none | text: ",
@@ -47,8 +51,23 @@ export const BUILTIN_EMBEDDING_MODELS: Record<string, BuiltinEmbeddingModelSpec>
   },
 };
 
+/**
+ * Models an admin added (src/localModels): every one, whatever its state, so a collection that uses one keeps
+ * finding it; only the ready ones are offered for new collections. Set by src/localModels/catalog.ts.
+ */
+let addedEmbeddingModels = new Map<string, { spec: BuiltinEmbeddingModelSpec; ready: boolean }>();
+
+export function setAddedEmbeddingModels(models: Array<{ spec: BuiltinEmbeddingModelSpec; ready: boolean }>): void {
+  addedEmbeddingModels = new Map(models.map((model) => [model.spec.id, model]));
+}
+
 export function getBuiltinEmbeddingModelSpec(model: string): BuiltinEmbeddingModelSpec | undefined {
-  return BUILTIN_EMBEDDING_MODELS[model];
+  return BUILTIN_EMBEDDING_MODELS[model] ?? addedEmbeddingModels.get(model)?.spec;
+}
+
+/** Whether the model is in the catalog in code (not added by an admin). */
+export function isCatalogEmbeddingModel(model: string): boolean {
+  return Object.prototype.hasOwnProperty.call(BUILTIN_EMBEDDING_MODELS, model);
 }
 
 /** Upper bound of the automatic thread count: more intra-op threads give no speed-up on a batch of a few texts. */
@@ -100,8 +119,12 @@ function cpusFromQuota(quota: string | undefined, period: string | undefined): n
   return Math.ceil(quotaUs / periodUs);
 }
 
+/** Built-in models a collection can choose: the catalog, then the added models that are ready. */
 export function builtinEmbeddingModelIds(): string[] {
-  return Object.keys(BUILTIN_EMBEDDING_MODELS);
+  return [
+    ...Object.keys(BUILTIN_EMBEDDING_MODELS),
+    ...[...addedEmbeddingModels.values()].filter((model) => model.ready).map((model) => model.spec.id),
+  ];
 }
 
 export function isEmbeddingProvider(value: unknown): value is EmbeddingProvider {

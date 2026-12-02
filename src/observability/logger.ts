@@ -157,6 +157,14 @@ export function getHttpOperationTarget(req: Request): { operation: string; colle
       return { operation: "chat_service_create" };
     }
 
+    if (/^\/v1\/admin\/retrieval-models$/.test(req.path)) {
+      return { operation: "retrieval_model_add" };
+    }
+
+    if (/^\/v1\/admin\/retrieval-models\/[^/]+\/[^/]+\/retry$/.test(req.path)) {
+      return { operation: "retrieval_model_retry" };
+    }
+
     const uploadMatch = /^\/v1\/admin\/collections\/([^/]+)\/files$/.exec(req.path);
     if (uploadMatch) {
       return {
@@ -251,6 +259,10 @@ export function getHttpOperationTarget(req: Request): { operation: string; colle
 
     if (/^\/v1\/admin\/chat-services\/[^/]+$/.test(req.path)) {
       return { operation: "chat_service_delete" };
+    }
+
+    if (/^\/v1\/admin\/retrieval-models\/[^/]+\/[^/]+$/.test(req.path)) {
+      return { operation: "retrieval_model_delete" };
     }
 
     if (/^\/v1\/admin\/chat-settings\/?$/.test(req.path)) {
