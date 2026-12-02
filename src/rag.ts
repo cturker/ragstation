@@ -32,6 +32,8 @@ import {
   type OperationalLogSink,
 } from "./observability/logger.js";
 import { isTimeoutOrAbortError, OperationTimeoutError, withTimeoutAndAbort } from "./observability/timeout.js";
+import { rerankTexts, type RerankOutcome, type RerankRunner } from "./reranking/builtinReranker.js";
+import { DEFAULT_RERANK_CANDIDATES, type RerankSkipReason } from "./reranking/models.js";
 
 /** Where a passage is in its file. Each format carries only the fields it has (see uploads.formats in server-info). */
 export type SourceLocation = {
@@ -50,6 +52,8 @@ export type RagSource = SourceLocation & {
   sourceType?: string;
   chunkIndex?: number;
   distanceScore?: number;
+  /** 0-1 relevance from the collection's reranker; only when it ran (see RetrievalResult.rerank). */
+  rerankScore?: number;
   content: string;
 };
 
@@ -96,7 +100,7 @@ export function describeSourceLocation(location: SourceLocation): string | undef
  * queued (waiting before the query embedding starts), embedding, searching (Chroma), generation_queued
  * (waiting for a chat LLM slot), generating.
  */
-export type RequestStage = "queued" | "embedding" | "searching" | "generation_queued" | "generating";
+export type RequestStage = "queued" | "embedding" | "searching" | "reranking" | "generation_queued" | "generating";
 /**
  * What a queued request waits for: an indexing batch on the same embedding model, other searches or answers,
  * or the built-in model loading (first use after a start; the first use ever also downloads it).
@@ -112,6 +116,8 @@ export type RetrievalTimings = {
   queueMs: number;
   embeddingMs: number;
   searchMs: number;
+  /** Only when the collection has a reranker: waiting for it and scoring. */
+  rerankMs?: number;
   totalMs: number;
 };
 
@@ -146,9 +152,23 @@ function createStageReporter(listener?: StageListener): StageListener {
   };
 }
 
+/** The collection's reranker on one search: applied, or skipped (vector order kept) and why. */
+export type RerankInfo = {
+  model: string;
+  applied: boolean;
+  reason?: RerankSkipReason;
+  /** Passages it scored (or would have). */
+  candidates: number;
+};
+
+/** A collection's reranker settings, as retrieveSources takes them. */
+export type RerankSettings = { model: string; candidates?: number | null; minScore?: number | null };
+
 export type RetrievalResult = {
   distanceScoreThreshold: number;
   sources: RagSource[];
+  /** Only when the collection has a reranker. */
+  rerank?: RerankInfo;
   /** Always set by retrieveSources (optional only so test doubles can leave it out). */
   timings?: RetrievalTimings;
 };
@@ -201,7 +221,7 @@ export function interruptionCause(error: unknown, clientSignal: AbortSignal | un
 
 /** The API error of an interrupted step, worded for its cause; details.cause names it. */
 export function interruptedError(
-  step: "Query embedding" | "Vector search" | "Chat generation",
+  step: "Query embedding" | "Vector search" | "Reranking" | "Chat generation",
   cause: InterruptionCause,
   stepTimeoutMs: number,
   details: Record<string, unknown>,
@@ -707,11 +727,17 @@ export async function retrieveSources(
     collectionVerified?: boolean;
     /** When the HTTP request started: timings.totalMs then also counts the checks done before this call. */
     requestStartedAt?: number;
+    /** The collection's reranker; absent = vector order. */
+    rerank?: RerankSettings;
+    /** Scores passages (tests inject a fake); defaults to the built-in reranker. */
+    rerankRunner?: RerankRunner;
   },
 ): Promise<RetrievalResult & { timings: RetrievalTimings }> {
   const runtimeConfig = options.runtimeConfig;
   const startedAt = options.requestStartedAt ?? Date.now();
   const k = options.k ?? runtimeConfig.retrievalK;
+  // With a reranker, at least k and by default DEFAULT_RERANK_CANDIDATES passages are scored.
+  const rerankCount = options.rerank ? Math.max(k, options.rerank.candidates ?? DEFAULT_RERANK_CANDIDATES) : k;
   const settings = resolveCollectionRuntimeSettings(runtimeConfig, {
     embeddingProvider: options.embeddingProvider,
     embeddingModel: options.embeddingModel,
@@ -795,7 +821,7 @@ export async function retrieveSources(
     try {
       docsWithScores = await withTimeout(
         // More than k, so passages left out as repeats (removeOverlappingSources) can be replaced.
-        vectorStore.similaritySearchVectorWithScore(queryVector, overFetchCount(k)),
+        vectorStore.similaritySearchVectorWithScore(queryVector, overFetchCount(rerankCount)),
         runtimeConfig.ragTimeoutMs,
         "Chroma vector search",
         options.abortSignal,
@@ -830,15 +856,66 @@ export async function retrieveSources(
       .filter((source) => (
         source.distanceScore ?? Number.POSITIVE_INFINITY
       ) <= settings.retrievalDistanceThreshold);
-    const sources = removeOverlappingSources(candidates).slice(0, k);
-
+    const distinct = removeOverlappingSources(candidates);
     const searchFinishedAt = Date.now();
-    const retrievalMs = searchFinishedAt - retrievalStartedAt;
-    const totalMs = searchFinishedAt - startedAt;
+
+    let sources = distinct.slice(0, k);
+    let rerank: RerankInfo | undefined;
+    if (options.rerank) {
+      const pool = distinct.slice(0, rerankCount);
+      if (pool.length > 0) reportStage({ stage: "reranking" });
+      let outcome: RerankOutcome;
+      try {
+        outcome = pool.length === 0 ? { applied: true, scores: [] } : await (options.rerankRunner ?? rerankTexts)({
+          model: options.rerank.model,
+          query: question,
+          texts: pool.map((source) => source.content),
+          cacheDir: runtimeConfig.embedding.cacheDir,
+          threads: runtimeConfig.embedding.builtinThreads,
+          queueTimeoutMs: runtimeConfig.queueTimeoutMs,
+          timeoutMs: runtimeConfig.ragTimeoutMs,
+          signal: options.abortSignal,
+          fairnessKey: options.context?.tenantId,
+        });
+      } catch (error) {
+        // Only the client's own abort ends up here: a reranker that cannot score falls back instead.
+        throw interruptedError("Reranking", interruptionCause(error, options.abortSignal), runtimeConfig.ragTimeoutMs, embeddingDetails);
+      }
+      if (outcome.applied) {
+        const minScore = options.rerank.minScore ?? null;
+        const scores = outcome.scores;
+        sources = pool
+          .map((source, index) => ({ ...source, rerankScore: scores[index] }))
+          .sort((left, right) => right.rerankScore - left.rerankScore)
+          .filter((source) => minScore === null || source.rerankScore >= minScore)
+          .slice(0, k);
+      } else {
+        emitOperationalLog(options.logEvent, {
+          requestId: options.context?.requestId,
+          tenantId: options.context?.tenantId,
+          collectionId: options.collectionId,
+          operation: "rerank",
+          status: "skipped",
+          message: `Reranking skipped (${outcome.reason}); passages kept in vector order.${outcome.error ? ` ${outcome.error}` : ""}`,
+          details: { model: options.rerank.model, reason: outcome.reason },
+        });
+      }
+      rerank = {
+        model: options.rerank.model,
+        applied: outcome.applied,
+        ...(outcome.applied ? {} : { reason: outcome.reason }),
+        candidates: pool.length,
+      };
+    }
+
+    const finishedAt = Date.now();
+    const retrievalMs = finishedAt - retrievalStartedAt;
+    const totalMs = finishedAt - startedAt;
     const timings: RetrievalTimings = {
       queueMs: embeddingBeganAt - retrievalStartedAt,
       embeddingMs: embeddingFinishedAt - embeddingBeganAt,
       searchMs: searchFinishedAt - searchStartedAt,
+      ...(options.rerank ? { rerankMs: finishedAt - searchFinishedAt } : {}),
       totalMs,
     };
 
@@ -862,6 +939,7 @@ export async function retrieveSources(
     return {
       distanceScoreThreshold: settings.retrievalDistanceThreshold,
       sources,
+      ...(rerank ? { rerank } : {}),
       timings,
     };
   } catch (error) {
@@ -902,6 +980,9 @@ export async function answerQuestion(question: string, options: {
   onStage?: StageListener;
   /** See retrieveSources: the physical collection was already checked. */
   collectionVerified?: boolean;
+  /** See retrieveSources: the collection's reranker. */
+  rerank?: RerankSettings;
+  rerankRunner?: RerankRunner;
   /** See retrieveSources: totalMs counts from the start of the HTTP request. */
   requestStartedAt?: number;
 }): Promise<{
@@ -912,6 +993,8 @@ export async function answerQuestion(question: string, options: {
   chatServiceId: string;
   distanceScoreThreshold: number;
   sources: RagSource[];
+  /** Only when the collection has a reranker. */
+  rerank?: RerankInfo;
   /** Always set by answerQuestion (optional only so test doubles can leave it out). */
   timings?: QueryTimings;
 }> {
@@ -966,6 +1049,8 @@ export async function answerQuestion(question: string, options: {
       logEvent: options.logEvent,
       onStage: reportStage,
       collectionVerified: options.collectionVerified,
+      rerank: options.rerank,
+      rerankRunner: options.rerankRunner,
     });
   } catch (error) {
     emitQueryFailure(error);
@@ -1080,6 +1165,7 @@ export async function answerQuestion(question: string, options: {
       queueMs: retrieval.timings.queueMs,
       embeddingMs: retrieval.timings.embeddingMs,
       searchMs: retrieval.timings.searchMs,
+      ...(retrieval.timings.rerankMs !== undefined ? { rerankMs: retrieval.timings.rerankMs } : {}),
       generationQueueMs: generationBeganAt - generationQueuedAt,
       generationMs: generationElapsedMs,
       totalMs,
@@ -1148,6 +1234,7 @@ export async function answerQuestion(question: string, options: {
       chatServiceId: chatTarget.connection.serviceId,
       distanceScoreThreshold: retrieval.distanceScoreThreshold,
       sources,
+      ...(retrieval.rerank ? { rerank: retrieval.rerank } : {}),
       timings,
     };
   } catch (error) {

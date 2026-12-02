@@ -27,6 +27,7 @@ import { INDEX_FORMAT_VERSION } from "../../src/ingestion/chunking.js";
 import { writeCollectionFiles } from "../helpers/collections.js";
 import { addTestEmbeddingService, chooseTestChat } from "../helpers/chatChoice.js";
 import { openTestAdminAuth } from "../helpers/testAdminAuth.js";
+import { builtinRerankModelIds } from "../../src/reranking/models.js";
 
 // These tests exercise the API contract, so they must not depend on settings of this machine (rate limit, admin
 // auth). Admin auth itself is covered in test/admin.auth.test.ts. Every `config.*` reference below uses this pinned
@@ -51,6 +52,7 @@ let baseUrl: string;
 let registry: CollectionRegistry;
 let jobRunner: IndexJobRunner;
 const readablePhysicalCollections = new Map<string, number>();
+const rerankPrepared: string[] = [];
 const retrieveCalls: Array<Record<string, unknown>> = [];
 const answerCalls: Array<Record<string, unknown>> = [];
 const operationalLogs: OperationalLogEvent[] = [];
@@ -143,7 +145,7 @@ async function stubListEmbeddingModels(
   return {
     default: defaultEmbeddingTarget(),
     providers: {
-      builtin: { models: builtinEmbeddingModelIds(), cacheDir: runtimeConfig.embedding.cacheDir },
+      builtin: { models: builtinEmbeddingModelIds(), addedModels: [], cacheDir: runtimeConfig.embedding.cacheDir },
     },
     embeddingServices: (options.services ?? []).map((service) => ({
       id: service.connection.serviceId,
@@ -198,6 +200,7 @@ before(async () => {
     registry,
     jobRunner,
     adminAuth: openTestAdminAuth(),
+    prepareRerankModel: (model) => { rerankPrepared.push(model); },
     ragHandlers: {
       retrieveSources: async (question, options) => {
         if (retrieveOverride) {
@@ -1595,6 +1598,49 @@ describe("v1 admin and rag api endpoints", () => {
     assert.equal(reindexResponse.status, 200);
     assert.equal(reindexBody.impact.reindexRequired, true);
     assert.equal(reindexBody.impact.reindexFields.includes("chunkSize"), true);
+  });
+
+  it("rerank settings: PATCH round trip, null clears, validated, applied without re-index", async () => {
+    const createResponse = await request("/v1/admin/collections", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ displayName: "Rerank Settings Collection", embeddingProvider: "builtin" }),
+    });
+    const created = await createResponse.json() as any;
+    assert.equal(createResponse.status, 201);
+    const url = `/v1/admin/collections/${created.collection.id}`;
+    const send = (method: string, path: string, body: unknown) => request(path, {
+      method,
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    const settings = { rerankModel: builtinRerankModelIds()[0], rerankCandidates: 12, rerankMinScore: 0.2 };
+
+    const impact = await (await send("POST", `${url}/validate`, settings)).json() as any;
+    assert.equal(impact.impact.reindexRequired, false);
+    assert.deepEqual(impact.impact.immediateFields, ["rerankModel", "rerankCandidates", "rerankMinScore"]);
+
+    rerankPrepared.length = 0;
+    const patched = await send("PATCH", url, settings);
+    const patchedBody = await patched.json() as any;
+    assert.equal(patched.status, 200);
+    assert.equal(patchedBody.collection.rerankModel, settings.rerankModel);
+    assert.equal(patchedBody.collection.rerankCandidates, 12);
+    assert.equal(patchedBody.collection.rerankMinScore, 0.2);
+    assert.ok(patchedBody.collection.rerankModelState.state);
+    assert.deepEqual(rerankPrepared, [settings.rerankModel]);
+
+    const cleared = await (await send("PATCH", url, { rerankModel: null, rerankCandidates: null, rerankMinScore: null })).json() as any;
+    assert.equal(cleared.collection.rerankModel, undefined);
+    assert.equal(cleared.collection.rerankCandidates, undefined);
+    assert.equal(cleared.collection.rerankMinScore, undefined);
+    assert.equal(cleared.collection.rerankModelState, undefined);
+
+    for (const bad of [{ rerankModel: "no/such-model" }, { rerankCandidates: 4 }, { rerankCandidates: 51 }, { rerankMinScore: 1.5 }]) {
+      const response = await send("PATCH", url, bad);
+      assert.equal(response.status, 400);
+      assert.equal(((await response.json()) as any).code, "INVALID_REQUEST_BODY");
+    }
   });
 
   it("admin collection validate skips Chroma checks for immediate-only changes", async () => {

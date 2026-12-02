@@ -22,6 +22,7 @@ import {
   DEFAULT_BUILTIN_EMBEDDING_MODEL,
   OPENAI_COMPATIBLE_EMBEDDING_BATCH_SIZE,
   builtinEmbeddingModelIds,
+  isCatalogEmbeddingModel,
   getBuiltinEmbeddingModelSpec,
   type EmbeddingProvider,
 } from "./models.js";
@@ -314,16 +315,20 @@ export async function checkEmbeddingTarget(
 ): Promise<EmbeddingTargetStatus> {
   if (target.provider === "builtin") {
     const spec = getBuiltinEmbeddingModelSpec(target.model);
+    // A model an admin added counts once it is ready (downloaded and tested); until then it is known but not usable.
+    const usable = builtinEmbeddingModelIds().includes(target.model);
     return {
       provider: "builtin",
       model: target.model,
       configured: true,
-      supported: Boolean(spec),
+      supported: usable,
       downloaded: spec ? isBuiltinModelCached(target.model, runtimeConfig.embedding.cacheDir) : false,
       approxDownloadMb: spec?.approxDownloadMb,
-      ok: Boolean(spec),
+      ok: usable,
       latencyMs: 0,
-      error: spec ? undefined : `${target.model} is not a supported built-in model (supported: ${builtinEmbeddingModelIds().join(", ")}).`,
+      error: usable ? undefined : spec
+        ? `${target.model} is not ready yet (see Retrieval models: it is downloading or failed its test).`
+        : `${target.model} is not a supported built-in model (supported: ${builtinEmbeddingModelIds().join(", ")}).`,
     };
   }
 
@@ -405,13 +410,14 @@ export async function listConnectionModels(
 export type EmbeddingModelCatalog = {
   default: EmbeddingTarget;
   providers: {
-    builtin: { models: string[]; cacheDir: string };
+    /** `addedModels`: those of `models` an admin added (Retrieval models); the others come with RAGStation. */
+    builtin: { models: string[]; addedModels: string[]; cacheDir: string };
   };
   /** Every embedding service the tenant can use, with its models. */
   embeddingServices: EmbeddingServiceModels[];
 };
 
-export const BUILTIN_EMBEDDING_SERVICE_NAME = "Built-in (inside the backend)";
+export const BUILTIN_EMBEDDING_SERVICE_NAME = "Inside RAGStation (retrieval models)";
 
 /** Model suggestions for the admin panel (GET /v1/admin/models). */
 export async function listEmbeddingModels(
@@ -426,7 +432,11 @@ export async function listEmbeddingModels(
   return {
     default: defaultEmbeddingTarget(),
     providers: {
-      builtin: { models: builtinEmbeddingModelIds(), cacheDir: embedding.cacheDir },
+      builtin: {
+        models: builtinEmbeddingModelIds(),
+        addedModels: builtinEmbeddingModelIds().filter((model) => !isCatalogEmbeddingModel(model)),
+        cacheDir: embedding.cacheDir,
+      },
     },
     embeddingServices: others,
   };

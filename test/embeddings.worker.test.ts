@@ -53,6 +53,29 @@ describe("built-in embeddings in a worker thread", () => {
     assert.ok(ticks >= 10, `expected the main thread to keep running, got ${ticks} ticks`);
   });
 
+  it("forwards the worker's download progress while it loads, and no more once it is loaded", async () => {
+    const seen: Array<{ file: string; loaded: number; total: number }> = [];
+    const steps = [{ file: "model.onnx", loaded: 10, total: 100 }, { file: "model.onnx", loaded: 100, total: 100 }, { file: "tokenizer.json", loaded: 5, total: 5 }];
+    const model = await fakeLoader({ progress: steps })(spec, freshCacheDir(), { onProgress: (progress) => seen.push(progress) });
+    try {
+      assert.deepEqual(seen, steps);
+      await model.embed(["x"]);
+      assert.equal(seen.length, 3);
+    } finally {
+      await model.close?.();
+    }
+  });
+
+  it("hands the model spec (pooling, prefixes, dimensions) to the worker", async () => {
+    const added = { ...spec, id: "acme/added-model", pooling: "last_token" as const, dimensions: 5, queryPrefix: "Q: ", documentPrefix: "Doc: " };
+    const model = await fakeLoader({ echoSpec: true })(added, freshCacheDir());
+    try {
+      assert.deepEqual(await model.embed(["anything"]), [[5, 3, 5, 3]]);
+    } finally {
+      await model.close?.();
+    }
+  });
+
   it("returns the worker's vectors normalized, in order", async () => {
     const embeddings = new BuiltinEmbeddings({ model: MODEL, cacheDir: freshCacheDir(), loader: fakeLoader({}), batchSize: 2 });
     const vectors = await embeddings.embedDocuments(["x", "yy", "zzz"]);
@@ -136,6 +159,24 @@ describe("built-in embeddings in a worker thread", () => {
     assert.equal(loads, 2);
   });
 
+  it("an abort signal stops a load that is still running, and an aborted one never starts a worker", async () => {
+    const loader = fakeLoader({ neverLoad: true });
+    const controller = new AbortController();
+    const loading = loader(spec, freshCacheDir(), { signal: controller.signal });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    controller.abort();
+    await assert.rejects(loading, (error: unknown) => {
+      assert.ok(error instanceof Error);
+      assert.equal(error.name, "AbortError");
+      assert.match(error.message, /cancelled/);
+      return true;
+    });
+
+    const already = new AbortController();
+    already.abort();
+    await assert.rejects(loader(spec, freshCacheDir(), { signal: already.signal }), /cancelled/);
+  });
+
   it("closeBuiltinModels stops the workers and rejects requests still waiting", async () => {
     const embeddings = new BuiltinEmbeddings({ model: MODEL, cacheDir: freshCacheDir(), loader: fakeLoader({ busyMs: 1000 }) });
     await embeddings.embedQuery("loaded");
@@ -186,8 +227,9 @@ describe("built-in embeddings in a worker thread", () => {
     for (const file of files) {
       if ((await fs.readFile(path.join(root, file), "utf8")).includes("@huggingface/transformers")) importers.push(file.split(path.sep).join("/"));
     }
-    // builtin.ts only imports it lazily inside loadBuiltinModelWithTransformers, which only builtinWorker.ts calls.
-    assert.deepEqual(importers, ["embeddings/builtin.ts"]);
+    // Both import it lazily inside their loaders, which only their workers (builtinWorker.ts, rerankWorker.ts) call
+    // (and the eval script, which runs in process).
+    assert.deepEqual(importers.sort(), ["embeddings/builtin.ts", "reranking/builtinReranker.ts"]);
     const builtin = await fs.readFile(path.join(root, "embeddings", "builtin.ts"), "utf8");
     assert.ok(builtin.includes("this.loader = fields.loader ?? loadBuiltinModelInWorker;"));
     const callers: string[] = [];

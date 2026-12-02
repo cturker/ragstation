@@ -45,6 +45,7 @@ This repo builds Vanilla RAG as a backend on these principles:
 - LangChain is used as the retrieval and model integration layer.
 - Chroma is used as the vector store.
 - Embeddings come through the LangChain `Embeddings` interface from one of two providers: `builtin` (the default; `onnx-community/embeddinggemma-2-ONNX`, q8, ~346 MB with the tokenizer, runs on the CPU inside the backend process with transformers.js v4, and is downloaded once on first use into the `RAG_EMBEDDING_CACHE_DIR` folder (default `models/`); no external service is needed) or `openai-compatible` (the project's own `OpenAICompatibleEmbeddings` client with any OpenAI-compatible `/v1/embeddings` API: Ollama `http://localhost:11434/v1`, OpenAI, LM Studio, vLLM...). The backend no longer depends on Ollama; Ollama is only one of the possible targets of the `openai-compatible` provider (or of the chat LLM).
+- The built-in embedding and reranker models come from two places: a fixed catalog in code (EmbeddingGemma, the multilingual reranker; these cannot be removed) and the registry table `local_models` (models an admin added from Hugging Face; server-wide, not per tenant). The synchronous lookups (`src/embeddings/models.ts`, `src/reranking/models.ts`) see both, and the worker threads get the full model spec (pooling, prefixes, weights) with each load, so they need no registry access. Details: [src/localModels/](../src/localModels/) and [Retrieval models](./admin_api_endpoints.md#retrieval-models).
 - Answer generation is optional: the chat LLM connects through LangChain `ChatOpenAICompletions` (`@langchain/openai`) to any OpenAI-compatible chat completions API (Ollama `http://localhost:11434/v1`, LM Studio, vLLM, OpenAI, OpenRouter...). The chat LLM belongs to the tenant, not to the collection: `/query` is answered only by the tenant's choice (`/v1/admin/chat-settings`: a chat service + a model); with no choice it returns `503 CHAT_NOT_CONFIGURED` (retrieve-only); `DELETE /v1/admin/chat-settings` turns answer generation off again. There is no chat LLM that comes from `.env`. Chat services (`/v1/admin/chat-services`, "Chat services" in the admin panel) use the same API contract and the same route code as embedding services; if the chosen service has been deleted, the system does not fall back to another service, and `/query` returns `503 CHAT_NOT_CONFIGURED` with the reason. The default state is retrieve-only.
 - Settings are kept in two places and there is one rule: **`.env` manages the machine, the admin panel manages everything else.** There is no config file; machine settings come from the `MACHINE_ENV` list in [src/config.ts](../src/config.ts), other settings come from the `server_settings` table in the registry ([src/settings.ts](../src/settings.ts)) (see 5.6).
 
@@ -485,12 +486,12 @@ Implementation in the repo:
 
 - Retrieval is done over the Chroma vector store in [src/rag.ts](../src/rag.ts).
 - The `createVectorStore({ collectionName, runtimeConfig, embeddingProvider, embeddingModel })` function creates the Chroma client through LangChain.
-- The retrieval step is currently limited to pure similarity search.
+- The retrieval step is a similarity search, with an optional rerank of its top passages.
 
 What this means:
 
 - There is no MMR.
-- There is no reranker.
+- Reranking is optional, per collection, and built in: a cross-encoder (`Horizon-Labs/multilingual-reranker-small`, ONNX, in a worker thread) reads each candidate passage together with the question and scores it. It runs at query time only, so it needs no re-index and changes nothing in the index. When it cannot run (still downloading, busy, too slow, failed) the search does not fail: the passages come back in vector order with `rerank.applied: false` and a reason, because a slower or weaker search is better than none. See [Reranking](./admin_api_endpoints.md#reranking) and [concurrency.md](./concurrency.md#reranking).
 - There is a distance threshold.
 - There is no metadata filter.
 - There is no query rewriting.

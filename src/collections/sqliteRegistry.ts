@@ -16,6 +16,14 @@ import type { OperationalLogEvent } from "../observability/logger.js";
 import { AdminUserError, type AdminRole, type AdminUser, type AdminUserStore } from "../admin/users.js";
 import type { ServerSettingsStore, StoredSetting } from "../settings.js";
 import type {
+  LocalModelRecord,
+  LocalModelState,
+  LocalModelStatePatch,
+  LocalModelStore,
+  LocalModelUse,
+  NewLocalModel,
+} from "../localModels/types.js";
+import type {
   AccessKey,
   AuditLogRecord,
   CreateAccessKeyInput,
@@ -67,6 +75,9 @@ type CollectionRow = {
   display_name: string;
   description: string | null;
   system_prompt: string | null;
+  rerank_model: string | null;
+  rerank_candidates: number | null;
+  rerank_min_score: number | null;
   status: CollectionStatus;
   active_physical_collection: string | null;
   active_version: string | null;
@@ -239,7 +250,7 @@ type OperationalLogRow = {
 type SqliteDatabase = Database.Database;
 
 /** The SQLite registry: collections, jobs, services, the admin users and the server settings. */
-export type SqliteRegistry = CollectionRegistry & AdminUserStore & ServerSettingsStore;
+export type SqliteRegistry = CollectionRegistry & AdminUserStore & ServerSettingsStore & LocalModelStore;
 
 export function createSqliteCollectionRegistry(options: SqliteRegistryOptions): SqliteRegistry {
   const db = openDatabase(options.dbPath);
@@ -266,6 +277,9 @@ function initializeSchema(db: SqliteDatabase): void {
       display_name TEXT NOT NULL,
       description TEXT,
       system_prompt TEXT,
+      rerank_model TEXT,
+      rerank_candidates INTEGER,
+      rerank_min_score REAL,
       status TEXT NOT NULL,
       active_physical_collection TEXT,
       active_version TEXT,
@@ -409,6 +423,28 @@ function initializeSchema(db: SqliteDatabase): void {
       updated_at TEXT NOT NULL
     );
 
+    CREATE TABLE IF NOT EXISTS local_models (
+      id TEXT PRIMARY KEY,
+      kind TEXT NOT NULL,
+      dtype TEXT NOT NULL,
+      pooling TEXT,
+      query_prefix TEXT NOT NULL DEFAULT '',
+      document_prefix TEXT NOT NULL DEFAULT '',
+      dimensions INTEGER,
+      max_length INTEGER,
+      files TEXT NOT NULL,
+      size_mb REAL NOT NULL,
+      license TEXT,
+      state TEXT NOT NULL,
+      error TEXT,
+      suggestions_from TEXT,
+      test_hit_at_1 REAL,
+      note TEXT,
+      created_by TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
     CREATE TABLE IF NOT EXISTS admin_users (
       username TEXT PRIMARY KEY,
       password_hash TEXT NOT NULL,
@@ -484,6 +520,10 @@ function initializeSchema(db: SqliteDatabase): void {
 function migrateSchema(db: SqliteDatabase): void {
   // A collection's own system prompt for answers.
   ensureColumn(db, "collections", "system_prompt", "TEXT");
+  // A collection's optional reranker (query time only, never a re-index).
+  ensureColumn(db, "collections", "rerank_model", "TEXT");
+  ensureColumn(db, "collections", "rerank_candidates", "INTEGER");
+  ensureColumn(db, "collections", "rerank_min_score", "REAL");
   // Incremental re-index (mode, full rebuild reason, reuse counts).
   ensureColumn(db, "index_jobs", "requested_mode", "TEXT NOT NULL DEFAULT 'auto'");
   ensureColumn(db, "index_jobs", "index_mode", "TEXT");
@@ -492,6 +532,9 @@ function migrateSchema(db: SqliteDatabase): void {
   ensureColumn(db, "index_jobs", "reused_chunk_count", "INTEGER");
   // Per-service concurrency.
   ensureColumn(db, "embedding_services", "max_parallel_requests", "INTEGER NOT NULL DEFAULT 1");
+  ensureColumn(db, "local_models", "suggestions_from", "TEXT");
+  ensureColumn(db, "local_models", "test_hit_at_1", "REAL");
+  ensureColumn(db, "local_models", "note", "TEXT");
   ensureColumn(db, "chat_services", "max_parallel_requests", "INTEGER NOT NULL DEFAULT 1");
   // Collections no longer read a folder on the server: each one's documents live in <uploadsDir>/<id>, worked out
   // from the id. The last release stored the folder (NOT NULL, no default), so its column must go, or inserts fail.
@@ -523,7 +566,7 @@ function dropColumnIfExists(db: SqliteDatabase, tableName: string, columnName: s
   db.exec(`ALTER TABLE ${tableName} DROP COLUMN ${columnName}`);
 }
 
-class SqliteCollectionRegistry implements CollectionRegistry, AdminUserStore, ServerSettingsStore {
+class SqliteCollectionRegistry implements CollectionRegistry, AdminUserStore, ServerSettingsStore, LocalModelStore {
   constructor(private readonly db: SqliteDatabase) {}
 
   // ---- Server settings (admin panel: Settings; see src/settings.ts). A missing row means the default. ----
@@ -642,6 +685,112 @@ class SqliteCollectionRegistry implements CollectionRegistry, AdminUserStore, Se
     if (others === 0) {
       throw new AdminUserError("LAST_ADMIN", "This is the last admin: make another user an admin first.");
     }
+  }
+
+  // ---- Retrieval models (server-wide, not per tenant; see src/localModels/types.ts) ----
+
+  async listLocalModels(): Promise<LocalModelRecord[]> {
+    const rows = this.db.prepare("SELECT * FROM local_models ORDER BY id COLLATE NOCASE").all() as LocalModelRow[];
+    return rows.map(mapLocalModelRow);
+  }
+
+  async getLocalModel(id: string): Promise<LocalModelRecord | null> {
+    const row = this.db.prepare("SELECT * FROM local_models WHERE id = ?").get(id) as LocalModelRow | undefined;
+    return row ? mapLocalModelRow(row) : null;
+  }
+
+  async insertLocalModel(model: NewLocalModel, nowIso: string): Promise<LocalModelRecord> {
+    // The primary key makes a duplicate id throw (SQLITE_CONSTRAINT_PRIMARYKEY).
+    this.db
+      .prepare(`
+        INSERT INTO local_models (
+          id, kind, dtype, pooling, query_prefix, document_prefix, dimensions, max_length, files, size_mb,
+          license, state, error, suggestions_from, created_by, created_at, updated_at
+        ) VALUES (
+          @id, @kind, @dtype, @pooling, @queryPrefix, @documentPrefix, NULL, @maxLength, @files, @sizeMb,
+          @license, 'downloading', NULL, @suggestionsFrom, @createdBy, @now, @now
+        )
+      `)
+      .run({
+        id: model.id,
+        kind: model.kind,
+        dtype: model.dtype,
+        pooling: model.pooling,
+        queryPrefix: model.queryPrefix,
+        documentPrefix: model.documentPrefix,
+        maxLength: model.maxLength,
+        files: JSON.stringify(model.files),
+        sizeMb: model.sizeMb,
+        license: model.license,
+        suggestionsFrom: model.suggestionsFrom,
+        createdBy: model.createdBy,
+        now: nowIso,
+      });
+    return (await this.getLocalModel(model.id))!;
+  }
+
+  async updateLocalModelState(
+    id: string,
+    patch: LocalModelStatePatch,
+    nowIso: string,
+  ): Promise<LocalModelRecord | null> {
+    const updates = ["state = @state", "updated_at = @now"];
+    const values: Record<string, unknown> = { id, state: patch.state, now: nowIso };
+    if (patch.error !== undefined) {
+      updates.push("error = @error");
+      values.error = patch.error;
+    }
+    if (patch.dimensions !== undefined) {
+      updates.push("dimensions = @dimensions");
+      values.dimensions = patch.dimensions;
+    }
+    const columns: Array<[keyof LocalModelStatePatch, string]> = [
+      ["pooling", "pooling"],
+      ["queryPrefix", "query_prefix"],
+      ["documentPrefix", "document_prefix"],
+      ["testHitAt1", "test_hit_at_1"],
+      ["note", "note"],
+    ];
+    for (const [key, column] of columns) {
+      if (patch[key] === undefined) continue;
+      updates.push(`${column} = @${key}`);
+      values[key] = patch[key];
+    }
+    this.db.prepare(`UPDATE local_models SET ${updates.join(", ")} WHERE id = @id`).run(values);
+    return this.getLocalModel(id);
+  }
+
+  async deleteLocalModel(id: string): Promise<boolean> {
+    return this.db.prepare("DELETE FROM local_models WHERE id = ?").run(id).changes > 0;
+  }
+
+  async listLocalModelUses(id: string): Promise<LocalModelUse[]> {
+    const embedding = this.db
+      .prepare(`
+        SELECT tenant_id, id, display_name FROM collections
+        WHERE status != 'archived'
+          AND ((embedding_provider = 'builtin' AND embedding_model = @id)
+            OR (active_embedding_provider = 'builtin' AND active_embedding_model = @id))
+        ORDER BY tenant_id, display_name COLLATE NOCASE
+      `)
+      .all({ id }) as Array<{ tenant_id: string; id: string; display_name: string }>;
+    const rerank = this.db
+      .prepare("SELECT tenant_id, id, display_name FROM collections WHERE rerank_model = ? AND status != 'archived' ORDER BY tenant_id, display_name COLLATE NOCASE")
+      .all(id) as Array<{ tenant_id: string; id: string; display_name: string }>;
+    const toUse = (as: "embedding" | "rerank") => (row: { tenant_id: string; id: string; display_name: string }): LocalModelUse => ({
+      tenantId: row.tenant_id,
+      collectionId: row.id,
+      displayName: row.display_name,
+      as,
+    });
+    return [...embedding.map(toUse("embedding")), ...rerank.map(toUse("rerank"))];
+  }
+
+  listRerankModelsInUse(): string[] {
+    const rows = this.db
+      .prepare("SELECT DISTINCT rerank_model FROM collections WHERE rerank_model IS NOT NULL AND status != 'archived' ORDER BY rerank_model")
+      .all() as Array<{ rerank_model: string }>;
+    return rows.map((row) => row.rerank_model);
   }
 
   async listVisibleCollections(context: RequestContext): Promise<RagCollection[]> {
@@ -1380,6 +1529,9 @@ class SqliteCollectionRegistry implements CollectionRegistry, AdminUserStore, Se
         display_name,
         description,
         system_prompt,
+        rerank_model,
+        rerank_candidates,
+        rerank_min_score,
         status,
         embedding_provider,
         embedding_model,
@@ -1399,6 +1551,9 @@ class SqliteCollectionRegistry implements CollectionRegistry, AdminUserStore, Se
         @displayName,
         @description,
         @systemPrompt,
+        @rerankModel,
+        @rerankCandidates,
+        @rerankMinScore,
         'creating',
         @embeddingProvider,
         @embeddingModel,
@@ -1419,6 +1574,9 @@ class SqliteCollectionRegistry implements CollectionRegistry, AdminUserStore, Se
       displayName: input.displayName,
       description: input.description ?? null,
       systemPrompt: input.systemPrompt ?? null,
+      rerankModel: input.rerankModel ?? null,
+      rerankCandidates: input.rerankCandidates ?? null,
+      rerankMinScore: input.rerankMinScore ?? null,
       embeddingProvider: input.embeddingProvider ?? "builtin",
       embeddingModel: input.embeddingModel,
       embeddingServiceId: input.embeddingProvider === "openai-compatible" ? input.embeddingServiceId ?? null : null,
@@ -1467,6 +1625,9 @@ class SqliteCollectionRegistry implements CollectionRegistry, AdminUserStore, Se
     addPatch("displayName", "display_name", patch.displayName, updates, values);
     addNullablePatch("description", "description", patch.description, updates, values);
     addNullablePatch("systemPrompt", "system_prompt", patch.systemPrompt, updates, values);
+    addNullablePatch("rerankModel", "rerank_model", patch.rerankModel, updates, values);
+    addNullablePatch("rerankCandidates", "rerank_candidates", patch.rerankCandidates, updates, values);
+    addNullablePatch("rerankMinScore", "rerank_min_score", patch.rerankMinScore, updates, values);
     addPatch("status", "status", patch.status, updates, values);
     addPatch("embeddingProvider", "embedding_provider", patch.embeddingProvider, updates, values);
     addPatch("embeddingModel", "embedding_model", patch.embeddingModel, updates, values);
@@ -2583,6 +2744,59 @@ function addNullablePatch(
   values[key] = value ?? null;
 }
 
+type LocalModelRow = {
+  id: string;
+  kind: LocalModelRecord["kind"];
+  dtype: LocalModelRecord["dtype"];
+  pooling: LocalModelRecord["pooling"];
+  query_prefix: string;
+  document_prefix: string;
+  dimensions: number | null;
+  max_length: number | null;
+  files: string;
+  size_mb: number;
+  license: string | null;
+  state: LocalModelState;
+  error: string | null;
+  suggestions_from: string | null;
+  test_hit_at_1: number | null;
+  note: string | null;
+  created_by: string | null;
+  created_at: string;
+  updated_at: string;
+};
+
+function mapLocalModelRow(row: LocalModelRow): LocalModelRecord {
+  let files: string[] = [];
+  try {
+    const parsed: unknown = JSON.parse(row.files);
+    if (Array.isArray(parsed)) files = parsed.filter((item): item is string => typeof item === "string");
+  } catch {
+    files = [];
+  }
+  return {
+    id: row.id,
+    kind: row.kind,
+    dtype: row.dtype,
+    pooling: row.pooling,
+    queryPrefix: row.query_prefix,
+    documentPrefix: row.document_prefix,
+    dimensions: row.dimensions,
+    maxLength: row.max_length,
+    files,
+    sizeMb: row.size_mb,
+    license: row.license,
+    state: row.state,
+    error: row.error,
+    suggestionsFrom: row.suggestions_from,
+    testHitAt1: row.test_hit_at_1,
+    note: row.note,
+    createdBy: row.created_by,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
 function mapCollectionRow(row: CollectionRow): RagCollection {
   const activeSnapshot = parseCollectionIndexSnapshotJson(row.indexed_snapshot_json);
   const collection: RagCollection = {
@@ -2591,6 +2805,9 @@ function mapCollectionRow(row: CollectionRow): RagCollection {
     displayName: row.display_name,
     description: row.description ?? undefined,
     systemPrompt: row.system_prompt ?? undefined,
+    rerankModel: row.rerank_model ?? undefined,
+    rerankCandidates: row.rerank_candidates ?? undefined,
+    rerankMinScore: row.rerank_min_score ?? undefined,
     status: row.status,
     activePhysicalCollection: row.active_physical_collection ?? undefined,
     activeVersion: row.active_version ?? undefined,

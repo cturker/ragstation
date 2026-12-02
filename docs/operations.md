@@ -68,6 +68,14 @@ Before a server is reachable from the internet:
 
 - The first job with the `builtin` provider downloads the model once into the `RAG_EMBEDDING_CACHE_DIR` folder (default `models/`; with Docker `./models`): about 346 MB. Before the download starts, the server checks the free disk space there and needs about 600 MB. With less, the job fails with "Not enough free disk space to download it: about … MB is needed in …, … MB is free" and nothing is downloaded; free up space, then re-index.
 
+### Retrieval models
+
+- Embedding and reranker models added in the **Retrieval models** view ([API](./admin_api_endpoints.md#retrieval-models)) are downloaded into the same `RAG_EMBEDDING_CACHE_DIR` folder, so it can grow with every model you add (the check on Hugging Face shows each model's size first). Before a download the server checks the free disk space there; with too little it answers `507 NOT_ENOUGH_DISK_SPACE` and downloads nothing.
+- After the download each added model is loaded up to three times (once per pooling, for embedding models) to run a ten-question test, so it can take a little longer than the download alone; its result (`testHitAt1`, `note`) is shown in the list.
+- Removing a retrieval model deletes its files and frees the space. It is refused while any collection uses it (deleted collections do not count).
+- A restart resumes downloads that were interrupted: models still `downloading` are downloaded again at start. A `failed` model stays until you retry or remove it.
+- `npm run index` loads added models too.
+
 ## Documents on disk
 
 - Every collection keeps its uploaded documents in `data/collections/<collection id>` (with Docker: `./data/collections` next to `docker-compose.yml`). The folder is worked out from the id; no collection reads any other folder on the server. Deleting the collection deletes that folder. Back up `./data` to keep both the documents and the registry (the registry also holds the users, the settings, the embedding and chat services and the access keys).

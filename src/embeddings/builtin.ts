@@ -3,6 +3,7 @@ import path from "node:path";
 import { Embeddings } from "@langchain/core/embeddings";
 import { BUILTIN_EMBEDDING_BATCH_SIZE, getBuiltinEmbeddingModelSpec, type BuiltinEmbeddingModelSpec } from "./models.js";
 import { closeBuiltinWorkers, loadBuiltinModelInWorker } from "./builtinWorkerHost.js";
+import { transformersProgressCallback, type ModelLoadProgress } from "../workers/modelWorkerClient.js";
 import {
   abortError as schedulerAbortError,
   clearEmbeddingSchedulers,
@@ -68,6 +69,10 @@ function abortable<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
 export type BuiltinModelLoadOptions = {
   /** onnxruntime intra-op threads (embedding.builtinThreads); unset = onnxruntime decides (all cores). */
   threads?: number;
+  /** Aborts a load that is still running (the worker is stopped); used to cancel a model download. */
+  signal?: AbortSignal;
+  /** Download progress of one file while the model loads. */
+  onProgress?: (progress: ModelLoadProgress) => void;
 };
 
 export type BuiltinModelLoader = (
@@ -96,11 +101,11 @@ export type StatFs = (dir: string) => Promise<{ bavail: number | bigint; bsize: 
  * A failing statfs skips the check: the check itself must never block a setup.
  */
 export async function assertDiskSpaceForBuiltinModel(
-  spec: BuiltinEmbeddingModelSpec,
+  spec: DownloadableModelSpec,
   cacheDir: string,
   statfs: StatFs = fs.promises.statfs,
 ): Promise<void> {
-  if (isBuiltinModelCached(spec.id, cacheDir)) return;
+  if (isModelCached(spec, cacheDir)) return;
   // On the first start cacheDir may not exist yet: measure the nearest folder that does.
   let dir = path.resolve(cacheDir);
   while (!fs.existsSync(dir) && path.dirname(dir) !== dir) dir = path.dirname(dir);
@@ -122,21 +127,43 @@ export async function assertDiskSpaceForBuiltinModel(
 export const loadBuiltinModelWithTransformers: BuiltinModelLoader = async (spec, cacheDir, loadOptions) => {
   await assertDiskSpaceForBuiltinModel(spec, cacheDir);
   // Imported lazily: the runtime (onnxruntime-node) is only loaded when a built-in model is used.
-  const { AutoConfig, AutoModel, AutoTokenizer, env } = await import("@huggingface/transformers");
+  const { AutoConfig, AutoModel, AutoTokenizer, env, pipeline } = await import("@huggingface/transformers");
   env.cacheDir = cacheDir;
+  const progress_callback = transformersProgressCallback(loadOptions?.onProgress);
 
-  const config = await AutoConfig.from_pretrained(spec.id, { cache_dir: cacheDir }) as unknown as Record<string, unknown>;
+  if (spec.pooling !== "model") {
+    // A model an admin added: a plain encoder, pooled and normalized by the feature-extraction pipeline.
+    const extractor = await pipeline("feature-extraction", spec.id, {
+      dtype: spec.dtype,
+      device: "cpu",
+      cache_dir: cacheDir,
+      progress_callback,
+      // Large models keep their weights in onnx/*.onnx_data next to the graph.
+      ...(spec.requiredFiles.some((file) => file.endsWith("_data")) ? { use_external_data_format: true } : {}),
+      ...(loadOptions?.threads ? { session_options: { intraOpNumThreads: loadOptions.threads } } : {}),
+    });
+    const pooling = spec.pooling;
+    return {
+      async embed(texts) {
+        const output = await extractor(texts, { pooling, normalize: true });
+        return output.tolist() as number[][];
+      },
+    };
+  }
+
+  const config = await AutoConfig.from_pretrained(spec.id, { cache_dir: cacheDir, progress_callback }) as unknown as Record<string, unknown>;
   // The repository also ships vision and audio encoders; dropping their configs loads only the text model.
   config.vision_config = null;
   config.audio_config = null;
 
-  const tokenizer = await AutoTokenizer.from_pretrained(spec.id, { cache_dir: cacheDir });
+  const tokenizer = await AutoTokenizer.from_pretrained(spec.id, { cache_dir: cacheDir, progress_callback });
   const model = await AutoModel.from_pretrained(spec.id, {
     config: config as never,
     // Always explicit: without a dtype, transformers.js loads full precision on CPU (~1.1 GB).
     dtype: spec.dtype,
     device: "cpu",
     cache_dir: cacheDir,
+    progress_callback,
     // onnxruntime uses every core unless told otherwise, which oversubscribes the CPU next to the HTTP thread, the
     // parsing worker and Chroma; a smaller pool keeps a search's latency steadier under load.
     ...(loadOptions?.threads ? { session_options: { intraOpNumThreads: loadOptions.threads } } : {}),
@@ -218,6 +245,16 @@ export function builtinModelRuntimeStates(): BuiltinModelRuntimeState[] {
   });
 }
 
+/** Unloads one model and stops its worker (a retrieval model that was removed). */
+export async function forgetBuiltinModel(model: string, cacheDir: string): Promise<void> {
+  const key = `${cacheDir}|${model}`;
+  const pending = loadedModels.get(key);
+  loadedModels.delete(key);
+  modelStates.delete(key);
+  clearEmbeddingSchedulers(`${BUILTIN_SCHEDULER_PREFIX}${cacheDir}|${model}`);
+  if (pending) await pending.then((loaded) => loaded.close?.(), () => undefined);
+}
+
 function isModelReady(spec: BuiltinEmbeddingModelSpec, cacheDir: string): boolean {
   return modelStates.get(`${cacheDir}|${spec.id}`)?.state === "ready";
 }
@@ -250,12 +287,19 @@ function loadOnce(spec: BuiltinEmbeddingModelSpec, cacheDir: string, loader: Bui
   return pending;
 }
 
+/** What the download checks need to know about a retrieval model (embedding or rerank). */
+export type DownloadableModelSpec = { id: string; requiredFiles: string[]; approxDownloadMb: number };
+
 /** True when every file the model needs is already in the cache, so no download will happen. */
-export function isBuiltinModelCached(model: string, cacheDir: string): boolean {
-  const spec = getBuiltinEmbeddingModelSpec(model);
-  if (!spec) return false;
+export function isModelCached(spec: Pick<DownloadableModelSpec, "id" | "requiredFiles">, cacheDir: string): boolean {
   const modelDir = path.join(cacheDir, ...spec.id.split("/"));
   return spec.requiredFiles.every((file) => fs.existsSync(path.join(modelDir, file)));
+}
+
+/** True when every file the built-in embedding model needs is already in the cache. */
+export function isBuiltinModelCached(model: string, cacheDir: string): boolean {
+  const spec = getBuiltinEmbeddingModelSpec(model);
+  return spec ? isModelCached(spec, cacheDir) : false;
 }
 
 export class BuiltinEmbeddings extends Embeddings {
@@ -355,8 +399,10 @@ export type EmbeddingDocument = { text: string; title?: string };
 export function builtinDocumentInput(spec: Pick<BuiltinEmbeddingModelSpec, "documentPrefix">, document: EmbeddingDocument): string {
   // A "|" or a line break in a title would end the title slot early.
   const title = document.title?.replace(/[|\s]+/g, " ").trim();
-  const prefix = title && spec.documentPrefix.includes("title: none")
-    ? spec.documentPrefix.replace("title: none", `title: ${title}`)
-    : spec.documentPrefix;
-  return `${prefix}${document.text}`;
+  if (spec.documentPrefix.includes("title: none")) {
+    const prefix = title ? spec.documentPrefix.replace("title: none", `title: ${title}`) : spec.documentPrefix;
+    return `${prefix}${document.text}`;
+  }
+  // A prompt without a title slot (models an admin added): the title is the first line, as for external services.
+  return `${spec.documentPrefix}${title ? `${title}\n\n` : ""}${document.text}`;
 }

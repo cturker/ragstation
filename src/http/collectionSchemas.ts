@@ -2,9 +2,23 @@ import { z } from "zod";
 import { MAX_RETRIEVAL_K } from "../config.js";
 import { EMBEDDING_PROVIDERS } from "../embeddings/models.js";
 import { MAX_SYSTEM_PROMPT_CHARS } from "../systemPrompts.js";
+import {
+  builtinRerankModelIds,
+  MAX_RERANK_CANDIDATES,
+  MIN_RERANK_CANDIDATES,
+} from "../reranking/models.js";
 
 /** A collection's own system prompt (its chatbot's character); the retrieved context is always added by the server. */
 const systemPromptSchema = z.string().trim().min(1).max(MAX_SYSTEM_PROMPT_CHARS);
+
+/** Optional reranker settings (query time only; null = off / default / no filter). */
+const rerankModelSchema = z.string().trim().refine(
+  (model) => builtinRerankModelIds().includes(model),
+  // A function: the list includes models added at runtime (Retrieval models).
+  () => ({ message: `rerankModel must be one of: ${builtinRerankModelIds().join(", ")}.` }),
+);
+const rerankCandidatesSchema = z.number().int().min(MIN_RERANK_CANDIDATES).max(MAX_RERANK_CANDIDATES);
+const rerankMinScoreSchema = z.number().min(0).max(1);
 
 export const collectionCreateSchema = z.object({
   displayName: z.string().trim().min(1),
@@ -19,6 +33,9 @@ export const collectionCreateSchema = z.object({
   /** openai-compatible only: the id of an embedding service (admin panel: Embedding services). */
   embeddingServiceId: z.string().trim().min(1).optional(),
   systemPrompt: systemPromptSchema.optional(),
+  rerankModel: rerankModelSchema.nullable().optional(),
+  rerankCandidates: rerankCandidatesSchema.nullable().optional(),
+  rerankMinScore: rerankMinScoreSchema.nullable().optional(),
 }).strict();
 
 export const collectionUpdateSchema = z.object({
@@ -34,4 +51,7 @@ export const collectionUpdateSchema = z.object({
   embeddingServiceId: z.string().trim().min(1).optional(),
   /** null: back to the default (the tenant's, else the built-in prompt). */
   systemPrompt: systemPromptSchema.nullable().optional(),
+  rerankModel: rerankModelSchema.nullable().optional(),
+  rerankCandidates: rerankCandidatesSchema.nullable().optional(),
+  rerankMinScore: rerankMinScoreSchema.nullable().optional(),
 }).strict();

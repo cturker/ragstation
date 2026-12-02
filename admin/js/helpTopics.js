@@ -22,6 +22,7 @@ export const HELP_TOPICS = {
         collections: { label: "Collections", path: "README.md#level-2--search-your-own-documents" },
         jobs: { label: "Jobs", path: "docs/admin_api_endpoints.md#job-endpoints" },
         "embedding-services": { label: "Embedding services", path: "README.md#level-5--choose-the-embedding-model" },
+        "retrieval-models": { label: "Retrieval models", path: "docs/operations.md#retrieval-models" },
         "chat-services": { label: "Chat services and default prompt", path: "README.md#level-4--get-written-answers-optional" },
         audit: { label: "Audit log", path: "docs/admin_api_endpoints.md#get-v1adminaudit-log" },
         users: { label: "Users", path: "docs/admin_auth.md" },

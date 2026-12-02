@@ -11,7 +11,7 @@
  * phrase (case-insensitive, whitespace-normalised), however the chunks happen to be cut.
  *
  * Usage: npm run eval -- [--chunk-size N] [--chunk-overlap N] [--k N] [--threshold X] [--corpus DIR] [--questions FILE]
- *        [--no-titles] [--no-dedupe]
+ *        [--no-titles] [--no-dedupe] [--embedding-model ID] [--rerank] [--rerank-model ID] [--candidates N] [--min-score X]
  * Writes the full per-question result to .local/eval/<ISO timestamp>.json.
  */
 import fs from "node:fs";
@@ -20,10 +20,14 @@ import { parseArgs } from "node:util";
 import type { Document } from "@langchain/core/documents";
 import { loadConfig, SETTING_DEFAULTS } from "../src/config.js";
 import { BuiltinEmbeddings, closeBuiltinModels } from "../src/embeddings/builtin.js";
-import { DEFAULT_BUILTIN_EMBEDDING_MODEL } from "../src/embeddings/models.js";
+import { builtinEmbeddingModelIds, DEFAULT_BUILTIN_EMBEDDING_MODEL } from "../src/embeddings/models.js";
+import { createSqliteCollectionRegistry } from "../src/collections/sqliteRegistry.js";
+import { loadLocalModels } from "../src/localModels/catalog.js";
 import { documentEmbeddingBatchSize } from "../src/embeddings/index.js";
 import { chunkTitle, splitDocumentsInProcess } from "../src/ingestion/chunking.js";
 import { overFetchCount, removeOverlappingSources } from "../src/rag.js";
+import { loadRerankModelWithTransformers } from "../src/reranking/builtinReranker.js";
+import { builtinRerankModelIds, DEFAULT_BUILTIN_RERANK_MODEL, DEFAULT_RERANK_CANDIDATES, getBuiltinRerankModelSpec } from "../src/reranking/models.js";
 import { loadFileDocuments, sourceTypeForExtension } from "../src/ingestion/pipeline.js";
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -50,7 +54,7 @@ type Chunk = {
   vector: number[];
 };
 
-type Retrieved = { file: string; distance: number; hit: boolean; location: Record<string, unknown>; snippet: string };
+type Retrieved = { file: string; distance: number; rerankScore?: number; hit: boolean; location: Record<string, unknown>; snippet: string };
 
 type QuestionResult = {
   id: string;
@@ -69,6 +73,8 @@ type QuestionResult = {
   /** true / false when the first hit's metadata carries the expected location field(s); null = not applicable. */
   locationCorrect: boolean | null;
   bestDistance: number | null;
+  /** The best passage's rerank score (--rerank only). */
+  bestRerankScore?: number | null;
   /** No-answer questions: the best distance is above the threshold, so nothing would be passed on. */
   correctRejection: boolean | null;
   retrieved: Retrieved[];
@@ -152,6 +158,11 @@ async function main(): Promise<void> {
       questions: { type: "string" },
       "no-titles": { type: "boolean" },
       "no-dedupe": { type: "boolean" },
+      rerank: { type: "boolean" },
+      "rerank-model": { type: "string" },
+      "embedding-model": { type: "string" },
+      candidates: { type: "string" },
+      "min-score": { type: "string" },
     },
   });
   const number = (name: string, fallback: number): number => {
@@ -165,6 +176,23 @@ async function main(): Promise<void> {
   const chunkOverlap = number("chunk-overlap", SETTING_DEFAULTS.chunkOverlap);
   const k = number("k", SETTING_DEFAULTS.retrievalK);
   const threshold = number("threshold", SETTING_DEFAULTS.retrievalDistanceThreshold);
+  // Models an admin added (Retrieval models) are read from the registry, so they can be evaluated too.
+  const config = loadConfig();
+  if (fs.existsSync(config.registryPath)) {
+    const registry = createSqliteCollectionRegistry({ dbPath: config.registryPath });
+    await loadLocalModels(registry);
+    registry.close?.();
+  }
+  const embeddingModel = values["embedding-model"] ?? DEFAULT_BUILTIN_EMBEDDING_MODEL;
+  if (!builtinEmbeddingModelIds().includes(embeddingModel)) {
+    throw new Error(`--embedding-model: ${embeddingModel} is not a ready built-in or added model (${builtinEmbeddingModelIds().join(", ")}).`);
+  }
+  const rerankModel = values["rerank-model"] ?? DEFAULT_BUILTIN_RERANK_MODEL;
+  const rerank = values.rerank === true || values["rerank-model"] !== undefined;
+  const rerankSpec = getBuiltinRerankModelSpec(rerankModel);
+  if (rerank && !rerankSpec) throw new Error(`--rerank-model: ${rerankModel} is not a ready built-in or added rerank model (${builtinRerankModelIds().join(", ")}).`);
+  const rerankCandidates = number("candidates", DEFAULT_RERANK_CANDIDATES);
+  const minScore = values["min-score"] === undefined ? null : number("min-score", 0);
   const corpusDir = path.resolve(values.corpus ?? "test/eval/corpus");
   const questionsFile = path.resolve(values.questions ?? "test/eval/questions.json");
   const questions = JSON.parse(fs.readFileSync(questionsFile, "utf8")) as Question[];
@@ -208,13 +236,18 @@ async function main(): Promise<void> {
   }
 
   // ---- Embed -------------------------------------------------------------------------------------------------
-  const config = loadConfig();
   const embeddings = new BuiltinEmbeddings({
-    model: DEFAULT_BUILTIN_EMBEDDING_MODEL,
+    model: embeddingModel,
     cacheDir: config.embedding.cacheDir,
     threads: config.embedding.builtinThreads,
   });
-  console.log(`Corpus: ${fileNames.length} files, ${chunkRecords.length} chunks (chunkSize ${chunkSize}, overlap ${chunkOverlap}); k ${k}, threshold ${threshold}`);
+  console.log(`Corpus: ${fileNames.length} files, ${chunkRecords.length} chunks (chunkSize ${chunkSize}, overlap ${chunkOverlap}); model ${embeddingModel}; k ${k}, threshold ${threshold}`
+    + (rerank ? `; rerank ${rerankModel}, ${rerankCandidates} candidates, min score ${minScore ?? "none"}` : ""));
+  // In process (no worker): the eval runs one request at a time.
+  const reranker = rerank
+    ? await loadRerankModelWithTransformers(rerankSpec!, config.embedding.cacheDir, { threads: config.embedding.builtinThreads })
+    : null;
+  let rerankMs = 0;
   const started = Date.now();
   // The same call the indexer makes (titles in the model's title slot), in batches like embedDocuments.
   const vectors: number[][] = [];
@@ -235,19 +268,31 @@ async function main(): Promise<void> {
     const sorted = chunks
       .map((chunk, index) => ({ chunk, index, distance: squaredL2(queryVector, chunk.vector) }))
       .sort((a, b) => a.distance - b.distance);
-    let ranked = sorted.slice(0, k);
+    const keep = rerank ? Math.max(k, rerankCandidates) : k;
+    let pool: Array<{ chunk: Chunk; index: number; distance: number; rerankScore?: number }> = sorted.slice(0, keep);
     if (!process.argv.includes("--no-dedupe")) {
-      const candidates = sorted.slice(0, overFetchCount(k));
+      const candidates = sorted.slice(0, overFetchCount(keep));
       const kept = new Set(removeOverlappingSources(candidates.map((c) => ({
         sourcePath: c.chunk.sourcePath, chunkIndex: c.index, content: c.chunk.text, distanceScore: c.distance,
       }))).map((source) => source.chunkIndex));
-      ranked = candidates.filter((c) => kept.has(c.index)).slice(0, k);
+      pool = candidates.filter((c) => kept.has(c.index)).slice(0, keep);
     }
+    // As retrieveSources does with a reranker: score the candidates, best first, drop those under the min score.
+    if (reranker) {
+      const rerankStarted = Date.now();
+      const scores = await reranker.score(item.question, pool.map((c) => c.chunk.text));
+      rerankMs += Date.now() - rerankStarted;
+      pool = pool.map((c, i) => ({ ...c, rerankScore: scores[i] }))
+        .sort((a, b) => b.rerankScore! - a.rerankScore!)
+        .filter((c) => minScore === null || c.rerankScore! >= minScore);
+    }
+    const ranked = pool.slice(0, k);
     const expect = item.expect;
     const needle = expect ? normalise(expect.contains) : "";
-    const retrieved: Retrieved[] = ranked.map(({ chunk, distance }) => ({
+    const retrieved: Retrieved[] = ranked.map(({ chunk, distance, rerankScore }) => ({
       file: chunk.file,
       distance,
+      ...(rerankScore !== undefined ? { rerankScore } : {}),
       hit: expect !== null && chunk.sourcePath.replace(/\\/g, "/").endsWith(expect.file) && normalise(chunk.text).includes(needle),
       location: locationOf(chunk.metadata),
       snippet: chunk.text.replace(/\s+/g, " ").slice(0, 120),
@@ -269,6 +314,7 @@ async function main(): Promise<void> {
       hitWithinThreshold: retrieved.some((r, i) => r.hit && ranked[i].distance <= threshold),
       locationCorrect: expect && firstHit ? checkLocation(expect, firstHit.chunk.metadata) : null,
       bestDistance,
+      bestRerankScore: ranked[0]?.rerankScore ?? null,
       correctRejection: expect === null ? bestDistance === null || bestDistance > threshold : null,
       retrieved,
     });
@@ -313,6 +359,12 @@ async function main(): Promise<void> {
   }
   console.log(`\nNo-answer questions: ${rejected}/${noAnswer.length} correctly rejected (best distance > ${threshold}); mean best distance ${fixed(noAnswerMeanBest)}`);
   console.log(`Answerable questions: mean distance of the first hit ${fixed(overall.meanHitDistance)}`);
+  if (rerank) {
+    const scores = (subset: QuestionResult[]) => subset.map((r) => r.bestRerankScore).filter((v): v is number => v !== null);
+    const answerableScores = scores(answerable);
+    const noAnswerScores = scores(noAnswer);
+    console.log(`Rerank: ${(rerankMs / results.length).toFixed(0)} ms per question; best score answerable mean ${fixed(mean(answerableScores))} (min ${fixed(answerableScores.length ? Math.min(...answerableScores) : null)}), no-answer mean ${fixed(mean(noAnswerScores))} (max ${fixed(noAnswerScores.length ? Math.max(...noAnswerScores) : null)}); no-answer left with no passage: ${noAnswer.filter((r) => r.retrieved.length === 0).length}/${noAnswer.length}`);
+  }
   const unsupportedList = fileStatus.filter((f) => f.status === "unsupported").map((f) => f.file);
   console.log(`Unsupported files (${unsupportedList.length}): ${unsupportedList.join(", ") || "none"}`);
   for (const failed of fileStatus.filter((f) => f.status === "failed")) console.log(`Failed to load ${failed.file}: ${failed.error}`);
@@ -334,7 +386,10 @@ async function main(): Promise<void> {
   const outFile = path.join(outDir, `${new Date().toISOString().replace(/:/g, "-")}.json`);
   fs.writeFileSync(outFile, JSON.stringify({
     startedAt: new Date().toISOString(),
-    parameters: { chunkSize, chunkOverlap, k, threshold, model: DEFAULT_BUILTIN_EMBEDDING_MODEL },
+    parameters: {
+      chunkSize, chunkOverlap, k, threshold, model: embeddingModel,
+      ...(rerank ? { rerankModel, rerankCandidates, minScore, rerankMsPerQuestion: Math.round(rerankMs / results.length) } : {}),
+    },
     files: fileStatus,
     summary: { overall, perType, noAnswer: { n: noAnswer.length, correctlyRejected: rejected, meanBestDistance: noAnswerMeanBest } },
     questions: results,

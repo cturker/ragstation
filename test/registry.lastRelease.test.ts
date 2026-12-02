@@ -20,6 +20,9 @@ const ADDED_COLUMNS: Array<[table: string, column: string]> = [
   ["embedding_services", "max_parallel_requests"],
   ["chat_services", "max_parallel_requests"],
   ["collections", "system_prompt"],
+  ["collections", "rerank_model"],
+  ["collections", "rerank_candidates"],
+  ["collections", "rerank_min_score"],
 ];
 
 /**

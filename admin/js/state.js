@@ -1,6 +1,7 @@
 import { emptyChatSettingsState } from "./views/chatSettings.js";
 import { emptyDefaultPromptState } from "./views/promptEditor.js";
 import { emptyModelDiscovery } from "./views/editor.js";
+import { emptyLocalModelsState } from "./views/localModels.js";
 import { emptyEmbeddingServicesState, emptyServiceViewState } from "./views/services.js";
 
 /**
@@ -29,6 +30,9 @@ export const EDIT_FIELD_IDS = {
     chunkOverlap: "editChunkOverlap",
     retrievalK: "editRetrievalK",
     retrievalDistanceThreshold: "editRetrievalDistanceThreshold",
+    rerankModel: "editRerankModel",
+    rerankCandidates: "editRerankCandidates",
+    rerankMinScore: "editRerankMinScore",
     embeddingProvider: "editEmbeddingProvider",
     embeddingServiceId: "editEmbeddingService",
     embeddingModel: "editEmbeddingModel",
@@ -44,6 +48,8 @@ export let state = {
     useInApp: { collectionId: null, keys: [], keysWarnings: [], snippets: null, keyId: "", kind: "chat-widget", mode: "" },
     embeddingServices: emptyEmbeddingServicesState(),
     chatServices: emptyServiceViewState(),
+    // GET /v1/admin/retrieval-models (admins): the models that run inside the backend, and the Add model form's check.
+    localModels: emptyLocalModelsState(),
     chatSettings: emptyChatSettingsState(),
     // GET /v1/admin/chat-settings/system-prompt: the tenant default prompt, with the no-answer signal and the length limit.
     defaultPrompt: emptyDefaultPromptState(),
@@ -150,6 +156,7 @@ export const elements = {
     setupButton: document.getElementById("setupButton"),
     authPasswordButton: document.getElementById("authPasswordButton"),
     navUsers: document.getElementById("navUsers"),
+    navLocalModels: document.getElementById("navLocalModels"),
     usersGrid: document.getElementById("usersGrid"),
     settingsGrid: document.getElementById("settingsGrid"),
     authLogoutButton: document.getElementById("authLogoutButton"),
@@ -279,6 +286,10 @@ export const elements = {
     editChunkOverlap: document.getElementById("editChunkOverlap"),
     editRetrievalK: document.getElementById("editRetrievalK"),
     editRetrievalDistanceThreshold: document.getElementById("editRetrievalDistanceThreshold"),
+    editRerankModel: document.getElementById("editRerankModel"),
+    editRerankCandidates: document.getElementById("editRerankCandidates"),
+    editRerankMinScore: document.getElementById("editRerankMinScore"),
+    editRerankStatus: document.getElementById("editRerankStatus"),
     editEmbeddingModel: document.getElementById("editEmbeddingModel"),
     editEmbeddingProvider: document.getElementById("editEmbeddingProvider"),
     editEmbeddingService: document.getElementById("editEmbeddingService"),

@@ -100,6 +100,8 @@ The agent should follow these. Each one links to the document that holds the det
 
 **The chatbot's character is set by the admin.** How `query` answers (role, tone, length, language) follows the collection's system prompt, which an admin sets in the panel (collection page, Chatbot tab; the tenant default is in Chat services). An app cannot read or change it, and there is no per-request prompt: do not try to send one. To shape an answer in the app, change the question or the way the answer is shown, or use `retrieve` with your own chat model. See [The system prompt of answers](./admin_api_endpoints.md#the-system-prompt-of-answers).
 
+**Reranking.** When a collection has a reranker, a source may carry `rerankScore` (0-1) and the response carries `rerank` (`applied`, and a `reason` when it could not run). Show or ignore them, but never treat `applied: false` as an error: the passages are valid, in vector order. `timings.rerankMs` and a `reranking` stage appear too. See [Reranking](./user_api_endpoints.md#reranking).
+
 **Stages and timings.** Every retrieve and query response has `timings`; show it instead of measuring in the browser. For a "what is it doing" indicator, send `Accept: text/event-stream`. The response then streams `stage` events and ends with exactly one `result` (the normal body) or `error` (the normal error body, with `status`). Read it with `fetch` and the response reader, not `EventSource`, because the request is a POST. Errors found before the work starts stay plain HTTP errors. See [Request stages and timings](./user_api_endpoints.md#request-stages-and-timings).
 
 **Errors.** Branch on `code`, not on `message`. Show the `requestId`. The classes that need different handling:

@@ -852,6 +852,17 @@ export function createReadinessRow(label, value, ok) {
     return row;
 }
 
+/** The collection's reranker (optional; Settings > Reranking). Until it is ready, searches keep the vector order. */
+function rerankReadinessRow(collection) {
+    if (!collection?.rerankModel) return createReadinessRow("Reranker", "off");
+    const label = `Reranker: ${collection.rerankModel}`;
+    const modelState = collection.rerankModelState?.state;
+    if (modelState === "ready") return createReadinessRow(label, true, true);
+    if (modelState === "failed") return createReadinessRow(label, false, false);
+    const waiting = { downloading: "downloading", loading: "loading", not_downloaded: "not downloaded yet" }[modelState] ?? "unknown";
+    return createReadinessRow(label, `${waiting} (searches keep the vector order)`);
+}
+
 export function renderReadinessData(readiness) {
     clearNode(elements.readinessStatusGrid);
     const availability = readiness.modelAvailability || {};
@@ -868,6 +879,7 @@ export function renderReadinessData(readiness) {
             availability.embeddingModelAvailable,
             Boolean(availability.embeddingModelAvailable),
         ),
+        rerankReadinessRow(state.selectedCollection),
         // The chat LLM is per tenant and optional; "not configured" is a valid retrieve-only setup, not a failure.
         availability.chatModel
             ? createReadinessRow(

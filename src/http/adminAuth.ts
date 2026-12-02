@@ -31,6 +31,7 @@ export type AdminCapability =
   | "bulkDeleteJobs"
   | "manageDocuments"
   | "manageEmbeddingServices"
+  | "manageRetrievalModels"
   | "manageChatServices"
   | "manageAccessKeys"
   | "manageUsers"
@@ -95,7 +96,7 @@ const OPERATOR_CAPABILITIES: AdminCapability[] = [
   "manageDocuments",
 ];
 // Embedding and chat services (and the tenant's chat choice) decide where questions and document text are
-// sent, access keys open a collection to other apps and websites, users decide who signs in and settings apply to
+// sent, retrieval models are files on this server's disk, access keys open a collection to other apps and websites, users decide who signs in and settings apply to
 // the whole server, so only admins manage them.
 const ADMIN_CAPABILITIES: AdminCapability[] = [
   ...OPERATOR_CAPABILITIES,
@@ -103,6 +104,7 @@ const ADMIN_CAPABILITIES: AdminCapability[] = [
   "deleteJob",
   "bulkDeleteJobs",
   "manageEmbeddingServices",
+  "manageRetrievalModels",
   "manageChatServices",
   "manageAccessKeys",
   "manageUsers",
@@ -142,6 +144,12 @@ const ADMIN_ROUTE_PATTERNS: Array<{
   { method: "POST", pattern: /^\/v1\/admin\/embedding-services\/?$/, capability: "manageEmbeddingServices", actionTokenRequired: true },
   { method: "PATCH", pattern: /^\/v1\/admin\/embedding-services\/[^/]+\/?$/, capability: "manageEmbeddingServices", actionTokenRequired: true },
   { method: "DELETE", pattern: /^\/v1\/admin\/embedding-services\/[^/]+\/?$/, capability: "manageEmbeddingServices", actionTokenRequired: true },
+  // Retrieval models (server-wide): admins only, reads included. A check only reads the hub: no action token.
+  { method: "GET", pattern: /^\/v1\/admin\/retrieval-models\/?$/, capability: "manageRetrievalModels", actionTokenRequired: false },
+  { method: "POST", pattern: /^\/v1\/admin\/retrieval-models\/check\/?$/, capability: "manageRetrievalModels", actionTokenRequired: false },
+  { method: "POST", pattern: /^\/v1\/admin\/retrieval-models\/?$/, capability: "manageRetrievalModels", actionTokenRequired: true },
+  { method: "POST", pattern: /^\/v1\/admin\/retrieval-models\/[^/]+\/[^/]+\/retry\/?$/, capability: "manageRetrievalModels", actionTokenRequired: true },
+  { method: "DELETE", pattern: /^\/v1\/admin\/retrieval-models\/[^/]+\/[^/]+\/?$/, capability: "manageRetrievalModels", actionTokenRequired: true },
   { method: "GET", pattern: /^\/v1\/admin\/chat-services\/?$/, capability: "read", actionTokenRequired: false },
   { method: "POST", pattern: /^\/v1\/admin\/chat-services\/test\/?$/, capability: "manageChatServices", actionTokenRequired: false },
   { method: "POST", pattern: /^\/v1\/admin\/chat-services\/?$/, capability: "manageChatServices", actionTokenRequired: true },

@@ -4,6 +4,7 @@ import { loadStoredSettings } from "./settings.js";
 import { startReindexJob, runIndexJob } from "./indexing/jobs.js";
 import type { IndexJobRequestedMode } from "./collections/types.js";
 import { createSqliteCollectionRegistry } from "./collections/sqliteRegistry.js";
+import { loadLocalModels } from "./localModels/catalog.js";
 import {
   createConsoleLogSink,
   createPersistentOperationalLogSink,
@@ -44,6 +45,8 @@ export async function runIndexing(
   const registry = createSqliteCollectionRegistry({ dbPath: runtimeConfig.registryPath });
   // The settings saved in the admin panel (read once: changes made while this runs are not seen).
   await loadStoredSettings(registry, runtimeConfig, log);
+  // Models an admin added (Retrieval models) must be known before a collection that uses one is indexed.
+  await loadLocalModels(registry);
   const logEvent = createPersistentOperationalLogSink(options.logEvent ?? createConsoleLogSink(), registry);
   const context = {
     tenantId: "default",

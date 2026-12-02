@@ -97,6 +97,12 @@ Server facts a client needs to build its UI, so it never keeps its own copy of t
     { "id": "ollama", "label": "Ollama on this computer", "name": "Ollama", "baseUrl": "http://host.docker.internal:11434/v1", "apiKeyRequired": false, "kinds": ["embedding", "chat"] }
   ],
   "generation": { "note": "RAGStation manages retrieval for many collections, users and jobs itself. Answer generation (query) runs on the LLM server you connect; that server decides how many answers are generated at once and how fast. RAGStation sends up to the chat service's maxParallelRequests requests at once, keeps the rest in its own queue and reports the wait (generation_queued, generationQueueMs). Waiting inside the LLM server is not visible to RAGStation and counts as generationMs." },
+  "reranking": {
+    "models": [{ "id": "Horizon-Labs/multilingual-reranker-small", "approxDownloadMb": 303 }],
+    "defaultCandidates": 10,
+    "minCandidates": 5,
+    "maxCandidates": 50
+  },
   "builtinThreads": 6
 }
 ```
@@ -105,6 +111,7 @@ Server facts a client needs to build its UI, so it never keeps its own copy of t
 - `uploads.maxFileSizeBytes` follows the Settings value *Largest file* live (a saved change shows at once).
 - `uploads.formats` has one entry per extension in `uploads.extensions` (the example shows three): a label to show and `locations`, the source fields passages of that format carry (see [where a passage is in its file](user_api_endpoints.md#post-v1ragcollectionscollectionidretrieve)).
 - `generation.note` states the limit of answer generation, for clients to show: the LLM runs outside RAGStation.
+- `reranking` lists the built-in rerankers a collection can choose (`rerankModel`) with their approximate download size, and the limits of `rerankCandidates`. See [Reranking](#reranking).
 - `builtinThreads` is the built-in model's CPU threads (the effective number; a machine setting, `RAG_EMBEDDING_BUILTIN_THREADS`, see [configuration](./configuration.md)). The server-wide limits (queue wait, index jobs at once, requests per minute, ...) and the public API settings are in [`GET /v1/admin/settings`](#server-settings), not here.
 - `servicePresets` are starting points for `POST /v1/admin/embedding-services` and `POST /v1/admin/chat-services` (`kinds` says which fit). Their URLs assume the backend runs in Docker and the service on the same computer; outside Docker use `localhost`.
 
@@ -124,6 +131,9 @@ What the server is busy with right now, read from its live queues, generation sl
       "waitingJobs": 2
     }
   ],
+  "rerankModels": [
+    { "model": "Horizon-Labs/multilingual-reranker-small", "threads": 6, "state": "ready", "inUse": 1, "waiting": 2 }
+  ],
   "indexJobs": { "running": 2, "queued": 1, "maxConcurrent": 2 },
   "generation": [
     { "target": { "serviceId": "ollama-4f2a9c1b7e" }, "maxParallelRequests": 2, "inFlight": 2, "waiting": 1 }
@@ -140,6 +150,7 @@ What the server is busy with right now, read from its live queues, generation sl
 ```
 
 - `embeddingQueues`: one scheduler per embedding target this process has used: every built-in model (`state` `loading`, `ready` or `stopped`) and every external service + model (`state` always `ready`). `busyWith` is what it embeds now (`query` = searches, `document` = an index job's batch, `null` = idle), `queued` what waits and `waitingJobs` how many index jobs have batches waiting. How searches and document batches are scheduled: [concurrency.md](./concurrency.md#what-you-can-rely-on). Built-in entries also have `threads`: the onnxruntime threads the model runs with (`RAG_EMBEDDING_BUILTIN_THREADS`, resolved; see [configuration](./configuration.md)). External services have no `threads`; they have `maxParallelRequests` (the service's setting: index calls at once; the merged search call goes beside them) and `inFlight` (`{ query, document }` calls sent and not answered yet).
+- `rerankModels`: the built-in reranker models loaded or loading in this process (`state` `loading`, `ready`, `stopped` or `failed`), shared by every tenant. A model scores one request at a time: `inUse` is 0 or 1, `waiting` the requests queued for it, `threads` the onnxruntime threads (`RAG_EMBEDDING_BUILTIN_THREADS`). See [concurrency.md](./concurrency.md#reranking).
 - `indexJobs`: index jobs this server process runs and the ones waiting for a slot (Settings > Load > *Index jobs at once*). The CLI indexer runs in its own process and is not counted.
 - `generation`: one entry per chat service used since the server started: `inFlight` answers being generated, `waiting` answers in RAGStation's queue, and the service's `maxParallelRequests`. Waiting inside the LLM server itself is not visible to RAGStation (it counts in `generationMs`).
 - `process`: measured inside the server process. `cpuPercent` is the share of one core used (user + system, all threads, so the built-in model's and the parsing worker's threads count and the value can exceed 100); `eventLoopLagMs` is how late the main thread's timers fired (a high `p99` or `max` means the HTTP thread was blocked; document parsing and the built-in model run in worker threads, so they do not show up here). CPU and lag cover the last ~10 seconds, sampled once a second; the first read after the server started has no window yet and shows 0. `rssMb` and `heapUsedMb` are current.
@@ -359,6 +370,7 @@ Optional:
 - `chunkOverlap`
 - `retrievalK`
 - `retrievalDistanceThreshold`
+- `rerankModel`, `rerankCandidates`, `rerankMinScore` (see [Reranking](#reranking))
 - `embeddingProvider`: `builtin` or `openai-compatible`
 - `embeddingServiceId`: `openai-compatible` only; the id of one of the tenant's embedding services
 - `embeddingModel`
@@ -397,6 +409,7 @@ Immediate fields:
 - `description`
 - `retrievalK`
 - `retrievalDistanceThreshold`
+- `rerankModel`, `rerankCandidates`, `rerankMinScore` (see [Reranking](#reranking); never touch the index)
 - `systemPrompt` (see [The system prompt of answers](#the-system-prompt-of-answers); it never touches the index)
 
 Reindex-bound fields:
@@ -411,6 +424,21 @@ Reindex-bound fields:
 If any reindex-bound field changes, the backend persists the configuration but expects a reindex before the indexed snapshot fully matches the desired settings.
 
 This classification applies to `PATCH` (update). On **create**, only `displayName` and `description` are treated as immediate; every other field (including `retrievalK`, `retrievalDistanceThreshold`, and `distanceMetric`) is reported under `impact.reindexFields`, because a new collection must be indexed before any indexed setting takes effect.
+
+## Reranking
+
+A collection can rerank its search results with a built-in cross-encoder model: it reads each candidate passage together with the question and puts the best first. All three fields are optional and nullable on create and `PATCH`, apply at once and never need a re-index:
+
+| Field | Meaning |
+| --- | --- |
+| `rerankModel` | A model id from `GET /v1/admin/server-info` (`reranking.models`); `null` = off. Any other id is `400 INVALID_REQUEST_BODY`. |
+| `rerankCandidates` | How many passages are scored per search, 5-50; `null` = the server default (`reranking.defaultCandidates`). At least `retrievalK` are always scored. |
+| `rerankMinScore` | 0-1; passages scoring lower are left out; `null` = no filter. If none is left, the search finds nothing, exactly as when the distance threshold removes everything. |
+
+- The model is downloaded into the model cache (`RAG_EMBEDDING_CACHE_DIR`, `models/`) in the background as soon as a collection turns it on (about 303 MB for the one model, `Horizon-Labs/multilingual-reranker-small`, multilingual, Apache-2.0); it is not part of the Docker image. At server start, models used by a collection and already downloaded are loaded.
+- Admin responses for a collection with `rerankModel` set include `rerankModelState`: `{ "state": "not_downloaded" | "downloading" | "loading" | "ready" | "failed", "error"?: string }`.
+- Until the model is `ready`, searches keep working: the passages come back in vector order and the response says `rerank.applied: false` with a `reason` (see [user_api_endpoints.md](./user_api_endpoints.md#reranking)).
+- How a reranked search runs and how much it costs under load: [concurrency.md](./concurrency.md#reranking).
 
 ## Live Read Model vs Desired Model
 
@@ -826,7 +854,7 @@ Connections to OpenAI-compatible embedding APIs, per tenant. A collection with t
 ```json
 {
   "services": [
-    { "id": "builtin", "name": "Built-in (inside the backend)", "baseUrl": null, "apiKeyConfigured": false, "source": "builtin", "readOnly": true, "configured": true, "collectionCount": 3, "models": ["onnx-community/embeddinggemma-2-ONNX"] },
+    { "id": "builtin", "name": "Inside RAGStation (retrieval models)", "baseUrl": null, "apiKeyConfigured": false, "source": "builtin", "readOnly": true, "configured": true, "collectionCount": 3, "models": ["onnx-community/embeddinggemma-2-ONNX"] },
     { "id": "openai-4f2a9c1b7e", "name": "OpenAI", "baseUrl": "https://api.openai.com/v1", "apiKeyConfigured": true, "maxParallelRequests": 4, "source": "panel", "readOnly": false, "configured": true, "collectionCount": 1, "createdAt": "2026-11-19T10:00:00.000Z", "updatedAt": "2026-11-19T10:05:00.000Z" }
   ],
   "warnings": []
@@ -850,6 +878,38 @@ Any of `name`, `baseUrl`, `apiKey` (`null` removes the stored key; leaving it ou
 ### `POST /v1/admin/embedding-services/test`
 
 `{ "serviceId": "openai-4f2a9c1b7e" }` (a saved service) or `{ "baseUrl": "...", "apiKey": "..." }` (before saving). A free `GET {baseUrl}/models`; nothing is embedded and nothing is stored. Response: `{ "id", "name", "reachable", "authOk", "models": [...], "error"?, "ok" }`. Needs `manageEmbeddingServices` but no action token (like validate).
+
+## Retrieval models
+
+Embedding and rerank models that run inside the backend (transformers.js, CPU), next to the ones that ship with it. **Server-wide, not per tenant** (a model is a file on this server's disk, in `models/`), and **admin only**: every route needs the `manageRetrievalModels` capability, reads included. The panel's **Retrieval models** view uses exactly these endpoints.
+
+- Only **public, non-gated** models from huggingface.co with ONNX weights can be added: `onnx/model_quantized.onnx` (q8) is preferred, else `onnx/model.onnx` (fp32). Anything else is `400 RETRIEVAL_MODEL_NOT_SUPPORTED` with the reason.
+- Flow: **check** (reads the hub, downloads nothing) → **add** (`202`; the model is stored as `downloading`, then downloaded and tested in the background, see below) → `ready`, or `failed` with the reason in `error` → **retry** (failed only) → **delete**. Poll `GET` to follow the state; a restart during a download resumes it.
+- **The test and automatic tuning.** After the download every model gets the same mini-test: 10 questions (5 Turkish, 5 English), each with one passage that answers it. An embedding model must give finite unit vectors; the server tries the three poolings (`mean`, `cls`, `last_token`) and keeps the stored settings unless another one ranks the right passages clearly higher (at least 0.1 MRR; any gain when the settings came from `default`, i.e. nothing known about the model). Prefixes documented by the model (`model files`, `original model files`) or typed by the admin are kept: ten questions must not override them; only guessed ones (`model family`) are also tried without. A reranker must give finite scores. The result is `testHitAt1` (share of questions whose own passage came first, 0 to 1) and a `note` saying what changed ("Pooling changed from mean to last token after the test ...") or, when `testHitAt1` is below 0.6, "Low test score: ..." (the model is still `ready`). A model that gives no vectors or scores is `failed`.
+- **Pooling and prefixes are fixed once the test is done** (embedding only): changing them would make new vectors differ from indexed ones. To change them, delete the model and add it again.
+- Catalog models (the built-in embedding and rerank model) are listed with `source: "catalog"`, always `ready`, and can be neither changed nor removed (`400 RETRIEVAL_MODEL_NOT_SUPPORTED`). A ready model appears in the model choices of collections (`embeddingModel` with the `builtin` provider, `rerankModel`).
+
+### `GET /v1/admin/retrieval-models`
+
+`{ "models": [{ "id", "kind": "embedding"|"rerank", "source": "catalog"|"added", "dtype": "q8"|"fp32", "sizeMb", "license", "state": "downloading"|"ready"|"failed", "error", "pooling", "queryPrefix", "documentPrefix", "dimensions", "testHitAt1", "note", "createdBy", "createdAt", "usedBy": [{ "tenantId", "collectionId", "displayName", "as": "embedding"|"rerank" }] }] }`. `usedBy` covers every tenant (deleted, i.e. archived, collections do not count). `progress` is `null` except for a downloading model: `{ "phase": "downloading"|"testing", "downloadedMb", "totalMb", "step"?, "steps"? }` (in memory; `testing` with `step`/`steps` while an embedding model is tried in its candidate poolings).
+
+### `POST /v1/admin/retrieval-models/check`
+
+`{ "model": "Xenova/multilingual-e5-small", "kind": "embedding" }` → `200 { "check": { "model", "kind", "dtype", "files", "sizeMb", "license", "pipelineTag", "pooling", "queryPrefix", "documentPrefix", "suggestionsFrom", "maxLength", "warnings" } }`. For an embedding model `pooling` and the prefixes are suggestions (`suggestionsFrom`: `model files` = the repository's sentence-transformers files, `original model files` = the same files of the model it was made from (`base_model` on its card; ONNX copies often lack them), `model family` or `default`) to show before adding; the test after the download may still switch to better ones. The stored model also carries `suggestionsFrom` (`admin` when the request changed a suggested value). `409 RETRIEVAL_MODEL_EXISTS` for a catalog model, `502 MODEL_HUB_UNREACHABLE` when Hugging Face cannot be reached. Needs no action token (like the connection tests).
+
+### `POST /v1/admin/retrieval-models`
+
+`{ "model", "kind", "pooling"?: "mean"|"cls"|"last_token", "queryPrefix"?, "documentPrefix"? }` (pooling and prefixes embedding only; the check's suggestions when left out) → `202 { "model": {...} }` in state `downloading`. The server checks the hub again (the client's check is not trusted) and the free disk space (`507 NOT_ENOUGH_DISK_SPACE`); `409 RETRIEVAL_MODEL_EXISTS` when the model is in the catalog or already added. Audit: `retrieval_model_add` with `details.modelId` and `details.kind`.
+
+### `POST /v1/admin/retrieval-models/:owner/:name/retry`
+
+For a `failed` model: `202 { "model": {...} }`, downloading again. `409 RETRIEVAL_MODEL_STATE_CONFLICT` when the model is not failed, `404 RETRIEVAL_MODEL_NOT_FOUND` when it was never added. Audit: `retrieval_model_retry`.
+
+### `DELETE /v1/admin/retrieval-models/:owner/:name`
+
+`204`; the model's files are deleted from `models/`. `409 RETRIEVAL_MODEL_IN_USE` with `details.usedBy` (same shape as in the list) while any collection uses it; switch those collections to another model first. On a model that is still `downloading` it cancels the download (the loader stops and the partial files are deleted) and answers `204` too. Catalog models: `400 RETRIEVAL_MODEL_NOT_SUPPORTED`. Audit: `retrieval_model_delete`.
+
+All routes answer `503 UNAVAILABLE_MODEL` when the server runs without retrieval model support. The model id is `owner/name` as on Hugging Face, two path segments.
 
 ## Chat services and the chat choice
 
@@ -1360,6 +1420,13 @@ Rules:
 | `EMBEDDING_SERVICE_NOT_FOUND` | `404` | The embedding service does not exist for this tenant (also when a collection names an unknown `embeddingServiceId`) |
 | `EMBEDDING_SERVICE_IN_USE` | `409` | The embedding service is still used by collections (`details.collections`) |
 | `EMBEDDING_SERVICE_READ_ONLY` | `409` | The read-only `builtin` entry cannot be changed or deleted |
+| `RETRIEVAL_MODEL_NOT_SUPPORTED` | `400` | Retrieval models: not a public ONNX model on Hugging Face (private, gated, missing or no usable files), or a catalog model that cannot be changed or removed |
+| `RETRIEVAL_MODEL_NOT_FOUND` | `404` | Retry or delete of a retrieval model that was never added |
+| `RETRIEVAL_MODEL_EXISTS` | `409` | The retrieval model is in the catalog or already added (also with other upper/lower case letters) |
+| `RETRIEVAL_MODEL_IN_USE` | `409` | The retrieval model is used by collections (`details.usedBy`) |
+| `RETRIEVAL_MODEL_STATE_CONFLICT` | `409` | The retrieval model is not failed (retry) |
+| `MODEL_HUB_UNREACHABLE` | `502` | Hugging Face could not be reached while checking or adding a retrieval model |
+| `NOT_ENOUGH_DISK_SPACE` | `507` | Not enough free disk space to download the retrieval model |
 | `CHAT_SERVICE_NOT_FOUND` | `404` | The chat service does not exist for this tenant (also `PUT /chat-settings` with an unknown `serviceId`) |
 | `CHAT_SERVICE_IN_USE` | `409` | The chat service is the tenant's chat choice (`details.chatSettings`) |
 | `CHAT_MODEL_MISSING` | `422` | `PUT /chat-settings`: the chat service does not offer the model (`details.availableModels`) |

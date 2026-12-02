@@ -26,6 +26,8 @@ Who it is for:
 - **Search that shows its sources.** A question returns the closest passages with their file, their place in it (page, slide, section, or sheet and rows) and their distance, ready to pass to the language model you prefer.
 - **Optional written answers, grounded in your documents.** Connect any OpenAI-compatible chat model; answers use only the retrieved passages and say so when the documents do not contain the answer.
 - **A character for each chatbot.** Give every collection its own system prompt (role, tone, length, format, language) in its Chatbot tab, or set a default for all of them in Chat services; changes apply at once, with no re-index.
+- **Better ordering with a reranker.** Turn on a built-in multilingual reranker per collection (a switch in its Settings tab, downloaded in the background) to put the most relevant passage first; no re-index, and searches keep working while it loads. You can also add another reranker, for example one for your language, under **Retrieval models**.
+- **Your own retrieval models.** Add any embedding or reranker model from Hugging Face by its id (it is checked, downloaded in the background and tested first) and choose it for your collections; it runs on the CPU inside RAGStation, with no external service.
 - **Re-index without downtime.** A new index is built next to the active one and replaces it only when it is complete; an incremental re-index embeds only the files that changed.
 - **Ready for your app or website.** Per-collection access keys (read only, allowed websites, their own request limit) and ready-made code: a chat widget to paste into any web page, JavaScript, curl, PowerShell and Python.
 - **An admin panel for everything.** Collections, documents, index jobs, a Playground to try searches, embedding and chat services, users, settings, the audit log and system health.
@@ -301,13 +303,13 @@ The embedding model turns text into vectors; indexing and retrieval need one. Tw
 
 | Provider              | What it is                                                                      | Setup                                                                            |
 | --------------------- | ------------------------------------------------------------------------------- | -------------------------------------------------------------------------------- |
-| `builtin` (default) | `onnx-community/embeddinggemma-2-ONNX`, running inside the backend on the CPU | Nothing: downloaded (~350 MB) on the first indexing into `./models`            |
+| `builtin` (default) | `onnx-community/embeddinggemma-2-ONNX`, or any model you add under **Retrieval models**, running inside the backend on the CPU | Nothing for the default: downloaded (~350 MB) on the first indexing into `./models`            |
 | `openai-compatible` | Any OpenAI-compatible `/v1/embeddings` API: Ollama, OpenAI, LM Studio, vLLM   | An **embedding service** (base URL and, if needed, an API key) and a model |
 
 How it fits together:
 
 - **The model is chosen per collection.** Each collection stores its provider, embedding service and model, is indexed with them and is always searched with them. Different collections can use different services and models.
-- **Embedding services are connections you manage** in the admin panel (**Embedding services** in the left menu) or over the API. That list also shows the **Built-in** model (read-only, with how many collections use it); it needs no connection. Adding or changing one takes effect at once; no restart, no file to edit. You can add several (for example Ollama and OpenAI) and use them side by side.
+- **Embedding services are connections you manage** in the admin panel (**Embedding services** in the left menu) or over the API. Models that run inside RAGStation need no connection and are managed under **Retrieval models** instead (admins only, see setup 3 below). Adding or changing one takes effect at once; no restart, no file to edit. You can add several (for example Ollama and OpenAI) and use them side by side.
 - **There is no service in `.env`.** Every service is added in the panel. A new collection that names no embedding uses the built-in model; changing a service later never touches the models of existing collections.
 
 ### Common setups
@@ -326,9 +328,19 @@ POST /v1/admin/collections               {"displayName":"My docs","embeddingProv
 
 If `embeddingServiceId` is left out, the server picks the tenant's only service (several services: it asks for one, `400`; none: `422 EMBEDDING_PROVIDER_NOT_CONFIGURED`).
 
-**3. Use a cloud API**, for example OpenAI: add a service with the base URL `https://api.openai.com/v1` and your API key (`"apiKey": "sk-..."` over the API), then pick a model such as `text-embedding-3-small`. The key is stored on the server, never returned by the API and redacted from errors.
+**3. Add a model from Hugging Face** that runs inside RAGStation, for example one made for your language. In the admin panel (admins only), open **Retrieval models** (above **Embedding services**) → **Add model**, type the Hugging Face id, choose the type (embedding or reranker) and click **Check**. It shows the weights (q8 or fp32), the size, the license and any warnings; for an embedding model also the suggested pooling and prefixes, read from the model's files (or from the original model's files). Click **Add**: the model is downloaded in the background, tested on 10 questions (5 Turkish, 5 English) and, if another pooling is clearly better, tuned. When it shows **Test: N/10 found first** and **Available**, pick it in a collection's **Settings**: provider **Inside RAGStation (runs in the backend)** and the model (an embedding model needs a re-index), or, for a reranker, in the **Reranking** section (applies at once). A download can be cancelled, and a model that a collection uses cannot be removed. The same over the API (the provider value stays `builtin`):
 
-**4. Switch an existing collection to another service or model.** Open the collection, go to **Settings**, change the provider, service or model and save (API: `PATCH /v1/admin/collections/<collection-id>` with `embeddingProvider` / `embeddingServiceId` / `embeddingModel`). The collection becomes `reindex_required` and keeps answering with the old embedding until you re-index; vectors from different models are not comparable, which is why a re-index is needed.
+```text
+POST /v1/admin/retrieval-models/check   {"model":"Xenova/multilingual-e5-small","kind":"embedding"}   (reads Hugging Face; downloads nothing)
+POST /v1/admin/retrieval-models         {"model":"Xenova/multilingual-e5-small","kind":"embedding"}   -> 202, downloading; poll GET until "ready"
+POST /v1/admin/collections              {"displayName":"My docs","embeddingProvider":"builtin","embeddingModel":"Xenova/multilingual-e5-small"}
+```
+
+All the endpoints: [Retrieval models](docs/admin_api_endpoints.md#retrieval-models). The advice on the distance threshold under [Good to know](#good-to-know) applies to these models too.
+
+**4. Use a cloud API**, for example OpenAI: add a service with the base URL `https://api.openai.com/v1` and your API key (`"apiKey": "sk-..."` over the API), then pick a model such as `text-embedding-3-small`. The key is stored on the server, never returned by the API and redacted from errors.
+
+**5. Switch an existing collection to another service or model.** Open the collection, go to **Settings**, change the provider, service or model and save (API: `PATCH /v1/admin/collections/<collection-id>` with `embeddingProvider` / `embeddingServiceId` / `embeddingModel`). The collection becomes `reindex_required` and keeps answering with the old embedding until you re-index; vectors from different models are not comparable, which is why a re-index is needed.
 
 Changing a service's URL or key (Embedding services → Edit) takes effect at once for every collection that uses it, without a re-index. A service that collections still use cannot be deleted.
 

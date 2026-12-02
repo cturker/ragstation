@@ -3,7 +3,7 @@ import { clearNode, createEl, formatBytes } from "./dom.js";
 import { applyHelp } from "./help.js";
 import { API, elements, state } from "./state.js";
 import { applyVersionFooter } from "./updateNotice.js";
-import { syncExternalProviderOption } from "./views/editor.js";
+import { syncExternalProviderOption, syncRerankOptions } from "./views/editor.js";
 
 /**
  * Server facts from GET /v1/admin/server-info: version, upload limits, allowed values and service presets.
@@ -12,7 +12,7 @@ import { syncExternalProviderOption } from "./views/editor.js";
 
 /** Readable labels for values the API returns; an unknown value is shown as it is. */
 const PROVIDER_LABELS = {
-    builtin: "Built-in (runs in the backend, downloaded on first use)",
+    builtin: "Inside RAGStation (runs in the backend)",
     "openai-compatible": "External service (OpenAI-compatible API)",
 };
 const METRIC_LABELS = {
@@ -64,6 +64,7 @@ export function applyServerInfo() {
     rebuildSelectOptions(elements.editEmbeddingProvider, 1, info?.embeddingProviders, (value) => PROVIDER_LABELS[value] ?? value);
     rebuildSelectOptions(elements.editDistanceMetric, 1, info?.distanceMetrics, (value) => METRIC_LABELS[value] ?? value);
     syncExternalProviderOption();
+    syncRerankOptions();
     renderServicePresets();
 }
 

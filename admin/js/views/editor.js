@@ -5,7 +5,7 @@ import { clearNode, createEl, formatValidationFieldLabel, getStatusBadge, setBut
 import { API, EDIT_FIELD_IDS, elements, loadTokens, state } from "../state.js";
 import { describeChatSettings, syncChatSettingsModels } from "./chatSettings.js";
 import { loadAdminCollectionDetail, loadCollections, mergeCollectionIntoState } from "./collections.js";
-import { closeInspector, openInspector, renderCollectionValidation, setCollectionTabsEnabled, setInspectorActionsEnabled, syncSaveButtonAccess } from "./inspector.js";
+import { closeInspector, openInspector, renderCollectionValidation, renderReadinessData, setCollectionTabsEnabled, setInspectorActionsEnabled, syncSaveButtonAccess } from "./inspector.js";
 
 export function normalizeModelList(models) {
     return [...new Set(
@@ -21,6 +21,8 @@ export function emptyModelDiscovery() {
         defaultProvider: "",
         defaultModel: "",
         builtinModels: [],
+        /** Those of builtinModels an admin added (Retrieval models); the others come with RAGStation. */
+        addedModels: [],
         /** GET /v1/admin/models embeddingServices: [{ id, name, reachable, authOk, models, error }]. */
         services: [],
         /** GET /v1/admin/models chatServices: the same shape, for choosing the chat model. */
@@ -56,6 +58,12 @@ export function getModelDiscoveryFieldConfig(_kind) {
 /** The model field's suggestions: the models of the chosen provider or service (GET /v1/admin/models). */
 export function embeddingModelOptions() {
     return normalizeModelList(getModelDiscoveryFieldConfig("embedding").models);
+}
+
+/** Where a retrieval model comes from, shown after its name in the model list (external services: nothing). */
+export function embeddingModelHint(model) {
+    if (selectedEmbeddingProvider() !== "builtin" || !state.modelDiscovery.builtinModels.includes(model)) return "";
+    return state.modelDiscovery.addedModels.includes(model) ? "added in Retrieval models" : "comes with RAGStation";
 }
 
 /** Redraws the model field's suggestion list (a combobox) when it is open; its options are embeddingModelOptions(). */
@@ -127,7 +135,10 @@ export function syncModelDiscoveryPanel() {
         if (discovery.error) {
             providerText = `Model suggestions could not be loaded (${discovery.error}). You can still type a model name.`;
         } else if (provider === "builtin") {
-            providerText = `Built-in: ${discovery.builtinModels.length} model${discovery.builtinModels.length === 1 ? "" : "s"}, run inside the backend and downloaded on first use.`;
+            const added = discovery.addedModels.length;
+            const shipped = discovery.builtinModels.length - added;
+            providerText = `Inside RAGStation: ${discovery.builtinModels.length} model${discovery.builtinModels.length === 1 ? "" : "s"}, ${shipped} coming with RAGStation`
+                + (added ? `, ${added} added in Retrieval models.` : ". Add others under Retrieval models.");
         } else if (discovery.services.length === 0) {
             providerText = EXTERNAL_EMBEDDING_SETUP_HINT;
         } else if (!service) {
@@ -403,6 +414,7 @@ export async function loadModelDiscovery() {
             defaultProvider: typeof data?.default?.provider === "string" ? data.default.provider : "",
             defaultModel: typeof data?.default?.model === "string" ? data.default.model : "",
             builtinModels: normalizeModelList(data?.providers?.builtin?.models),
+            addedModels: normalizeModelList(data?.providers?.builtin?.addedModels),
             services: normalizeServiceModels(data?.embeddingServices),
             chatServices: normalizeServiceModels(data?.chatServices),
             defaultServiceId: typeof data?.defaultEmbeddingServiceId === "string" ? data.defaultEmbeddingServiceId : null,
@@ -440,10 +452,118 @@ export function clearEditorForm() {
         }
     });
     elements.editId.value = "";
+    syncRerankFields(null);
 
     syncModelDiscoveryPanel();
     syncConfigDefaultsPanel();
     syncUnsavedNote();
+}
+
+const RERANK_STATE_LABELS = {
+    not_downloaded: "Not downloaded",
+    downloading: "Downloading",
+    loading: "Loading",
+    ready: "Available",
+    failed: "Unavailable",
+};
+
+function rerankModelLabel(model) {
+    const from = model.source === "added" ? "added in Retrieval models" : "comes with RAGStation";
+    return Number.isFinite(model.approxDownloadMb) ? `${model.id} (${from}, ~${model.approxDownloadMb} MB)` : `${model.id} (${from})`;
+}
+
+/** Options and limits of the reranking fields, from server-info (reranking); the panel keeps no list of models. */
+export function syncRerankOptions() {
+    const select = elements.editRerankModel;
+    if (!select) return;
+    const reranking = state.serverInfo?.reranking;
+    const current = select.value || select.dataset.value || "";
+    while (select.options.length > 1) select.remove(1);
+    for (const model of Array.isArray(reranking?.models) ? reranking.models : []) {
+        const option = document.createElement("option");
+        option.value = model.id;
+        option.textContent = rerankModelLabel(model);
+        select.appendChild(option);
+    }
+    if ([...select.options].some((option) => option.value === current)) select.value = current;
+    const candidates = elements.editRerankCandidates;
+    if (candidates && reranking) {
+        if (Number.isFinite(reranking.minCandidates)) candidates.min = String(reranking.minCandidates);
+        if (Number.isFinite(reranking.maxCandidates)) candidates.max = String(reranking.maxCandidates);
+        candidates.placeholder = Number.isFinite(reranking.defaultCandidates) ? `Default: ${reranking.defaultCandidates}` : "";
+    }
+}
+
+/** Fills the reranking fields from a collection (null: an empty form) and shows the state of its model. */
+export function syncRerankFields(collection) {
+    const select = elements.editRerankModel;
+    if (!select) return;
+    const model = collection?.rerankModel || "";
+    select.dataset.value = model;
+    syncRerankOptions();
+    // A model this server does not list any more must still show, so that saving does not silently turn it off.
+    if (model && ![...select.options].some((option) => option.value === model)) {
+        const option = document.createElement("option");
+        option.value = model;
+        option.textContent = model;
+        select.appendChild(option);
+    }
+    select.value = model;
+    if (elements.editRerankCandidates) elements.editRerankCandidates.value = collection?.rerankCandidates ?? "";
+    if (elements.editRerankMinScore) elements.editRerankMinScore.value = collection?.rerankMinScore ?? "";
+    renderRerankStatus(collection);
+}
+
+/** While the reranker downloads or loads, the status line asks the server again every few seconds. */
+const RERANK_STATUS_POLL_MS = 5000;
+let rerankStatusTimer = null;
+
+function renderRerankStatus(collection) {
+    clearTimeout(rerankStatusTimer);
+    rerankStatusTimer = null;
+    if (!elements.editRerankStatus) return;
+    const modelState = collection?.rerankModelState;
+    if (!collection?.rerankModel || !modelState) {
+        clearNode(elements.editRerankStatus);
+        elements.editRerankStatus.classList.add("hidden");
+        return;
+    }
+    const size = state.serverInfo?.reranking?.models?.find((model) => model.id === collection.rerankModel)?.approxDownloadMb;
+    const label = RERANK_STATE_LABELS[modelState.state] ?? modelState.state;
+    // The same box as the embedding model's: what it means on the left, the "Available" badge on the right.
+    const tone = modelState.state === "ready" ? "bg-emerald-100 text-emerald-700"
+        : modelState.state === "failed" ? "bg-red-100 text-red-700" : "bg-amber-100 text-amber-700";
+    const badge = createEl("span", `shrink-0 rounded-full px-2 py-1 text-[11px] font-bold uppercase tracking-wider ${tone}`, label);
+    let text = "";
+    if (modelState.state === "ready") {
+        const added = state.serverInfo?.reranking?.models?.find((model) => model.id === collection.rerankModel)?.source === "added";
+        text = `Runs inside RAGStation, ${added ? "added in Retrieval models" : "comes with RAGStation"}. Searches of this collection are reranked.`;
+    }
+    if (modelState.state === "downloading" && Number.isFinite(size)) text = `~${size} MB. `;
+    if (modelState.state === "downloading" || modelState.state === "loading") text += "Searches work in the usual order until it is ready.";
+    if (modelState.state === "not_downloaded") text = "It downloads when the collection is saved.";
+    if (modelState.state === "failed" && modelState.error) text = modelState.error;
+    clearNode(elements.editRerankStatus);
+    elements.editRerankStatus.classList.remove("hidden");
+    elements.editRerankStatus.append(createEl("p", "text-xs text-slate-600", text), badge);
+    if (modelState.state === "downloading" || modelState.state === "loading") {
+        rerankStatusTimer = setTimeout(() => void refreshRerankStatus(collection.id, collection.rerankModel), RERANK_STATUS_POLL_MS);
+    }
+}
+
+async function refreshRerankStatus(collectionId, rerankModel) {
+    // Only while the same collection is open and its saved reranker is unchanged.
+    const stillOpen = () => state.selectedCollection?.id === collectionId && !elements.inspectorOverlay?.classList.contains("hidden");
+    if (!stillOpen()) return;
+    try {
+        const refreshed = await loadAdminCollectionDetail(collectionId);
+        if (!stillOpen() || refreshed.rerankModel !== rerankModel) return;
+        state.selectedCollection = { ...state.selectedCollection, rerankModelState: refreshed.rerankModelState };
+        if (state.selectedReadiness) renderReadinessData(state.selectedReadiness);
+        renderRerankStatus(refreshed);
+    } catch {
+        // A failed check is retried with the next render; the line keeps its last text.
+    }
 }
 
 export function fieldValueFromCollection(collection, field) {
@@ -472,6 +592,7 @@ export function setupEditorTab(collection) {
     elements.editChunkOverlap.value = collection.chunkOverlap ?? "";
     elements.editRetrievalK.value = collection.retrievalK ?? "";
     elements.editRetrievalDistanceThreshold.value = collection.retrievalDistanceThreshold ?? "";
+    syncRerankFields(collection);
     if (elements.editEmbeddingProvider) {
         elements.editEmbeddingProvider.value = collection.embeddingProvider || "";
         elements.editEmbeddingProvider.dataset.value = collection.embeddingProvider || "";
@@ -514,6 +635,9 @@ export function readEditorValues() {
         chunkOverlap: readOptionalInteger(EDIT_FIELD_IDS.chunkOverlap),
         retrievalK: readOptionalInteger(EDIT_FIELD_IDS.retrievalK),
         retrievalDistanceThreshold: readOptionalNumber(EDIT_FIELD_IDS.retrievalDistanceThreshold),
+        rerankModel: readTrimmed(EDIT_FIELD_IDS.rerankModel),
+        rerankCandidates: readOptionalInteger(EDIT_FIELD_IDS.rerankCandidates),
+        rerankMinScore: readOptionalNumber(EDIT_FIELD_IDS.rerankMinScore),
         embeddingProvider: readTrimmed(EDIT_FIELD_IDS.embeddingProvider),
         embeddingServiceId: readTrimmed(EDIT_FIELD_IDS.embeddingServiceId),
         embeddingModel: readTrimmed(EDIT_FIELD_IDS.embeddingModel),
@@ -527,7 +651,7 @@ export function readEditorValues() {
 export function validateCollectionForm(mode) {
     const values = readEditorValues();
     const errors = [];
-    for (const field of ["chunkSize", "chunkOverlap", "retrievalK", "retrievalDistanceThreshold"]) {
+    for (const field of ["chunkSize", "chunkOverlap", "retrievalK", "retrievalDistanceThreshold", "rerankCandidates", "rerankMinScore"]) {
         if (Number.isNaN(values[field])) errors.push(`${formatValidationFieldLabel(field)} must be a number.`);
     }
     return errors;
@@ -553,6 +677,9 @@ export function buildCollectionPayload(mode) {
         addIfNumber(payload, "chunkOverlap", values.chunkOverlap);
         addIfNumber(payload, "retrievalK", values.retrievalK);
         addIfNumber(payload, "retrievalDistanceThreshold", values.retrievalDistanceThreshold);
+        addIfText(payload, "rerankModel", values.rerankModel);
+        addIfNumber(payload, "rerankCandidates", values.rerankCandidates);
+        addIfNumber(payload, "rerankMinScore", values.rerankMinScore);
         addIfText(payload, "embeddingProvider", values.embeddingProvider);
         addIfText(payload, "embeddingModel", values.embeddingModel);
         if (selectedEmbeddingProvider() === "openai-compatible") addIfText(payload, "embeddingServiceId", values.embeddingServiceId);
@@ -579,6 +706,13 @@ export function buildCollectionPayload(mode) {
 
     ["chunkSize", "chunkOverlap", "retrievalK", "retrievalDistanceThreshold"].forEach((key) => {
         if (values[key] !== undefined && Number.isFinite(values[key]) && values[key] !== initial[key]) payload[key] = values[key];
+    });
+
+    // Reranking can be switched off or reset to its default: an emptied field is sent as null.
+    if (values.rerankModel !== (initial.rerankModel ?? "")) payload.rerankModel = values.rerankModel || null;
+    ["rerankCandidates", "rerankMinScore"].forEach((key) => {
+        if (Number.isNaN(values[key]) || values[key] === initial[key]) return;
+        payload[key] = values[key] ?? null;
     });
 
     return payload;
@@ -684,9 +818,9 @@ export async function saveCollection() {
     }
 }
 
-/** A provider value from the API in words ("builtin" -> "Built-in"). */
+/** A provider value from the API in words ("builtin" -> "Inside RAGStation"). */
 export function providerName(provider) {
-    if (provider === "builtin") return "Built-in";
+    if (provider === "builtin") return "Inside RAGStation";
     if (provider === "openai-compatible") return "External service";
     return provider || "-";
 }

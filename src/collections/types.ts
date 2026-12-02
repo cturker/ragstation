@@ -1,5 +1,6 @@
 import type { DistanceMetric } from "../config.js";
 import type { EmbeddingProvider } from "../embeddings/models.js";
+import type { LocalModelStore } from "../localModels/types.js";
 import type { OperationalLogEvent, OperationalLogStatus } from "../observability/logger.js";
 
 export type RequestContext = {
@@ -126,6 +127,14 @@ export type RagCollection = {
    * default, else the built-in prompt (systemPrompts.ts). Never part of the public /v1/rag DTO.
    */
   systemPrompt?: string;
+  /**
+   * Optional reranker (query time only, never a re-index): a built-in rerank model id; absent = off.
+   * rerankCandidates: passages reranked per search (absent = DEFAULT_RERANK_CANDIDATES);
+   * rerankMinScore: 0..1, passages scoring lower are dropped (absent = no filter).
+   */
+  rerankModel?: string;
+  rerankCandidates?: number;
+  rerankMinScore?: number;
   /** Embedding the active index was built with; queries must use it. */
   activeEmbeddingProvider?: EmbeddingProvider;
   activeEmbeddingModel?: string;
@@ -303,6 +312,9 @@ export type CreateCollectionInput = {
   retrievalK: number;
   retrievalDistanceThreshold: number;
   systemPrompt?: string;
+  rerankModel?: string | null;
+  rerankCandidates?: number | null;
+  rerankMinScore?: number | null;
 };
 
 export type UpdateCollectionPatch = {
@@ -320,6 +332,10 @@ export type UpdateCollectionPatch = {
   retrievalDistanceThreshold?: RagCollection["retrievalDistanceThreshold"];
   /** null: back to the default (the tenant's, else the built-in one). */
   systemPrompt?: RagCollection["systemPrompt"] | null;
+  /** null: reranker off / back to the default. */
+  rerankModel?: RagCollection["rerankModel"] | null;
+  rerankCandidates?: RagCollection["rerankCandidates"] | null;
+  rerankMinScore?: RagCollection["rerankMinScore"] | null;
   activeEmbeddingProvider?: RagCollection["activeEmbeddingProvider"] | null;
   activeEmbeddingModel?: RagCollection["activeEmbeddingModel"] | null;
   activeEmbeddingServiceId?: RagCollection["activeEmbeddingServiceId"] | null;
@@ -493,7 +509,8 @@ export type AccessKey = {
 export type CreateAccessKeyInput = { name: string; allowedOrigins: string[]; maxRequestsPerMinute: number };
 export type UpdateAccessKeyPatch = { name?: string; allowedOrigins?: string[]; maxRequestsPerMinute?: number };
 
-export interface CollectionRegistry {
+/** The local-model methods are optional here so test doubles can leave them out; the SQLite registry has them all. */
+export interface CollectionRegistry extends Partial<LocalModelStore> {
   listVisibleCollections(context: RequestContext): Promise<RagCollection[]>;
   /** Every collection ever created, across tenants and including archived (deleted) ones. */
   countAllCollections(): Promise<number>;
@@ -600,6 +617,8 @@ export interface CollectionRegistry {
   listDuePhysicalCollectionsForCleanup(nowIso: string, limit: number): Promise<PhysicalCollectionRecord[]>;
   deleteCollection(context: RequestContext, collectionId: string): Promise<string[]>;
   collectionExists(collectionId: string): Promise<boolean>;
+  /** Distinct rerank models of all tenants' live collections (to start them at server start). */
+  listRerankModelsInUse?(): string[];
 
   close?(): void;
 }
