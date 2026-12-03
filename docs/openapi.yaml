@@ -3034,6 +3034,19 @@ components:
               type: integer
             maxCandidates:
               type: integer
+        hybridSearch:
+          type: object
+          description: >-
+            The limits of keywordWeight, for forms to show. See the collection fields hybridSearch and keywordWeight.
+          required: [defaultKeywordWeight, minKeywordWeight, maxKeywordWeight]
+          properties:
+            defaultKeywordWeight:
+              type: number
+              description: Used when a collection's keywordWeight is null.
+            minKeywordWeight:
+              type: number
+            maxKeywordWeight:
+              type: number
         builtinThreads:
           type: integer
           description: >-
@@ -4012,6 +4025,12 @@ components:
           description: >-
             Relevance to the question as scored by the collection's reranker (1 = best). Only on passages the reranker
             scored (see rerank.applied); the passages are ordered by it.
+        keywordRank:
+          type: integer
+          minimum: 1
+          description: >-
+            Only when the collection has hybrid search and the passage was among the passages the keyword search found:
+            its place in the keyword ranking (1 = best keyword match).
         content:
           type: string
         pageNumber:
@@ -4084,8 +4103,8 @@ components:
           minimum: 0
           description: >-
             Passages that would have been in the result (within the first `k`, or within the reranker's
-            candidate pool when the collection has a reranker) but were farther than the distance threshold.
-            Repeated texts are not counted. 0 means the threshold removed nothing.
+            candidate pool when the collection has a reranker) but were farther than the distance threshold. With hybrid search
+            "would have been in the result" is in fused order. Repeated texts are not counted. 0 means the threshold removed nothing.
         nearestLeftOutDistance:
           type: number
           description: >-
@@ -4114,13 +4133,15 @@ components:
           description: openai-compatible only; the embedding service used for the query embedding.
         rerank:
           $ref: "#/components/schemas/RerankInfo"
+        keyword:
+          $ref: "#/components/schemas/KeywordInfo"
         timings:
           $ref: "#/components/schemas/RetrievalTimings"
     RerankInfo:
       type: object
       description: >-
         Only when the collection has a reranker. When it could not run, the search did not fail: the passages are in
-        vector order and applied is false with a reason.
+        vector order (fused order with hybrid search) and applied is false with a reason.
       required: [model, applied, candidates]
       properties:
         model:
@@ -4137,6 +4158,32 @@ components:
         candidates:
           type: integer
           description: How many passages were (or would have been) scored.
+    KeywordInfo:
+      type: object
+      description: >-
+        Only when the collection has hybrid search. When the keyword search could not run, the search did not fail: the
+        passages come from the vector search alone (then the reranker, if any) and applied is false with a reason.
+      required: [applied, matches, weight]
+      properties:
+        applied:
+          type: boolean
+          description: True when the keyword ranking was merged with the vector ranking.
+        reason:
+          type: string
+          enum: [keyword_index_missing, no_terms, failed]
+          description: >-
+            Only when applied is false. keyword_index_missing: the active index has no keyword index, for example
+            because it was built before hybrid search (a re-index builds it); no_terms: the question had no word of 2 or more letters or digits; failed: the keyword
+            search raised an error (the search went on with vectors only; the error is logged).
+        matches:
+          type: integer
+          minimum: 0
+          description: >-
+            Passages the keyword search found, before the two rankings were merged. It fetches at most as many
+            candidates as the vector search, so this is not the number of all matching passages. 0 when applied is false.
+        weight:
+          type: number
+          description: The effective keywordWeight of the collection (1 when it is null).
     RetrievalTimings:
       type: object
       description: >-
@@ -4153,7 +4200,7 @@ components:
           type: integer
         searchMs:
           type: integer
-          description: The vector search in Chroma.
+          description: The vector search in Chroma, and the keyword search when the collection has hybrid search.
         rerankMs:
           type: integer
           description: Scoring the passages with the reranker. Only when the collection has a reranker.
@@ -4391,8 +4438,8 @@ components:
           minimum: 0
           description: >-
             Passages that would have been in the result (within the first `k`, or within the reranker's
-            candidate pool when the collection has a reranker) but were farther than the distance threshold.
-            Repeated texts are not counted. 0 means the threshold removed nothing.
+            candidate pool when the collection has a reranker) but were farther than the distance threshold. With hybrid search
+            "would have been in the result" is in fused order. Repeated texts are not counted. 0 means the threshold removed nothing.
         nearestLeftOutDistance:
           type: number
           description: >-
@@ -4413,6 +4460,8 @@ components:
           type: [string, "null"]
         rerank:
           $ref: "#/components/schemas/RerankInfo"
+        keyword:
+          $ref: "#/components/schemas/KeywordInfo"
         timings:
           $ref: "#/components/schemas/QueryTimings"
     CreateCollectionRequest:
@@ -4460,6 +4509,18 @@ components:
           description: >-
             Passages scoring lower are left out; null = no filter. If none is left the search finds nothing, as when
             the distance threshold removes everything.
+        hybridSearch:
+          type: boolean
+          description: >-
+            Keyword search next to the vector search, merged by weighted Reciprocal Rank Fusion. Create: omitted = the
+            server setting hybridSearch (New collections). Applies at once, never needs a re-index.
+        keywordWeight:
+          type: [number, "null"]
+          minimum: 0.1
+          maximum: 10
+          description: >-
+            How much the keyword ranking counts against the vector ranking; null = 1 (as much). Higher = keyword matches
+            count more. Out of range is 400 INVALID_REQUEST_BODY. Applies at once.
         embeddingProvider:
           allOf:
             - $ref: "#/components/schemas/EmbeddingProvider"
@@ -4546,6 +4607,18 @@ components:
           description: >-
             Passages scoring lower are left out; null = no filter. If none is left the search finds nothing, as when
             the distance threshold removes everything.
+        hybridSearch:
+          type: boolean
+          description: >-
+            Keyword search next to the vector search, merged by weighted Reciprocal Rank Fusion. Create: omitted = the
+            server setting hybridSearch (New collections). Applies at once, never needs a re-index.
+        keywordWeight:
+          type: [number, "null"]
+          minimum: 0.1
+          maximum: 10
+          description: >-
+            How much the keyword ranking counts against the vector ranking; null = 1 (as much). Higher = keyword matches
+            count more. Out of range is 400 INVALID_REQUEST_BODY. Applies at once.
         embeddingProvider:
           allOf:
             - $ref: "#/components/schemas/EmbeddingProvider"
@@ -4611,6 +4684,7 @@ components:
         - chunkOverlap
         - retrievalK
         - retrievalDistanceThreshold
+        - hybridSearch
         - createdBy
         - createdAt
         - updatedAt
@@ -4680,6 +4754,18 @@ components:
           description: >-
             Passages scoring lower are left out; null = no filter. If none is left the search finds nothing, as when
             the distance threshold removes everything.
+        hybridSearch:
+          type: boolean
+          description: >-
+            Keyword search next to the vector search, merged by weighted Reciprocal Rank Fusion. Create: omitted = the
+            server setting hybridSearch (New collections). Applies at once, never needs a re-index.
+        keywordWeight:
+          type: [number, "null"]
+          minimum: 0.1
+          maximum: 10
+          description: >-
+            How much the keyword ranking counts against the vector ranking; null = 1 (as much). Higher = keyword matches
+            count more. Out of range is 400 INVALID_REQUEST_BODY. Applies at once.
         rerankModelState:
           type: object
           description: Admin routes only, and only when rerankModel is set.
@@ -4691,6 +4777,13 @@ components:
             error:
               type: string
               description: Only when state is failed.
+        keywordIndex:
+          type: string
+          enum: [ready, missing]
+          description: >-
+            Admin routes only, and only when the collection has an active index (also while hybridSearch is false, so a
+            form can tell whether switching it on works at once). Whether the active index has a keyword index; missing: searches use vectors only (keyword.reason keyword_index_missing)
+            until the next re-index. It does not change indexState.
         systemPrompt:
           type: string
           description: The collection's own system prompt. Absent when it follows the default. Admin routes only; the public API never returns it.
@@ -4800,7 +4893,7 @@ components:
       properties:
         collectionDefaults:
           type: object
-          required: [distanceMetric, chunkSize, chunkOverlap, retrievalK, retrievalDistanceThreshold]
+          required: [distanceMetric, chunkSize, chunkOverlap, retrievalK, retrievalDistanceThreshold, hybridSearch]
           properties:
             distanceMetric:
               $ref: "#/components/schemas/DistanceMetric"
@@ -4812,6 +4905,8 @@ components:
               type: integer
             retrievalDistanceThreshold:
               type: number
+            hybridSearch:
+              type: boolean
         modelDefaults:
           type: object
           description: >-
@@ -5658,6 +5753,7 @@ components:
             - retrievalK
             - retrievalDistanceThreshold
             - distanceMetric
+            - hybridSearch
             - temperature
             - maxTokens
             - maxContextTokens

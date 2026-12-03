@@ -48,7 +48,8 @@ Example response:
     "chunkSize": 500,
     "chunkOverlap": 200,
     "retrievalK": 5,
-    "retrievalDistanceThreshold": 1.2
+    "retrievalDistanceThreshold": 1.2,
+    "hybridSearch": false
   },
   "modelDefaults": {
     "embeddingProvider": "builtin",
@@ -102,6 +103,11 @@ Server facts a client needs to build its UI, so it never keeps its own copy of t
     "minCandidates": 5,
     "maxCandidates": 50
   },
+  "hybridSearch": {
+    "defaultKeywordWeight": 1,
+    "minKeywordWeight": 0.1,
+    "maxKeywordWeight": 10
+  },
   "sourceFolders": { "configured": true },
   "builtinThreads": 6
 }
@@ -112,6 +118,7 @@ Server facts a client needs to build its UI, so it never keeps its own copy of t
 - `uploads.formats` has one entry per extension in `uploads.extensions` (the example shows three): a label to show and `locations`, the source fields passages of that format carry (see [where a passage is in its file](user_api_endpoints.md#post-v1ragcollectionscollectionidretrieve)).
 - `generation.note` states the limit of answer generation, for clients to show: the LLM runs outside RAGStation.
 - `reranking` gives the limits of `rerankCandidates`. The rerankers a collection can choose are in [`GET /v1/admin/models`](#get-v1adminmodels) (`rerankModels`), because they change while a client is open. See [Reranking](#reranking).
+- `hybridSearch` gives the limits of `keywordWeight`, for forms. See [Hybrid search](#hybrid-search).
 - `sourceFolders.configured` is `true` when the machine setting `RAG_SOURCE_FOLDERS_DIR` is set (see [configuration](./configuration.md)): collections can then read a [server folder](#server-folders). A create form hides the folder choice when it is `false`.
 - `builtinThreads` is the built-in model's CPU threads (the effective number; a machine setting, `RAG_EMBEDDING_BUILTIN_THREADS`, see [configuration](./configuration.md)). The server-wide limits (queue wait, index jobs at once, requests per minute, ...) and the public API settings are in [`GET /v1/admin/settings`](#server-settings), not here.
 - `servicePresets` are starting points for `POST /v1/admin/embedding-services` and `POST /v1/admin/chat-services` (`kinds` says which fit). Their URLs assume the backend runs in Docker and the service on the same computer; outside Docker use `localhost`.
@@ -377,6 +384,7 @@ Optional:
 - `retrievalK`
 - `retrievalDistanceThreshold`
 - `rerankModel`, `rerankCandidates`, `rerankMinScore` (see [Reranking](#reranking))
+- `hybridSearch`, `keywordWeight` (see [Hybrid search](#hybrid-search))
 - `embeddingProvider`: `builtin` or `openai-compatible`
 - `embeddingServiceId`: `openai-compatible` only; the id of one of the tenant's embedding services
 - `embeddingModel`
@@ -418,6 +426,7 @@ Immediate fields:
 - `retrievalK`
 - `retrievalDistanceThreshold`
 - `rerankModel`, `rerankCandidates`, `rerankMinScore` (see [Reranking](#reranking); never touch the index)
+- `hybridSearch`, `keywordWeight` (see [Hybrid search](#hybrid-search); never touch the index)
 - `systemPrompt` (see [The system prompt of answers](#the-system-prompt-of-answers); it never touches the index)
 
 Reindex-bound fields:
@@ -446,8 +455,21 @@ A collection can rerank its search results with a built-in cross-encoder model: 
 
 - The model is downloaded into the model cache (`RAG_EMBEDDING_CACHE_DIR`, `models/`) in the background as soon as a collection turns it on (about 303 MB for the one model, `Horizon-Labs/multilingual-reranker-small`, multilingual, Apache-2.0); it is not part of the Docker image. At server start, models used by a collection and already downloaded are loaded.
 - Admin responses for a collection with `rerankModel` set include `rerankModelState`: `{ "state": "not_downloaded" | "downloading" | "loading" | "ready" | "failed", "error"?: string }`.
-- Until the model is `ready`, searches keep working: the passages come back in vector order and the response says `rerank.applied: false` with a `reason` (see [user_api_endpoints.md](./user_api_endpoints.md#reranking)).
+- Until the model is `ready`, searches keep working: the passages come back in vector order (fused order with [hybrid search](#hybrid-search)) and the response says `rerank.applied: false` with a `reason` (see [user_api_endpoints.md](./user_api_endpoints.md#reranking)).
 - How a reranked search runs and how much it costs under load: [concurrency.md](./concurrency.md#reranking).
+
+## Hybrid search
+
+A collection can search by keywords as well as by meaning. Next to the vector search in Chroma, every index also gets a keyword index (SQLite FTS5, BM25 ranking), built while indexing. When a collection has hybrid search on, a search runs both and merges the two rankings (weighted Reciprocal Rank Fusion, constant 60). It helps when questions contain exact terms: product codes, article numbers, names, abbreviations. Both fields are optional on create and `PATCH`, apply at once and never need a re-index:
+
+| Field | Meaning |
+| --- | --- |
+| `hybridSearch` | `true` or `false`. Left out on create = the setting `hybridSearch` (group *New collections*; also `GET /v1/admin/config/defaults` `collectionDefaults.hybridSearch`). |
+| `keywordWeight` | 0.1-10; `null` = 1 (the keyword ranking counts as much as the vector ranking). Higher = keyword matches count more. Outside the range is `400 INVALID_REQUEST_BODY`. The limits are in `GET /v1/admin/server-info` `hybridSearch`. |
+
+- Admin responses for a collection with an active index include `keywordIndex`: `"ready"` or `"missing"`, also while `hybridSearch` is `false`, so a form can tell whether switching it on works at once. A `missing` keyword index does not change `indexState`. An index without a keyword index (`missing`, for example one built before this version): searches then run on vectors only and the response says so (`keyword.applied: false`, `reason: keyword_index_missing`) until the next re-index. An incremental re-index builds it without embedding anything again, so it is cheap.
+- Switching hybrid search on or off, or changing `keywordWeight`, never needs a re-index; only a `missing` keyword index does. The keyword index is built for every index, also while hybrid search is off, so switching it on works at once. `keywordWeight` can be set while hybrid search is off; it is kept.
+- How a hybrid search runs, how words are matched and what the response carries: [user_api_endpoints.md](./user_api_endpoints.md#hybrid-search).
 
 ## Live Read Model vs Desired Model
 
@@ -694,6 +716,7 @@ Example response:
         "sourceCount": 3,
         "topDistance": 0.41,
         "rerank": { "model": "Horizon-Labs/multilingual-reranker-small", "applied": true, "candidates": 10 },
+        "keyword": { "applied": true, "matches": 12 },
         "answered": true,
         "chatServiceId": "chat_1",
         "chatModel": "llama3.1",
@@ -726,6 +749,7 @@ Notes:
 
 - `timings`, `k`, `retrievedCount`, `sourceCount`, `topDistance`, `topRerankScore`, `stream`.
 - `rerank`: `{ model, applied, reason, candidates, error? }`.
+- `keyword`: `{ applied, reason?, matches }`, only for a collection with hybrid search.
 - `answered`: `true`, or `false` when the documents did not hold the answer. Such a row is `succeeded` with no `errorCode`: the request worked and nothing was made up. The client still got `422`; the code is in `noAnswerReason` (`NO_RELEVANT_CONTEXT` or `ANSWER_NOT_IN_RETRIEVED_CONTEXT`).
 - `chatServiceId`, `chatModel`, and `tokens` (`{ input, output, total }`) when the model's usage report gives them.
 - On a failure: `cause`, `stage` and `waitedMs`. The row's `message` is the error the client got (left out for `INTERNAL_ERROR`).
@@ -744,7 +768,7 @@ Notes:
 **Changes record values, never secrets.** Update rows say what changed and from what to what; lists, objects and secrets are never written as values:
 
 - `settings_update`: `details.changedSettings` (the keys) and `details.changes` (`{ key: { from, to } }`, effective values; a reset records the default; a value saved unchanged is not listed).
-- `collection_update`: `details.changedFields` and `details.changes` with from/to for the short fields (`displayName`, embedding provider, model and service, `distanceMetric`, `chunkSize`, `chunkOverlap`, `retrievalK`, `retrievalDistanceThreshold`, the rerank fields). `description` and `systemPrompt` are only listed as changed; no `sourceFolder` values.
+- `collection_update`: `details.changedFields` and `details.changes` with from/to for the short fields (`displayName`, embedding provider, model and service, `distanceMetric`, `chunkSize`, `chunkOverlap`, `retrievalK`, `retrievalDistanceThreshold`, the rerank fields, `hybridSearch`, `keywordWeight`). `description` and `systemPrompt` are only listed as changed; no `sourceFolder` values.
 - `embedding_service_update` and `chat_service_update`: `changedFields` and `changes` for `displayName`, `baseUrl` (without user, password, query or fragment) and `maxParallelRequests`. The API key is only listed as `changed` or `removed`.
 - `chat_settings_update`: `changedFields` and from/to of `{ serviceId, model }`. `chat_system_prompt_update`: only that it changed.
 
@@ -1101,7 +1125,7 @@ Restores the built-in prompt as the default → `200`, the same shape as GET (`s
 Upload, list, replace and delete the documents of a collection. Every collection's uploaded documents live in its own folder, `data/collections/<collection id>` (a collection can instead read a [server folder](#server-folders), read-only). The admin panel's Documents tab uses exactly these endpoints.
 
 - After an upload (new or replaced document), the collection's `indexState` becomes `reindex_required` with `documentsChanged: true` until the next successful reindex (`POST /v1/admin/collections/:collectionId/reindex`). Until then, searches use the previous content.
-- A delete takes effect in search right away: the document's chunks are removed from the active index, so no reindex is needed (and the last document of a collection can be removed too).
+- A delete takes effect in search right away: the document's chunks are removed from the active index (vector and keyword index), so no reindex is needed (and the last document of a collection can be removed too).
 
 Rules for every upload and delete:
 
