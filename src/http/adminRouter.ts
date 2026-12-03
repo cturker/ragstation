@@ -953,14 +953,9 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
         // Whether collections can read a server folder (RAG_SOURCE_FOLDERS_DIR); the paths stay on the server.
         sourceFolders: { configured: runtimeConfig.sourceFoldersDir !== null },
         builtinThreads: runtimeConfig.embedding.builtinThreads,
-        // Built-in rerank models and the allowed range of passages scored per search (collection settings).
+        // The allowed range of passages scored per search (collection settings). The models a collection can choose
+        // change when an admin adds one under Retrieval models, so they are in GET /v1/admin/models (rerankModels).
         reranking: {
-          // source: "catalog" comes with RAGStation, "added" was added under Retrieval models.
-          models: builtinRerankModelIds().map((id) => ({
-            id,
-            approxDownloadMb: getBuiltinRerankModelSpec(id)?.approxDownloadMb ?? null,
-            source: isCatalogRerankModel(id) ? "catalog" : "added",
-          })),
           defaultCandidates: DEFAULT_RERANK_CANDIDATES,
           minCandidates: MIN_RERANK_CANDIDATES,
           maxCandidates: MAX_RERANK_CANDIDATES,
@@ -1061,7 +1056,14 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
         // The service a new openai-compatible collection gets without embeddingServiceId (null: the client must choose).
         deps.registry ? defaultEmbeddingServiceId(context) : Promise.resolve(null),
       ]);
-      res.json({ ...catalog, defaultEmbeddingServiceId: defaultServiceId, chatServices });
+      // The rerankers a collection can choose (rerankModel): the catalog, then the ready models added under Retrieval
+      // models. Here and not in server-info, because an added model becomes ready while the panel is open.
+      const rerankModels = builtinRerankModelIds().map((id) => ({
+        id,
+        approxDownloadMb: getBuiltinRerankModelSpec(id)?.approxDownloadMb ?? null,
+        source: isCatalogRerankModel(id) ? "catalog" : "added",
+      }));
+      res.json({ ...catalog, defaultEmbeddingServiceId: defaultServiceId, chatServices, rerankModels });
     } catch (error) {
       next(error);
     }

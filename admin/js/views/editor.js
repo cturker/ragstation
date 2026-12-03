@@ -30,6 +30,8 @@ export function emptyModelDiscovery() {
         chatServices: [],
         /** GET /v1/admin/models defaultEmbeddingServiceId: what the server picks when none is sent (null: it asks). */
         defaultServiceId: null,
+        /** GET /v1/admin/models rerankModels: [{ id, approxDownloadMb, source }], the rerankers a collection can choose. */
+        rerankModels: [],
     };
 }
 
@@ -419,6 +421,7 @@ export async function loadModelDiscovery() {
             services: normalizeServiceModels(data?.embeddingServices),
             chatServices: normalizeServiceModels(data?.chatServices),
             defaultServiceId: typeof data?.defaultEmbeddingServiceId === "string" ? data.defaultEmbeddingServiceId : null,
+            rerankModels: (Array.isArray(data?.rerankModels) ? data.rerankModels : []).filter((model) => typeof model?.id === "string"),
         };
     } catch (error) {
         if (token !== loadTokens.modelDiscovery) return;
@@ -428,6 +431,10 @@ export async function loadModelDiscovery() {
     if (token === loadTokens.modelDiscovery) {
         syncModelDiscoveryPanel();
         syncChatSettingsModels();
+        syncRerankOptions();
+        // The status line names the model's size and source, which come with the list.
+        const open = state.selectedCollection;
+        if (open && elements.editId?.value === open.id) renderRerankStatus(open);
     }
 }
 
@@ -474,20 +481,36 @@ function rerankModelLabel(model) {
     return Number.isFinite(model.approxDownloadMb) ? `${model.id} (${from}, ~${model.approxDownloadMb} MB)` : `${model.id} (${from})`;
 }
 
-/** Options and limits of the reranking fields, from server-info (reranking); the panel keeps no list of models. */
+function findRerankModel(id) {
+    return state.modelDiscovery.rerankModels.find((model) => model.id === id);
+}
+
+/**
+ * Options and limits of the reranking fields: the models from GET /v1/admin/models (rerankModels, loaded again each
+ * time the editor opens, so a model added under Retrieval models shows without a page reload), the limits from
+ * server-info (reranking). The panel keeps no list of models.
+ */
 export function syncRerankOptions() {
     const select = elements.editRerankModel;
     if (!select) return;
     const reranking = state.serverInfo?.reranking;
-    const current = select.value || select.dataset.value || "";
+    // The chosen model (set when the form is filled and on every change); "" = off.
+    const current = select.dataset.value ?? select.value ?? "";
     while (select.options.length > 1) select.remove(1);
-    for (const model of Array.isArray(reranking?.models) ? reranking.models : []) {
+    for (const model of state.modelDiscovery.rerankModels) {
         const option = document.createElement("option");
         option.value = model.id;
         option.textContent = rerankModelLabel(model);
         select.appendChild(option);
     }
-    if ([...select.options].some((option) => option.value === current)) select.value = current;
+    // A model this server does not list (any more, or not yet loaded) must still show, so that saving does not silently turn it off.
+    if (current && ![...select.options].some((option) => option.value === current)) {
+        const option = document.createElement("option");
+        option.value = current;
+        option.textContent = current;
+        select.appendChild(option);
+    }
+    select.value = current;
     const candidates = elements.editRerankCandidates;
     if (candidates && reranking) {
         if (Number.isFinite(reranking.minCandidates)) candidates.min = String(reranking.minCandidates);
@@ -502,15 +525,8 @@ export function syncRerankFields(collection) {
     if (!select) return;
     const model = collection?.rerankModel || "";
     select.dataset.value = model;
-    syncRerankOptions();
-    // A model this server does not list any more must still show, so that saving does not silently turn it off.
-    if (model && ![...select.options].some((option) => option.value === model)) {
-        const option = document.createElement("option");
-        option.value = model;
-        option.textContent = model;
-        select.appendChild(option);
-    }
     select.value = model;
+    syncRerankOptions();
     if (elements.editRerankCandidates) elements.editRerankCandidates.value = collection?.rerankCandidates ?? "";
     if (elements.editRerankMinScore) elements.editRerankMinScore.value = collection?.rerankMinScore ?? "";
     renderRerankStatus(collection);
@@ -530,7 +546,7 @@ function renderRerankStatus(collection) {
         elements.editRerankStatus.classList.add("hidden");
         return;
     }
-    const size = state.serverInfo?.reranking?.models?.find((model) => model.id === collection.rerankModel)?.approxDownloadMb;
+    const size = findRerankModel(collection.rerankModel)?.approxDownloadMb;
     const label = RERANK_STATE_LABELS[modelState.state] ?? modelState.state;
     // The same box as the embedding model's: what it means on the left, the "Available" badge on the right.
     const tone = modelState.state === "ready" ? "bg-emerald-100 text-emerald-700"
@@ -538,7 +554,7 @@ function renderRerankStatus(collection) {
     const badge = createEl("span", `shrink-0 rounded-full px-2 py-1 text-[11px] font-bold uppercase tracking-wider ${tone}`, label);
     let text = "";
     if (modelState.state === "ready") {
-        const added = state.serverInfo?.reranking?.models?.find((model) => model.id === collection.rerankModel)?.source === "added";
+        const added = findRerankModel(collection.rerankModel)?.source === "added";
         text = `Runs inside RAGStation, ${added ? "added in Retrieval models" : "comes with RAGStation"}. Searches of this collection are reranked.`;
     }
     if (modelState.state === "downloading" && Number.isFinite(size)) text = `~${size} MB. `;

@@ -13,6 +13,8 @@ import { seedAdminUsers, TEST_PASSWORD } from "./helpers/authSession.js";
 import { SUPPORTED_EXTENSIONS } from "../src/ingestion/pipeline.js";
 import { describeFileFormats } from "../src/ingestion/formats.js";
 import type { IndexJobRunner } from "../src/indexing/jobRunner.js";
+import { applyLocalModels } from "../src/localModels/catalog.js";
+import type { LocalModelRecord } from "../src/localModels/types.js";
 
 const stubJobRunner = { start: () => {}, abort: () => false, drain: async () => {}, shutdown: async () => {} } as unknown as IndexJobRunner;
 const packageVersion = (JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as { version: string }).version;
@@ -103,8 +105,8 @@ describe("server facts for API clients", () => {
     assert.equal(body.limits, undefined);
     assert.equal(body.publicApi, undefined);
     assert.equal(body.builtinThreads, runtimeConfig.embedding.builtinThreads);
+    // The models are in GET /v1/admin/models (rerankModels): they change while the panel is open.
     assert.deepEqual(body.reranking, {
-      models: [{ id: "Horizon-Labs/multilingual-reranker-small", approxDownloadMb: 303, source: "catalog" }],
       defaultCandidates: 10,
       minCandidates: 5,
       maxCandidates: 50,
@@ -117,6 +119,28 @@ describe("server facts for API clients", () => {
     assert.match(ollama.baseUrl, /\/v1$/);
     const openrouter = body.servicePresets.find((preset: any) => preset.id === "openrouter");
     assert.deepEqual(openrouter.kinds, ["chat"]);
+  });
+
+  it("GET /v1/admin/models lists the rerankers, with an added model once it is ready", async () => {
+    await start();
+    const read = async () => (await (await fetch(`${baseUrl}/v1/admin/models`)).json() as any).rerankModels;
+    const catalog = { id: "Horizon-Labs/multilingual-reranker-small", approxDownloadMb: 303, source: "catalog" };
+    assert.deepEqual(await read(), [catalog]);
+    const added: LocalModelRecord = {
+      id: "owner/added-reranker", kind: "rerank", dtype: "q8", pooling: null, queryPrefix: "", documentPrefix: "", dimensions: null,
+      maxLength: 512, files: ["config.json", "tokenizer.json", "onnx/model_quantized.onnx"], sizeMb: 145, license: "apache-2.0",
+      state: "downloading", error: null, suggestionsFrom: null, testHitAt1: null, note: null, createdBy: null,
+      createdAt: "2026-12-04T00:00:00.000Z", updatedAt: "2026-12-04T00:00:00.000Z",
+    };
+    try {
+      // Still downloading: not a choice yet. Ready: listed on the next request, without a restart or a new server-info.
+      applyLocalModels([added]);
+      assert.deepEqual(await read(), [catalog]);
+      applyLocalModels([{ ...added, state: "ready" }]);
+      assert.deepEqual(await read(), [catalog, { id: "owner/added-reranker", approxDownloadMb: 145, source: "added" }]);
+    } finally {
+      applyLocalModels([]);
+    }
   });
 
   it("GET /v1/admin/server-info returns the release links, and checkForUpdates follows the setting live", async () => {

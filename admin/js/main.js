@@ -255,6 +255,10 @@ export function bindEvents() {
             reconcileEmbeddingModelField();
         });
     }
+    // The chosen reranker is kept in data-value, so that the options loading again (GET /v1/admin/models) keep it.
+    elements.editRerankModel?.addEventListener("change", () => {
+        elements.editRerankModel.dataset.value = elements.editRerankModel.value;
+    });
     elements.btnCreateCollection.addEventListener("click", () => runHeaderAction());
     elements.btnCloseInspector.addEventListener("click", () => void requestCloseInspector());
     elements.inspectorOverlay.addEventListener("click", handleOverlayClick);
