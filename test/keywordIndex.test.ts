@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { Document } from "@langchain/core/documents";
 import {
   SqliteKeywordIndex,
@@ -180,6 +183,20 @@ describe("SqliteKeywordIndex", () => {
     const result = keywordIndexPath("data/registry.sqlite").replace(/\\/g, "/");
     assert.equal(result, "data/keyword-index.sqlite");
   });
+
+  it("keeps the rollback journal on disk, like the registry (no WAL files)", () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), "ragstation-kw-"));
+    const file = path.join(dir, "keyword-index.sqlite");
+    const index = new SqliteKeywordIndex(file);
+    try {
+      index.addChunks("p", [chunk("d:0", "alpha")]);
+      assert.equal(existsSync(`${file}-wal`), false);
+      assert.equal(existsSync(`${file}-shm`), false);
+    } finally {
+      index.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
 
 /** An index with chunks "d:0".."d:n" whose texts mention the given words, and a fetchByIds over matching docs. */
@@ -207,6 +224,13 @@ describe("SqliteKeywordRetriever", () => {
     const retriever = new SqliteKeywordRetriever({ index, physicalCollection: "other", limit: 5, fetchByIds });
     assert.deepEqual(await retriever.invoke("alpha"), []);
     assert.deepEqual(retriever.outcome, { applied: false, reason: "keyword_index_missing", matches: 0 });
+  });
+
+  it("reports keyword_index_missing before no_terms", async () => {
+    const { index, fetchByIds } = setup(["alpha"]);
+    const retriever = new SqliteKeywordRetriever({ index, physicalCollection: "other", limit: 5, fetchByIds });
+    await retriever.invoke("?");
+    assert.equal(retriever.outcome.reason, "keyword_index_missing");
   });
 
   it("returns documents in keyword order with keywordRank, skipping ids that were not fetched", async () => {

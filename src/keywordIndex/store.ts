@@ -44,10 +44,9 @@ export class SqliteKeywordIndex implements KeywordIndex {
     if (dbPath !== ":memory:") {
       mkdirSync(path.dirname(dbPath), { recursive: true });
     }
+    // The default rollback journal, like the registry: WAL needs a shared-memory file, which fails on some
+    // bind mounts (Docker Desktop on Windows and macOS).
     this.db = new Database(dbPath);
-    if (dbPath !== ":memory:") {
-      this.db.pragma("journal_mode = WAL");
-    }
     this.db.pragma("busy_timeout = 5000");
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS keyword_tables (

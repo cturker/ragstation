@@ -67,13 +67,14 @@ export class SqliteKeywordRetriever extends BaseRetriever {
   async _getRelevantDocuments(question: string, _runManager?: CallbackManagerForRetrieverRun): Promise<Document[]> {
     const { index, physicalCollection, limit, fetchByIds } = this.options;
     this.lastDocs = [];
+    // A missing index is reported before a question without words: it is the state the admin can fix.
+    if (!index.hasTable(physicalCollection)) {
+      this.outcome = { applied: false, reason: "keyword_index_missing", matches: 0 };
+      return [];
+    }
     const ftsQuery = buildKeywordQuery(question);
     if (ftsQuery === null) {
       this.outcome = { applied: false, reason: "no_terms", matches: 0 };
-      return [];
-    }
-    if (!index.hasTable(physicalCollection)) {
-      this.outcome = { applied: false, reason: "keyword_index_missing", matches: 0 };
       return [];
     }
     const hits = index.search(physicalCollection, ftsQuery, limit);
@@ -104,6 +105,9 @@ export async function fuseWithKeywords(options: {
   keywordWeight: number;
 }): Promise<{ docs: Document[]; outcome: KeywordOutcome }> {
   const { question, vectorDocs, keywordRetriever, keywordWeight } = options;
+  // EnsembleRetriever merges by pageContent, not by id: two chunks with the same text (the same file twice) count
+  // as one and the vector copy is kept. The twin would be left out as a repeat anyway; the kept copy may then miss
+  // its keywordRank, because ranks are matched by chunk id below.
   const ensemble = new EnsembleRetriever({
     retrievers: [new PrecomputedRetriever(vectorDocs), keywordRetriever],
     weights: [1, keywordWeight],

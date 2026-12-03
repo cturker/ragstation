@@ -441,7 +441,7 @@ Reindex-bound fields:
 
 If any reindex-bound field changes, the backend persists the configuration but expects a reindex before the indexed snapshot fully matches the desired settings.
 
-This classification applies to `PATCH` (update). On **create**, only `displayName` and `description` are treated as immediate; every other field (including `retrievalK`, `retrievalDistanceThreshold`, and `distanceMetric`) is reported under `impact.reindexFields`, because a new collection must be indexed before any indexed setting takes effect.
+This classification applies to `PATCH` (update). On **create**, only `displayName`, `description`, the rerank fields (`rerankModel`, `rerankCandidates`, `rerankMinScore`) and the hybrid search fields (`hybridSearch`, `keywordWeight`) are treated as immediate; every other field (including `retrievalK`, `retrievalDistanceThreshold`, and `distanceMetric`) is reported under `impact.reindexFields`, because a new collection must be indexed before any indexed setting takes effect.
 
 ## Reranking
 

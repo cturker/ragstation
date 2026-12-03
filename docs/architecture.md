@@ -636,7 +636,7 @@ When a client calls `POST /v1/rag/collections/:collectionId/query`, this chain o
 9. If the tenant's chat LLM is not chosen, the request ends here with `503 CHAT_NOT_CONFIGURED` (after the body validation and the collection resolution).
 10. `answerQuestion(question, { collectionName, retrievalK, embeddingProvider, embeddingModel, ... })` is called with the collection's active embedding pair.
 11. `assertChromaCollectionReadable`, the question embedding (`embedQuery`) and `similaritySearchVectorWithScore(queryVector, k)` run under timeout/abort protection. Embedding errors are classified as `EMBEDDING_PROVIDER_NOT_CONFIGURED` / `EMBEDDING_PROVIDER_UNREACHABLE` / `EMBEDDING_PROVIDER_ERROR` / `EMBEDDING_DIMENSION_MISMATCH`. When the collection has hybrid search, the keyword search runs here too and the two rankings are merged before the next step ([how](#hybrid-search)).
-12. The chunks are sorted by the `distanceScore` field and the ones above the collection threshold are removed.
+12. The chunks are sorted by the `distanceScore` field (with hybrid search: in fused order) and the ones above the collection threshold are removed.
 13. If no chunk is left, a `422 NO_RELEVANT_CONTEXT` error is returned.
 14. The chunks are joined in the prompt (if the `maxContextTokens` setting is filled, as many as fit this budget).
 15. The question + system prompt are given to the tenant's chat LLM through `ChatOpenAICompletions`; if the chat service's `maxParallelRequests` limit is exceeded, the request waits in RAGStation's queue.

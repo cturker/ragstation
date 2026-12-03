@@ -139,7 +139,7 @@ function buildImpact(draft: CollectionValidationDraft): CollectionValidationImpa
   const reindexFields = changedFields.filter((field) => REINDEX_FIELDS.has(field));
 
   if (draft.mode === "create") {
-    const createImmediate = ["displayName", "description", ...RERANK_FIELDS];
+    const createImmediate = ["displayName", "description", ...RERANK_FIELDS, "hybridSearch", "keywordWeight"];
     const createImmediateFields = changedFields.filter((field) => createImmediate.includes(field));
     const createReindexFields = changedFields.filter((field) => !createImmediate.includes(field));
     return {
