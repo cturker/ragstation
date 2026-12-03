@@ -4,7 +4,9 @@ What each release changed. The Docker image `ghcr.io/kmkarakaya/ragstation:lates
 
 Before 1.0, a release may change the API or settings in ways that need action; its notes then say what to do (for example re-index a collection).
 
-## Unreleased
+## 0.7.0 (2026-12-04)
+
+Two fixes, one of which changes the admin API. **To do after updating:** a client of your own that reads the reranker choices from `GET /v1/admin/server-info` (`reranking.models`) must read them from `GET /v1/admin/models` (`rerankModels`) instead. The admin panel and the public `/v1/rag` API need nothing.
 
 - **A folder in the wrong `.env` line is explained.** When `RAG_TRUST_PROXY` holds a folder path (such as `C:\Users\<you>\Desktop`), the error that stops the server now says it belongs in `RAG_SOURCE_FOLDERS_HOST_DIR`. In `env.example` the reverse proxy setting moved to the end, away from the folder setting.
 - **A reranker added under Retrieval models shows in the collection form without a page reload.** The form's reranker list was read once, when the panel opened, so a model that became ready later was missing until the page was reloaded. The list now loads each time a collection is opened or created. API: the rerankers a collection can choose moved from `GET /v1/admin/server-info` (`reranking.models`, removed) to `GET /v1/admin/models` (`rerankModels`, same entries); `reranking` in server-info keeps the `rerankCandidates` limits. Details: [docs/admin_api_endpoints.md](docs/admin_api_endpoints.md#get-v1adminmodels).
