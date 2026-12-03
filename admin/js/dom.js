@@ -399,6 +399,7 @@ export function formatBytes(bytes) {
 export const VALIDATION_FIELD_LABELS = {
     displayName: "Name",
     description: "Description",
+    sourceFolder: "Server folder",
     distanceMetric: "Distance metric",
     chunkSize: "Chunk size",
     chunkOverlap: "Chunk overlap",

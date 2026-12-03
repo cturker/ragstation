@@ -1,4 +1,5 @@
 import type { DistanceMetric } from "../config.js";
+import type { SourceFileStamp } from "../documents/collectionFiles.js";
 import type { EmbeddingProvider } from "../embeddings/models.js";
 import type { LocalModelStore } from "../localModels/types.js";
 import type { OperationalLogEvent, OperationalLogStatus } from "../observability/logger.js";
@@ -83,6 +84,8 @@ export type CollectionIndexSnapshot = {
    * Only compared by the incremental re-index check.
    */
   embeddingEndpoint?: string | null;
+  /** Source folder the index was built from (null = uploaded documents). Absent in older snapshots = null. */
+  sourceFolder?: string | null;
 };
 
 export type CollectionIndexState = {
@@ -127,6 +130,11 @@ export type RagCollection = {
    * default, else the built-in prompt (systemPrompts.ts). Never part of the public /v1/rag DTO.
    */
   systemPrompt?: string;
+  /**
+   * Subfolder of the server's source folders root (RAG_SOURCE_FOLDERS_DIR) this collection reads, relative with "/"
+   * separators; null = uploaded documents.
+   */
+  sourceFolder: string | null;
   /**
    * Optional reranker (query time only, never a re-index): a built-in rerank model id; absent = off.
    * rerankCandidates: passages reranked per search (absent = DEFAULT_RERANK_CANDIDATES);
@@ -176,6 +184,18 @@ export type IndexJobPlan = {
   reusedChunkCount?: number;
 };
 
+/** File changes of an index job (size/time based, not content). File names are relative to the collection's folder. */
+export type IndexJobChanges = {
+  added: number;
+  changed: number;
+  removed: number;
+  unchanged: number;
+  /** Sorted, at most 20 each (the counts are complete). */
+  addedFiles: string[];
+  changedFiles: string[];
+  removedFiles: string[];
+};
+
 export type IndexJob = {
   id: string;
   collectionId: string;
@@ -203,6 +223,10 @@ export type IndexJob = {
   /** Files and chunks copied from the active index (incremental); null before the decision, 0 for full jobs. */
   reusedFileCount: number | null;
   reusedChunkCount: number | null;
+  /** The user who started the job (`system:folder-scan` for the folder check, `system` for other system starts); null for old jobs. */
+  requestedBy: string | null;
+  /** Files added/changed/removed compared with the last succeeded job; null when unknown or not recorded yet. */
+  changes: IndexJobChanges | null;
   lockToken: string;
   createdAt: string;
   updatedAt: string;
@@ -312,6 +336,7 @@ export type CreateCollectionInput = {
   retrievalK: number;
   retrievalDistanceThreshold: number;
   systemPrompt?: string;
+  sourceFolder?: string | null;
   rerankModel?: string | null;
   rerankCandidates?: number | null;
   rerankMinScore?: number | null;
@@ -332,6 +357,8 @@ export type UpdateCollectionPatch = {
   retrievalDistanceThreshold?: RagCollection["retrievalDistanceThreshold"];
   /** null: back to the default (the tenant's, else the built-in one). */
   systemPrompt?: RagCollection["systemPrompt"] | null;
+  /** The source folder cannot be removed once set (no null): a folder collection stays one. */
+  sourceFolder?: string;
   /** null: reranker off / back to the default. */
   rerankModel?: RagCollection["rerankModel"] | null;
   rerankCandidates?: RagCollection["rerankCandidates"] | null;
@@ -619,6 +646,16 @@ export interface CollectionRegistry extends Partial<LocalModelStore> {
   collectionExists(collectionId: string): Promise<boolean>;
   /** Distinct rerank models of all tenants' live collections (to start them at server start). */
   listRerankModelsInUse?(): string[];
+  /** Records the fingerprint (and, when given, the file list) of the source an index job saw. */
+  setIndexJobSourceFingerprint(jobId: string, fingerprint: string, files?: SourceFileStamp[]): void;
+  /** Records what the job changed in the file set compared with the last succeeded job (null = unknown). */
+  setIndexJobChanges(jobId: string, changes: IndexJobChanges | null): void;
+  /** File list of the collection's newest succeeded job (other than `excludeJobId`) that recorded one, null if none. */
+  getLastSucceededJobSourceFiles(collectionId: string, excludeJobId?: string): SourceFileStamp[] | null;
+  /** source_fingerprint of the collection's most recent finished job (any finished status) that recorded one (a job cancelled before it ran did not), null if none. */
+  getLastFinishedJobSourceFingerprint(collectionId: string): string | null;
+  /** Live folder collections (sourceFolder set) of all tenants. */
+  listFolderCollections(): RagCollection[];
 
   close?(): void;
 }

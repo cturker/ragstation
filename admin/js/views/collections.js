@@ -130,6 +130,9 @@ export function renderCollections() {
         const statusNote = getCollectionCardStatusNote(collection.status, collection.indexState);
         const title = createEl("h3", "mt-3 break-all-words font-bold text-slate-800 transition-colors group-hover:text-indigo-600", collection.displayName || "Unnamed Collection");
         const desc = createEl("p", "mt-1 line-clamp-2 min-h-[2rem] text-xs text-slate-500", collection.description || "No description provided.");
+        const source = collection.sourceFolder
+            ? createEl("p", "mt-2 break-all-words text-xs text-slate-500", `Server folder: ${collection.sourceFolder}`)
+            : null;
         const footer = createEl("div", "mt-4 grid grid-cols-1 gap-2 border-t border-slate-100 pt-4 text-[10px] font-medium uppercase tracking-wider text-slate-500 sm:grid-cols-3");
         footer.appendChild(createEl("span", "", `Chunks: ${formatCount(collection.chunkCount)}`));
         const version = createEl("span", "truncate", `Version: ${collection.activeVersion || "-"}`);
@@ -137,7 +140,7 @@ export function renderCollections() {
         footer.appendChild(version);
         footer.appendChild(createEl("span", "", formatDateTime(collection.updatedAt)));
 
-        appendChildren(card, [icon, statusBadge, statusNote, title, desc, footer]);
+        appendChildren(card, [icon, statusBadge, statusNote, title, desc, source, footer]);
         grid.appendChild(card);
     });
 }

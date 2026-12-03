@@ -24,7 +24,7 @@ import {
 import { classifyProviderError } from "./providers/openaiCompatible.js";
 import { QueueTimeoutError, Semaphore } from "./http/semaphore.js";
 import { abortError } from "./embeddings/scheduler.js";
-import { toPortablePath } from "./paths.js";
+import { publicSourcePath } from "./paths.js";
 import { BUILTIN_SYSTEM_PROMPT, NO_ANSWER_SIGNAL } from "./systemPrompts.js";
 import type { RequestContext } from "./http/requestContext.js";
 import {
@@ -612,9 +612,9 @@ function summarizeSourcesForError(sources: RagSource[]): Array<Omit<RagSource, "
 }
 
 // Chunks store the absolute file path seen at indexing time (e.g. /app/data/... in Docker).
-// Clients get it relative to the project root, like every other path the API returns.
-function portableSourcePath(value: unknown, projectRoot: string): string | undefined {
-  return typeof value === "string" ? toPortablePath(value, projectRoot) : undefined;
+// Clients get it relative to the project root (uploads) or to the server folders root, never absolute.
+function portableSourcePath(value: unknown, roots: { projectRoot: string; sourceFoldersDir?: string | null }): string | undefined {
+  return typeof value === "string" ? publicSourcePath(value, roots) : undefined;
 }
 
 function contentToString(content: unknown): string {
@@ -846,7 +846,7 @@ export async function retrieveSources(
       .sort((left, right) => left[1] - right[1])
       .map(([doc, distanceScore]) => ({
         documentId: doc.metadata.documentId as string | undefined,
-        sourcePath: portableSourcePath(doc.metadata.sourcePath, options.runtimeConfig.projectRoot),
+        sourcePath: portableSourcePath(doc.metadata.sourcePath, options.runtimeConfig),
         sourceType: doc.metadata.sourceType as string | undefined,
         chunkIndex: doc.metadata.chunkIndex as number | undefined,
         distanceScore,

@@ -45,7 +45,9 @@ describe("admin panel static contract", () => {
     assert.ok(js.includes("`${API.admin}/collections/${id}/files`"));
     assert.ok(js.includes('adminMutationRequest(adminCollectionFilesUrl(collection.id), { method: "POST", body: form })'));
     assert.ok(js.includes('adminMutationRequest(adminCollectionFilesUrl(collection.id, fileName), { method: "DELETE" })'));
-    // Documents always live in the collection's own folder: no server-folder option remains in the panel.
+    // The removed free-form server path (sourcePath/sourceKind) never comes back; server folders are chosen with the
+    // admin-only picker under RAG_SOURCE_FOLDERS_DIR instead.
+    assert.ok(html.includes('id="documentsSourceChoice"') || js.includes("documentsSourceChoice"));
     assert.ok(!html.includes('name="sourceKind"'));
     assert.ok(!html.includes('id="editSourcePath"'));
     assert.ok(!html.includes('id="sourcePathField"'));

@@ -35,7 +35,8 @@ export type AdminCapability =
   | "manageChatServices"
   | "manageAccessKeys"
   | "manageUsers"
-  | "manageSettings";
+  | "manageSettings"
+  | "manageSourceFolders";
 
 export type AdminSessionSummary = {
   username: string;
@@ -97,7 +98,8 @@ const OPERATOR_CAPABILITIES: AdminCapability[] = [
 ];
 // Embedding and chat services (and the tenant's chat choice) decide where questions and document text are
 // sent, retrieval models are files on this server's disk, access keys open a collection to other apps and websites, users decide who signs in and settings apply to
-// the whole server, so only admins manage them.
+// the whole server, so only admins manage them. Server folders are files on this server's disk: only admins point a
+// collection at one (operators may re-index such a collection, not change its folder).
 const ADMIN_CAPABILITIES: AdminCapability[] = [
   ...OPERATOR_CAPABILITIES,
   "deleteCollection",
@@ -109,6 +111,7 @@ const ADMIN_CAPABILITIES: AdminCapability[] = [
   "manageAccessKeys",
   "manageUsers",
   "manageSettings",
+  "manageSourceFolders",
 ];
 
 const ADMIN_ROUTE_PATTERNS: Array<{
@@ -121,6 +124,7 @@ const ADMIN_ROUTE_PATTERNS: Array<{
   { method: "GET", pattern: /^\/v1\/admin\/server-info\/?$/, capability: "read", actionTokenRequired: false },
   { method: "GET", pattern: /^\/v1\/admin\/runtime\/?$/, capability: "read", actionTokenRequired: false },
   { method: "GET", pattern: /^\/v1\/admin\/models\/?$/, capability: "read", actionTokenRequired: false },
+  { method: "GET", pattern: /^\/v1\/admin\/source-folders\/?$/, capability: "manageSourceFolders", actionTokenRequired: false },
   { method: "POST", pattern: /^\/v1\/admin\/collections\/?$/, capability: "createCollection", actionTokenRequired: true },
   { method: "GET", pattern: /^\/v1\/admin\/collections\/[^/]+\/?$/, capability: "read", actionTokenRequired: false },
   { method: "GET", pattern: /^\/v1\/admin\/collections\/[^/]+\/physical-collections\/?$/, capability: "read", actionTokenRequired: false },

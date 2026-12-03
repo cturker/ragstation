@@ -29,6 +29,12 @@ export function adminCollectionFilesUrl(id, fileName) {
     return fileName === undefined ? base : `${base}/${encodeURIComponent(fileName)}`;
 }
 
+/** The subfolders of a server folder (empty path: the root the server owner shared). */
+export function adminSourceFoldersUrl(path) {
+    const base = `${API.admin}/source-folders`;
+    return path ? `${base}?path=${encodeURIComponent(path)}` : base;
+}
+
 export function adminCollectionValidateUrl(id) {
     return id ? `${API.admin}/collections/${id}/validate` : `${API.admin}/collections/validate`;
 }

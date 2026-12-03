@@ -7,7 +7,7 @@
 
 # RAGStation
 
-An LLM-agnostic retrieval server that finds the evidence in your documents. Run it on your own computer or server and upload your documents to it (TXT, MD, PDF, DOC, DOCX, PPTX, HTML, CSV, XLSX); it indexes them, and your application, script or AI assistant asks it for the passages most relevant to a question. You choose the language model; RAGStation can also generate grounded answers with any OpenAI-compatible chat API, but that is optional.
+An LLM-agnostic retrieval server that finds the evidence in your documents. Run it on your own computer or server and upload your documents to it (TXT, MD, PDF, DOC, DOCX, PPTX, HTML, CSV, XLSX), or let it read folders you already have; it indexes them, and your application, script or AI assistant asks it for the passages most relevant to a question. You choose the language model; RAGStation can also generate grounded answers with any OpenAI-compatible chat API, but that is optional.
 
 Who it is for:
 
@@ -21,21 +21,22 @@ Who it is for:
 ## Features
 
 - **Many collections on one server.** Each collection has its own documents, index and embedding model, kept apart from the others.
-- **Your documents, uploaded in the browser or over the API.** TXT, MD, PDF, DOC, DOCX, PPTX, HTML, CSV and XLSX; drag and drop, replace or delete files at any time.
+- **Your documents, uploaded in the browser or over the API.** TXT, MD, PDF, DOC, DOCX, PPTX, HTML, CSV and XLSX; drag and drop, replace or delete files at any time. A file that cannot be read, or has no text (a scanned PDF), is named in the index job instead of failing it.
+- **Or search folders you already have.** Share one folder once (for example your Documents folder) and admins pick its subfolders in the panel. RAGStation reads them in place, read-only, and re-indexes on its own when files are added, changed or removed; the Documents tab shows whether the index matches the folder, with a **Re-index now** button for when you do not want to wait. No upload, nothing is copied or changed.
 - **A built-in embedding model, no setup.** EmbeddingGemma runs on the CPU inside RAGStation (downloaded on first use). Or choose, per collection, any OpenAI-compatible embedding service: Ollama, OpenAI, LM Studio and others.
 - **Search that shows its sources.** A question returns the closest passages with their file, their place in it (page, slide, section, or sheet and rows) and their distance, ready to pass to the language model you prefer.
 - **Optional written answers, grounded in your documents.** Connect any OpenAI-compatible chat model; answers use only the retrieved passages and say so when the documents do not contain the answer.
 - **A character for each chatbot.** Give every collection its own system prompt (role, tone, length, format, language) in its Chatbot tab, or set a default for all of them in Chat services; changes apply at once, with no re-index.
 - **Better ordering with a reranker.** Turn on a built-in multilingual reranker per collection (a switch in its Settings tab, downloaded in the background) to put the most relevant passage first; no re-index, and searches keep working while it loads. You can also add another reranker, for example one for your language, under **Retrieval models**.
 - **Your own retrieval models.** Add any embedding or reranker model from Hugging Face by its id (it is checked, downloaded in the background and tested first) and choose it for your collections; it runs on the CPU inside RAGStation, with no external service.
-- **Re-index without downtime.** A new index is built next to the active one and replaces it only when it is complete; an incremental re-index embeds only the files that changed.
+- **Re-index without downtime.** A new index is built next to the active one and replaces it only when it is complete; an incremental re-index embeds only the files that changed. **Jobs** shows who started each job (a person or the folder check) and which files were added, changed or removed.
 - **Ready for your app or website.** Per-collection access keys (read only, allowed websites, their own request limit) and ready-made code: a chat widget to paste into any web page, JavaScript, curl, PowerShell and Python.
-- **An admin panel for everything.** Collections, documents, index jobs, a Playground to try searches, embedding and chat services, users, settings, the audit log and system health.
+- **An admin panel for everything.** Collections, documents, index jobs, a Playground to try searches, embedding and chat services, users, settings, the audit log and system health. It shows the running version, tells admins when a newer release is out (with the update commands to copy) and links each view to its help.
 - **Users and roles.** Sign-in with viewer, operator and admin roles, a one-time setup code for the first admin, protected changes and an audit log of who changed what.
 - **Fair under load.** Searches go ahead of indexing and share model calls, index jobs queue and take turns, and every request reports where its time went (`timings`, live stages); `GET /v1/admin/runtime` shows what the server is busy with. Details and measured numbers: [docs/concurrency.md](docs/concurrency.md).
 - **Settings in the panel, applied at once.** Limits, upload size, chunking defaults and answer parameters change without a restart; only the machine settings (port, folders) are in `.env`.
 - **Your data stays with you.** Self-hosted: with the built-in embedding model and a local chat model (for example Ollama), documents and questions never leave your machine.
-- **One command to run.** `docker compose up -d` starts RAGStation and Chroma (amd64 and arm64), and a sample collection is ready to search on the first start.
+- **One command to run.** `docker compose up -d` starts RAGStation and Chroma (amd64 and arm64), and a sample collection is ready to search on the first start. The few machine settings (ports, the shared folder) come as a ready `.env` file, every value optional.
 - **A documented API.** REST with an OpenAPI description, step-by-step HTTP examples and a guide for building apps with AI coding agents ([docs/](docs/README.md)).
 - **Open source** under the Apache-2.0 license.
 
@@ -65,6 +66,7 @@ macOS / Linux (Terminal):
 ```bash
 mkdir ragstation && cd ragstation
 curl -LO https://github.com/kmkarakaya/ragstation/releases/latest/download/docker-compose.yml
+curl -fL -o .env https://github.com/kmkarakaya/ragstation/releases/latest/download/env.example
 docker compose up -d
 docker compose logs -f backend   # wait for the setup code, then press Ctrl+C
 ```
@@ -74,11 +76,14 @@ Windows (PowerShell):
 ```powershell
 mkdir ragstation; cd ragstation
 curl.exe -LO https://github.com/kmkarakaya/ragstation/releases/latest/download/docker-compose.yml
+curl.exe -fL -o .env https://github.com/kmkarakaya/ragstation/releases/latest/download/env.example
 docker compose up -d
 docker compose logs -f backend   # wait for the setup code, then press Ctrl+C
 ```
 
 In Windows PowerShell, `curl` (without `.exe`) is a different command and `&&` does not work, so use the PowerShell block as written.
+
+The `.env` file holds the machine settings (ports, a folder to search, CPU threads). Every value in it is empty, which means the default, so the stack runs unchanged; fill in only what you need. Everything else is set in the admin panel.
 
 1. A new server has no user yet, so it prints a one-time **setup code** under "No admin user yet" (the last command above shows it; the first start takes a few seconds). Later, `docker compose logs backend` shows it again until the first admin exists.
 2. Open `http://localhost:3010/admin`. The sign-in page shows **Create the first admin**: enter the setup code, a username and a password (at least 12 characters), and you are in. A collection called **Sample documents** is created and indexed on the first start. The first indexing downloads the built-in embedding model (about 350 MB, once), so it can take a few minutes; **Jobs** shows the progress.
@@ -90,7 +95,7 @@ Good to know:
 
 - Everything lives next to `docker-compose.yml`: your uploaded documents (`./data/collections`) and the registry in `./data`, the vectors in `./chroma_data`, the downloaded model in `./models`. `docker compose down` stops the stack and keeps all of it; `docker compose up -d` starts it again in seconds.
 - A new version is out? See [Update to a new version](#update-to-a-new-version) below.
-- Port already in use? Create a `.env` file next to `docker-compose.yml` (see `.env.example`; it holds only machine settings, everything else is set in the admin panel) with `BACKEND_HOST_PORT=3020` (and/or `CHROMA_HOST_PORT=8020`) and open that port instead. The startup log still prints `localhost:3010`, its port inside the container.
+- Port already in use? Open the `.env` next to `docker-compose.yml` and set `BACKEND_HOST_PORT=3020` (and/or `CHROMA_HOST_PORT=8020`) and open that port instead. The startup log still prints `localhost:3010`, its port inside the container.
 - Prefer the source code? `git clone https://github.com/kmkarakaya/ragstation.git`, `cd ragstation`, `docker compose up -d`. `docker compose up -d --build` builds the image from your working copy.
 - Don't want the sample collection? Delete it in the admin panel (it is not recreated), or put `RAG_SAMPLE_COLLECTION=false` in `.env` before the first start.
 
@@ -120,6 +125,7 @@ docker compose up -d
 
 - **Notice in the panel:** admins see a "vX.Y.Z available" button at the bottom of the left menu when a newer release exists; it shows these same commands. Settings > Housekeeping > *Check for new versions* turns it off.
 - **What stays:** your documents, the registry (users, collections, access keys, services, settings), the vectors and the model. The new version updates the registry when it starts. Your machine settings are in `.env`, so downloading `docker-compose.yml` again loses nothing (unless you edited it).
+- **Your `.env` is not touched:** the update does not download it. To see machine settings added in a new version, download the release's file under another name and compare: `curl -fL -o env.example https://github.com/kmkarakaya/ragstation/releases/latest/download/env.example` (PowerShell: the same with `curl.exe`).
 - **After an update that reads documents better** (see the CHANGELOG), each collection shows **Re-index needed** with the note "An improved way of reading documents is available". Searches keep using the old index until you re-index the collection.
 - **Stay on one version:** in `docker-compose.yml`, replace `latest` with the version number, for example `ghcr.io/kmkarakaya/ragstation:0.2.0`. `latest` is always the newest release; `edge` follows the main branch between releases.
 
@@ -209,7 +215,16 @@ The same flow in Windows PowerShell is in [docs/http_workflows.md](docs/http_wor
 
 List the documents with `GET /v1/admin/collections/<collection-id>/files` and delete one with `DELETE /v1/admin/collections/<collection-id>/files/<file-name>` (URL-encode names with spaces); a deleted document is removed from the index at once. Deleting the collection deletes its documents too. Files are limited to 50 MB each by default (Settings > Uploads). Details of the sign-in and action tokens: [Level 6](#level-6--sign-in-users-and-settings) and [docs/http_workflows.md](docs/http_workflows.md).
 
-Documents always come in this way: every collection keeps its uploaded files in its own folder on the server (`./data/collections/<collection-id>`), and no collection reads any other folder.
+Uploaded files are kept in the collection's own folder on the server (`./data/collections/<collection-id>`). A collection reads no other folder, except a server folder an admin chose as below.
+
+**Search folders you already have.** If your documents are already in folders (a shared drive, a synced folder), RAGStation can read them in place instead of an upload:
+
+1. In the `.env` next to `docker-compose.yml`, set `RAG_SOURCE_FOLDERS_HOST_DIR` to the folder that holds your document folders: `C:/Users/<you>/Documents` (Windows, forward slashes), `/Users/<you>/Documents` (macOS) or `/home/<you>/Documents` (Linux). Then run `docker compose up -d`. Its subfolders appear in the picker below. The folder is mounted read-only; RAGStation never changes it. Without the setting, the folder is `./source-folders` next to `docker-compose.yml`. In a synced folder (OneDrive, iCloud, Dropbox), files that are only online cannot be read; keep them on the device.
+2. As an admin, go to **Collections** → **New collection**, select **A folder on the server**, click **Choose folder**, pick the subfolder in the **Server folders** picker, click **Use this folder**, and save. Then click **Re-index now** as above.
+
+**Why the folder is shared in `.env`, not in the panel.** A browser cannot give a server a folder path (it can only send file contents, which is an upload), and Docker mounts folders only when the stack starts. It is also a safety line: if the panel could pick any folder, anyone who got hold of an admin account could index and read every file on the server. So the person who runs the server shares one folder once; everything after that is in the panel, and a folder you create inside it later shows up in the picker without a restart. There is one shared folder: choose one like Documents, not your whole user folder (`C:/Users/<you>`), which would also offer `AppData` with browser profiles and saved sign-ins.
+
+The collection then has no Documents upload; add or change files in the folder itself. The server checks the folder every few minutes and re-indexes what changed (Settings > Housekeeping > *Folder check interval*). Only admins can choose a folder, and only inside that root. Details: [docs/configuration.md](docs/configuration.md).
 
 ## Level 3 — Use it from your app
 
@@ -406,7 +421,7 @@ The first time, open `http://localhost:3010/admin`; the console prints the setup
 
 - On Windows PowerShell, use `npm.cmd` instead of `npm` (it avoids PowerShell's script-execution policy).
 - On Linux x64, `npm install` also downloads CUDA libraries for the ONNX runtime (several hundred MB) that the CPU-only built-in model does not need; skip them with `ONNXRUNTIME_NODE_INSTALL=skip npm install`.
-- There is no config file. If you need machine settings (another port, Chroma address, folders, CPU threads), copy `.env.example` to `.env` in the project folder: `npm run dev`, `npm start`, `npm run index` and `npm run admin:reset-password` read it (Node 22.9 or newer). Everything else is set in the admin panel; every setting has a default. Keep private test documents in `data/local/` (ignored by git) and upload them to a collection; no collection reads any folder but its own.
+- There is no config file. If you need machine settings (another port, Chroma address, folders, CPU threads), copy `.env.example` to `.env` in the project folder: `npm run dev`, `npm start`, `npm run index` and `npm run admin:reset-password` read it (Node 22.9 or newer). Everything else is set in the admin panel; every setting has a default. Keep private test documents in `data/local/` (ignored by git) and upload them to a collection; no collection reads any folder but its own, except a subfolder of `RAG_SOURCE_FOLDERS_DIR` (for example `./source-folders`) that an admin chose.
 - `npm run dev` starts the backend in watch mode and prints the links. Don't run it together with the Docker backend: both use port 3010 and `data/registry.sqlite`.
 - Tests: `npm test` (unit + acceptance), `npm run test:integration` (needs Chroma), `npm run typecheck`. CI runs on pull requests, pushes to `main` and `v*` tags: type checks (source and tests), `npm test` and the admin CSS check, but not the integration tests.
 

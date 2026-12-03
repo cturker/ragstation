@@ -1,11 +1,12 @@
 import { adminCollectionFilesUrl, adminMutationRequest, apiRequest, normalizeError } from "../api.js";
 import { canAdminAction } from "../auth.js";
 import { confirmDialog } from "../dialog.js";
-import { SLOW_SERVER_TEXT, appendText, clearNode, createButton, createEl, formatBytes, formatCount, formatDateTime, showErrorToast, showToast, startSlowNotice } from "../dom.js";
+import { SLOW_SERVER_TEXT, appendText, clearNode, createBadge, createButton, createEl, formatBytes, formatCount, formatDateTime, showErrorToast, showToast, startSlowNotice } from "../dom.js";
 import { describeUploadLimits } from "../serverInfo.js";
 import { elements, state } from "../state.js";
 import { loadAdminCollectionDetail, mergeCollectionIntoState } from "./collections.js";
 import { reindexCollection, renderCollectionIndexStateBanner } from "./inspector.js";
+import { settingValues } from "./settings.js";
 
 // ---- Documents tab (a client of the files API) ----
 
@@ -61,6 +62,84 @@ export async function loadCollectionFiles({ quiet = false } = {}) {
     }
 }
 
+/** The note of a server-folder collection; the check interval is the server's setting (loaded for the Settings view). */
+function folderFilesNote(sourceFolder) {
+    const minutes = settingValues().folderScanIntervalMinutes;
+    const base = `Files are read from the server folder ${sourceFolder || "of this collection"}. Add, change or remove them in that folder; `;
+    if (minutes === 0) return `${base}re-index to pick up changes.`;
+    if (Number.isFinite(minutes)) return `${base}changes are picked up every ${minutes === 1 ? "minute" : `${minutes} minutes`} and re-indexed automatically, or re-index at any time.`;
+    return `${base}changes are picked up automatically (Settings > Housekeeping > Folder check interval).`;
+}
+
+/**
+ * The status line of a server-folder collection: does the index match the folder? Built from the server's
+ * `folderIndex` (absent for upload collections and older servers: no line). Returns { text, tone, reindex } or null;
+ * `reindex` = offer a Re-index now button next to the line (not needed for a first index: the banner above has one).
+ */
+export function folderIndexStatus(folderIndex, fileCount = 1) {
+    if (!folderIndex || typeof folderIndex !== "object") return null;
+    const pending = folderIndex.pending || {};
+    const pendingCount = ["added", "changed", "removed"].reduce((sum, key) => sum + (Array.isArray(pending[key]) ? pending[key].length : 0), 0);
+    switch (folderIndex.status) {
+        case "in_sync":
+            return {
+                tone: "ok",
+                text: folderIndex.lastIndexedAt
+                    ? `The index matches the folder (indexed ${formatDateTime(folderIndex.lastIndexedAt)}).`
+                    : "The index matches the folder.",
+            };
+        case "changes_pending": {
+            const parts = [pendingCount === 1 ? "1 change is not in the index yet." : `${formatCount(pendingCount)} changes are not in the index yet.`];
+            const minutes = Number(folderIndex.checkIntervalMinutes);
+            if (folderIndex.lastFinishedJob?.status === "failed") {
+                parts.push("The last index job failed; the folder check retries when files change again, or re-index now to try again.");
+            } else if (minutes === 0) {
+                parts.push("Automatic checks are off; re-index now to update the index.");
+            } else if (Number.isFinite(minutes) && minutes > 0) {
+                parts.push(`The folder check picks them up within ${minutes === 1 ? "1 minute" : `${minutes} minutes`}, or re-index now to update the index at once.`);
+            } else {
+                parts.push("Re-index now to update the index.");
+            }
+            return { tone: "warn", text: parts.join(" "), reindex: true };
+        }
+        case "indexing":
+            return { tone: "info", text: folderIndex.activeJob?.status === "queued" ? "Waiting to index the folder." : "Indexing the folder now." };
+        case "never_indexed":
+            return fileCount > 0 ? { tone: "warn", text: "Not indexed yet. Click Re-index now to index the folder." } : null;
+        case "unknown":
+            return { tone: "quiet", text: "Re-index once to see whether the index matches the folder.", reindex: true };
+        default:
+            return null;
+    }
+}
+
+const FOLDER_STATUS_TONES = {
+    ok: "border-emerald-200 bg-emerald-50 text-emerald-800",
+    warn: "border-amber-200 bg-amber-50 text-amber-800",
+    info: "border-blue-200 bg-blue-50 text-blue-800",
+    quiet: "border-slate-200 bg-slate-50 text-slate-600",
+};
+
+function renderFolderIndexStatus(folderIndex, fileCount) {
+    const status = folderIndexStatus(folderIndex, fileCount);
+    if (!status) return;
+    const box = createEl("div", `mb-3 flex flex-wrap items-center justify-between gap-3 rounded-lg border p-3 text-xs ${FOLDER_STATUS_TONES[status.tone] || FOLDER_STATUS_TONES.quiet}`);
+    box.appendChild(createEl("p", "min-w-0 flex-1", status.text));
+    if (status.reindex) {
+        const canReindex = canAdminAction("reindexCollection");
+        const button = createButton(
+            "Re-index now",
+            "shrink-0 bg-indigo-600 hover:bg-indigo-700 text-white px-3 py-1.5 rounded-lg text-xs font-bold transition-all shadow-sm disabled:opacity-50 disabled:cursor-not-allowed",
+            // Reload the list afterwards, so the line shows the job at once instead of at the next refresh.
+            () => reindexCollection().then(() => loadCollectionFiles({ quiet: true })),
+            canReindex ? {} : { title: "Your role cannot re-index collections." },
+        );
+        button.disabled = !canReindex;
+        box.appendChild(button);
+    }
+    elements.filesList.appendChild(box);
+}
+
 export function renderCollectionFiles() {
     if (!elements.tabFiles) return;
     const files = state.files || {};
@@ -79,9 +158,14 @@ export function renderCollectionFiles() {
         return;
     }
 
-    elements.filesIntro.textContent = "Documents of this collection. Uploading a file with an existing name replaces it. Re-index after changes to make them searchable.";
+    // A collection that reads a server folder is read-only here: its files change in that folder.
+    const sourceFolder = data.sourceFolder || state.selectedCollection?.sourceFolder || "";
+    const writable = data.writable !== false && !sourceFolder;
+    elements.filesIntro.textContent = writable
+        ? "Documents of this collection. Uploading a file with an existing name replaces it. Re-index after changes to make them searchable."
+        : folderFilesNote(sourceFolder);
 
-    elements.filesDropZone.classList.toggle("hidden", !canManage);
+    elements.filesDropZone.classList.toggle("hidden", !canManage || !writable);
     elements.filesDropZone.classList.toggle("opacity-50", Boolean(files.uploading));
     elements.filesDropZone.classList.toggle("pointer-events-none", Boolean(files.uploading));
     elements.filesDropHint.textContent = describeUploadLimits();
@@ -109,12 +193,24 @@ export function renderCollectionFiles() {
         elements.filesRejected.appendChild(list);
     }
 
+    // Only a folder collection has this (the server omits it for uploads).
+    const folderIndex = !writable ? data.folderIndex : null;
+    renderFolderIndexStatus(folderIndex, fileCount);
+    const pendingOf = (key) => (Array.isArray(folderIndex?.pending?.[key]) ? folderIndex.pending[key].filter((name) => typeof name === "string") : []);
+    const pendingAdded = new Set(pendingOf("added"));
+    const pendingChanged = new Set(pendingOf("changed"));
+    const pendingRemoved = pendingOf("removed");
+
     if (fileCount === 0) {
         elements.filesList.appendChild(createEl(
             "p",
             "text-sm text-slate-500 italic",
-            canManage ? "No documents yet. Drop files above to upload them." : "No documents yet.",
+            !writable ? "No files were found in this folder."
+                : canManage ? "No documents yet. Drop files above to upload them." : "No documents yet.",
         ));
+        if (pendingRemoved.length > 0) {
+            elements.filesList.appendChild(createEl("p", "mt-3 text-xs text-slate-600", `Removed from the folder, still in the index: ${pendingRemoved.join(", ")}`));
+        }
         return;
     }
 
@@ -132,11 +228,13 @@ export function renderCollectionFiles() {
         const nameCell = createEl("td", "px-3 py-2 text-slate-800 break-all");
         appendText(nameCell, file.name);
         if (!file.supported) nameCell.appendChild(createEl("span", "ml-2 text-xs text-amber-600", "(not indexed)"));
+        if (pendingAdded.has(file.name)) nameCell.appendChild(createBadge("Not indexed yet", "ml-2 bg-amber-100 text-amber-700"));
+        else if (pendingChanged.has(file.name)) nameCell.appendChild(createBadge("Changed since indexing", "ml-2 bg-sky-100 text-sky-700"));
         row.appendChild(nameCell);
         row.appendChild(createEl("td", "px-3 py-2 text-slate-500 whitespace-nowrap", formatBytes(file.sizeBytes)));
         row.appendChild(createEl("td", "px-3 py-2 text-slate-500 whitespace-nowrap", formatDateTime(file.modifiedAt)));
         const actionCell = createEl("td", "px-3 py-2 text-right");
-        if (canManage) {
+        if (canManage && writable) {
             actionCell.appendChild(createButton(
                 "Delete",
                 "text-red-500 hover:text-red-700 text-xs font-bold",
@@ -150,6 +248,9 @@ export function renderCollectionFiles() {
     table.appendChild(body);
     wrapper.appendChild(table);
     elements.filesList.appendChild(wrapper);
+    if (pendingRemoved.length > 0) {
+        elements.filesList.appendChild(createEl("p", "mt-3 text-xs text-slate-600", `Removed from the folder, still in the index: ${pendingRemoved.join(", ")}`));
+    }
 }
 
 export async function refreshSelectedCollectionAfterFileChange() {

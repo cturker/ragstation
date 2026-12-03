@@ -2,6 +2,7 @@ import type {
   CollectionRegistry,
   CreateIndexJobEventInput,
   IndexJob,
+  IndexJobChanges,
   IndexJobRequestedMode,
   RequestContext,
   RagCollection,
@@ -9,6 +10,8 @@ import type {
 import type { ResolvedConfig } from "../config.js";
 import { emitOperationalLog, type OperationalLogSink } from "../observability/logger.js";
 import { buildPhysicalCollection } from "./buildPhysicalCollection.js";
+import { resolveCollectionSource, sourceSnapshot, type SourceFileStamp } from "../documents/collectionFiles.js";
+import { diffSourceFiles } from "./sourceChanges.js";
 import type { EmbeddingTarget } from "../embeddings/index.js";
 import { resolveEmbeddingTarget, targetApiKey } from "../embeddings/services.js";
 import { redactSecret } from "../providers/openaiCompatible.js";
@@ -146,6 +149,30 @@ export async function runIndexJob(input: {
     let embeddingTarget: EmbeddingTarget | undefined;
 
     try {
+      // Server folders: record the folder as it is now, so a job that fails early (e.g. Chroma down) is not started
+      // again by the folder check until files change. The build records it again right before reading.
+      // Also what changed since the last succeeded job (a first index: everything is new).
+      const hadActiveIndex = Boolean(collection.activePhysicalCollection);
+      const recordSource = async (snapshot: { fingerprint: string; files: SourceFileStamp[] }): Promise<void> => {
+        try {
+          await registry.setIndexJobSourceFingerprint(jobId, snapshot.fingerprint, snapshot.files);
+          let changes: IndexJobChanges | null;
+          if (!hadActiveIndex) {
+            changes = diffSourceFiles([], snapshot.files);
+          } else {
+            const previous = await registry.getLastSucceededJobSourceFiles(collection.id, jobId);
+            changes = previous ? diffSourceFiles(previous, snapshot.files) : null;
+          }
+          await registry.setIndexJobChanges(jobId, changes);
+        } catch (error) {
+          console.warn(`Failed to record the source files of ${jobId}: ${error instanceof Error ? error.message : String(error)}`);
+        }
+      };
+      if (collection.sourceFolder) {
+        await resolveCollectionSource(runtimeConfig, collection)
+          .then(async (source) => recordSource(await sourceSnapshot(source.folder)))
+          .catch(() => {}); // An unusable folder is reported by the build.
+      }
       await registry.createPhysicalCollectionRecord({
         name: job.targetPhysicalCollection,
         tenantId: collection.tenantId,
@@ -208,6 +235,8 @@ export async function runIndexJob(input: {
             console.warn(`Failed to record the index plan of ${jobId}: ${error instanceof Error ? error.message : String(error)}`);
           }
         },
+        // The folder check compares this with the folder later (also after a failed job, so it does not retry in a loop).
+        onSourceSnapshot: recordSource,
       });
 
       job = await registry.completeIndexJob(jobId, {

@@ -24,6 +24,11 @@ function createHealthyRegistryStub(): CollectionRegistry {
   return {
     listVisibleCollections: async () => [],
     countAllCollections: async () => 0,
+    setIndexJobSourceFingerprint: () => {},
+    getLastFinishedJobSourceFingerprint: () => null,
+    setIndexJobChanges: () => {},
+    getLastSucceededJobSourceFiles: () => null,
+    listFolderCollections: () => [],
     markDocumentsChanged: async () => {},
     listEmbeddingServices: async () => [],
     getEmbeddingService: async () => null,

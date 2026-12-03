@@ -40,7 +40,9 @@ It prints a new random password once and signs that user out. Change it after si
 | ---- | ------------ |
 | `viewer` | `read` |
 | `operator` | `read`, `createCollection`, `validateCollection`, `updateCollection`, `reindexCollection`, `cancelJob`, `manageDocuments` |
-| `admin` | everything of `operator`, plus `deleteCollection`, `deleteJob`, `bulkDeleteJobs`, `manageEmbeddingServices`, `manageChatServices` (also the chat choice and the default system prompt), `manageRetrievalModels`, `manageAccessKeys`, `manageUsers`, `manageSettings` |
+| `admin` | everything of `operator`, plus `deleteCollection`, `deleteJob`, `bulkDeleteJobs`, `manageEmbeddingServices`, `manageChatServices` (also the chat choice and the default system prompt), `manageRetrievalModels`, `manageSourceFolders`, `manageAccessKeys`, `manageUsers`, `manageSettings` |
+
+`manageSourceFolders` is needed to choose or change the server folder a collection reads (`sourceFolder`) and to browse the folders (`GET /v1/admin/source-folders`). An operator can still re-index, validate and edit the other settings of a folder collection, but cannot choose or change its folder: a folder gives read access to documents on the server, and `sourcePath` was removed once because any operator could use it to index any folder (see [architecture.md](./architecture.md#55-indexing-layer)).
 
 `manageEmbeddingServices` and `manageChatServices` decide where questions and document text are sent, and the server makes requests to the URLs entered there; `manageRetrievalModels` adds and removes the embedding and reranker models of the whole server (they are downloaded from Hugging Face and use disk space; see [Retrieval models](./admin_api_endpoints.md#retrieval-models)); `manageAccessKeys` opens a collection to other apps and websites; `manageUsers` decides who signs in; `manageSettings` changes server-wide limits. That is why only admins have them. Everyone signed in can read the settings (`GET /v1/admin/settings`). `GET /v1/admin/auth/session` and `GET /v1/admin/users` (roles) return the capability lists, so clients never keep their own.
 

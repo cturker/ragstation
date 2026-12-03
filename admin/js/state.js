@@ -25,6 +25,7 @@ export const AUDIT_COLLECTION_PANEL_WIDTH_CLASS = "w-[min(92vw,34rem)]";
 export const EDIT_FIELD_IDS = {
     displayName: "editDisplayName",
     description: "editDescription",
+    sourceFolder: "editSourceFolder",
     distanceMetric: "editDistanceMetric",
     chunkSize: "editChunkSize",
     chunkOverlap: "editChunkOverlap",

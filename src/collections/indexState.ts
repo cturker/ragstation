@@ -10,6 +10,7 @@ const INDEX_SNAPSHOT_FIELDS = [
   "embeddingProvider",
   "embeddingModel",
   "embeddingServiceId",
+  "sourceFolder",
 ] as const satisfies Array<keyof CollectionIndexSnapshot>;
 
 /**
@@ -24,7 +25,7 @@ export function normalizeEmbeddingServiceId(provider: EmbeddingProvider, service
 export function buildCollectionIndexSnapshot(collection: Pick<
   RagCollection,
   "distanceMetric" | "chunkSize" | "chunkOverlap" | "embeddingProvider" | "embeddingModel"
-> & { embeddingServiceId?: string | null }): CollectionIndexSnapshot {
+> & { embeddingServiceId?: string | null; sourceFolder?: string | null }): CollectionIndexSnapshot {
   return {
     distanceMetric: collection.distanceMetric,
     chunkSize: collection.chunkSize,
@@ -32,6 +33,7 @@ export function buildCollectionIndexSnapshot(collection: Pick<
     embeddingProvider: collection.embeddingProvider,
     embeddingModel: collection.embeddingModel,
     embeddingServiceId: normalizeEmbeddingServiceId(collection.embeddingProvider, collection.embeddingServiceId),
+    sourceFolder: collection.sourceFolder ?? null,
   };
 }
 
@@ -62,6 +64,8 @@ export function parseCollectionIndexSnapshot(input: unknown): CollectionIndexSna
       value.embeddingProvider,
       typeof value.embeddingServiceId === "string" && value.embeddingServiceId ? value.embeddingServiceId : null,
     ),
+    // Snapshots from before folder collections have none: uploaded documents.
+    sourceFolder: typeof value.sourceFolder === "string" && value.sourceFolder ? value.sourceFolder : null,
     // Only indexes built since incremental re-index carry it (older ones are rebuilt fully once).
     ...(typeof value.formatVersion === "number" ? { formatVersion: value.formatVersion } : {}),
     ...(typeof value.formatFingerprint === "string" ? { formatFingerprint: value.formatFingerprint } : {}),
@@ -75,7 +79,7 @@ export function buildCollectionIndexState(
   collection: Pick<
     RagCollection,
     "distanceMetric" | "chunkSize" | "chunkOverlap" | "embeddingProvider" | "embeddingModel" | "activePhysicalCollection"
-  > & { documentsChanged?: boolean; embeddingServiceId?: string | null },
+  > & { documentsChanged?: boolean; embeddingServiceId?: string | null; sourceFolder?: string | null },
   activeSnapshot: CollectionIndexSnapshot | null,
   currentFormatVersion: number = INDEX_FORMAT_VERSION,
 ): CollectionIndexState {
@@ -107,7 +111,8 @@ export function buildCollectionIndexState(
   }
 
   // Every reason is listed; the note explains the first one.
-  const changedFields = INDEX_SNAPSHOT_FIELDS.filter((field) => activeSnapshot[field] !== desiredSnapshot[field]);
+  // An absent value (a snapshot from before folder collections) counts as null (uploaded documents).
+  const changedFields = INDEX_SNAPSHOT_FIELDS.filter((field) => (activeSnapshot[field] ?? null) !== (desiredSnapshot[field] ?? null));
   const reasons: CollectionIndexReason[] = [];
   if (changedFields.length > 0) reasons.push("settings_changed");
   if (documentsChanged) reasons.push("documents_changed");

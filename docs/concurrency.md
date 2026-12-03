@@ -30,7 +30,7 @@ RAGStation serves many collections, tenants and users from one backend process, 
 **Index jobs are queued, not piled up.**
 - At most *Index jobs at once* (Settings > Load, default 2) jobs run at once.
 - Further jobs wait with a `queuePosition` and a live "Waiting for N other index jobs" progress message (computed by the server; the `JOB_WAITING_FOR_SLOT` event message is the static "Waiting for a free index slot."). They start in order, and cancelling a queued job takes it out of the queue.
-- Queued jobs survive a restart and start in their order; running jobs are marked interrupted. The sample collection's first job uses the same queue.
+- Queued jobs survive a restart and start in their order; running jobs are marked interrupted. The sample collection's first job and the jobs the folder check starts ([operations.md](./operations.md#index-lifecycle-and-cleanup)) use the same queue.
 
 **Users and tenants share fairly.**
 - Every embedding model or service has its own queue and every chat service its own slots, so a slow service never takes capacity from another one.

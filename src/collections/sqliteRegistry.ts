@@ -3,6 +3,7 @@ import path from "node:path";
 import { randomBytes, randomUUID } from "node:crypto";
 import Database from "better-sqlite3";
 import type { DistanceMetric } from "../config.js";
+import type { SourceFileStamp } from "../documents/collectionFiles.js";
 import type { EmbeddingProvider } from "../embeddings/models.js";
 import { createPhysicalCollectionName, generateCollectionId } from "./ids.js";
 import {
@@ -45,6 +46,7 @@ import type {
   IndexJob,
   IndexJobMode,
   IndexJobPlan,
+  IndexJobChanges,
   IndexJobRequestedMode,
   IndexJobEvent,
   IndexJobEventCode,
@@ -75,6 +77,7 @@ type CollectionRow = {
   display_name: string;
   description: string | null;
   system_prompt: string | null;
+  source_folder: string | null;
   rerank_model: string | null;
   rerank_candidates: number | null;
   rerank_min_score: number | null;
@@ -126,6 +129,8 @@ type IndexJobRow = {
   full_reason: FullReindexReason | null;
   reused_file_count: number | null;
   reused_chunk_count: number | null;
+  requested_by: string | null;
+  changes_json: string | null;
   lock_token: string;
   created_at: string;
   updated_at: string;
@@ -277,6 +282,7 @@ function initializeSchema(db: SqliteDatabase): void {
       display_name TEXT NOT NULL,
       description TEXT,
       system_prompt TEXT,
+      source_folder TEXT,
       rerank_model TEXT,
       rerank_candidates INTEGER,
       rerank_min_score REAL,
@@ -329,6 +335,10 @@ function initializeSchema(db: SqliteDatabase): void {
       full_reason TEXT,
       reused_file_count INTEGER,
       reused_chunk_count INTEGER,
+      source_fingerprint TEXT,
+      source_files_json TEXT,
+      changes_json TEXT,
+      requested_by TEXT,
       lock_token TEXT NOT NULL,
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL,
@@ -530,6 +540,13 @@ function migrateSchema(db: SqliteDatabase): void {
   ensureColumn(db, "index_jobs", "full_reason", "TEXT");
   ensureColumn(db, "index_jobs", "reused_file_count", "INTEGER");
   ensureColumn(db, "index_jobs", "reused_chunk_count", "INTEGER");
+  // Folder collections: the subfolder read, and the fingerprint of its files each index job saw.
+  ensureColumn(db, "collections", "source_folder", "TEXT");
+  ensureColumn(db, "index_jobs", "source_fingerprint", "TEXT");
+  // Who started a job, the file list it saw and what changed compared with the last succeeded job.
+  ensureColumn(db, "index_jobs", "source_files_json", "TEXT");
+  ensureColumn(db, "index_jobs", "changes_json", "TEXT");
+  ensureColumn(db, "index_jobs", "requested_by", "TEXT");
   // Per-service concurrency.
   ensureColumn(db, "embedding_services", "max_parallel_requests", "INTEGER NOT NULL DEFAULT 1");
   ensureColumn(db, "local_models", "suggestions_from", "TEXT");
@@ -791,6 +808,59 @@ class SqliteCollectionRegistry implements CollectionRegistry, AdminUserStore, Se
       .prepare("SELECT DISTINCT rerank_model FROM collections WHERE rerank_model IS NOT NULL AND status != 'archived' ORDER BY rerank_model")
       .all() as Array<{ rerank_model: string }>;
     return rows.map((row) => row.rerank_model);
+  }
+
+  setIndexJobSourceFingerprint(jobId: string, fingerprint: string, files?: SourceFileStamp[]): void {
+    if (files) {
+      this.db
+        .prepare("UPDATE index_jobs SET source_fingerprint = ?, source_files_json = ? WHERE id = ?")
+        .run(fingerprint, JSON.stringify(files), jobId);
+    } else {
+      this.db.prepare("UPDATE index_jobs SET source_fingerprint = ? WHERE id = ?").run(fingerprint, jobId);
+    }
+  }
+
+  setIndexJobChanges(jobId: string, changes: IndexJobChanges | null): void {
+    this.db
+      .prepare("UPDATE index_jobs SET changes_json = ? WHERE id = ?")
+      .run(changes ? JSON.stringify(changes) : null, jobId);
+  }
+
+  getLastSucceededJobSourceFiles(collectionId: string, excludeJobId?: string): SourceFileStamp[] | null {
+    const row = this.db
+      .prepare(
+        `SELECT source_files_json FROM index_jobs
+         WHERE collection_id = ? AND status = 'succeeded' AND source_files_json IS NOT NULL AND id != ?
+         ORDER BY created_at DESC, rowid DESC
+         LIMIT 1`,
+      )
+      .get(collectionId, excludeJobId ?? "") as { source_files_json: string } | undefined;
+    if (!row) return null;
+    try {
+      const parsed = JSON.parse(row.source_files_json) as unknown;
+      return Array.isArray(parsed) ? (parsed as SourceFileStamp[]) : null;
+    } catch {
+      return null;
+    }
+  }
+
+  getLastFinishedJobSourceFingerprint(collectionId: string): string | null {
+    const row = this.db
+      .prepare(
+        `SELECT source_fingerprint FROM index_jobs
+         WHERE collection_id = ? AND status NOT IN ('queued', 'running') AND source_fingerprint IS NOT NULL
+         ORDER BY created_at DESC, rowid DESC
+         LIMIT 1`,
+      )
+      .get(collectionId) as { source_fingerprint: string | null } | undefined;
+    return row?.source_fingerprint ?? null;
+  }
+
+  listFolderCollections(): RagCollection[] {
+    const rows = this.db
+      .prepare("SELECT * FROM collections WHERE source_folder IS NOT NULL AND status != 'archived' ORDER BY created_at, id")
+      .all() as CollectionRow[];
+    return rows.map(mapCollectionRow);
   }
 
   async listVisibleCollections(context: RequestContext): Promise<RagCollection[]> {
@@ -1529,6 +1599,7 @@ class SqliteCollectionRegistry implements CollectionRegistry, AdminUserStore, Se
         display_name,
         description,
         system_prompt,
+        source_folder,
         rerank_model,
         rerank_candidates,
         rerank_min_score,
@@ -1551,6 +1622,7 @@ class SqliteCollectionRegistry implements CollectionRegistry, AdminUserStore, Se
         @displayName,
         @description,
         @systemPrompt,
+        @sourceFolder,
         @rerankModel,
         @rerankCandidates,
         @rerankMinScore,
@@ -1574,6 +1646,7 @@ class SqliteCollectionRegistry implements CollectionRegistry, AdminUserStore, Se
       displayName: input.displayName,
       description: input.description ?? null,
       systemPrompt: input.systemPrompt ?? null,
+      sourceFolder: input.sourceFolder ?? null,
       rerankModel: input.rerankModel ?? null,
       rerankCandidates: input.rerankCandidates ?? null,
       rerankMinScore: input.rerankMinScore ?? null,
@@ -1625,6 +1698,7 @@ class SqliteCollectionRegistry implements CollectionRegistry, AdminUserStore, Se
     addPatch("displayName", "display_name", patch.displayName, updates, values);
     addNullablePatch("description", "description", patch.description, updates, values);
     addNullablePatch("systemPrompt", "system_prompt", patch.systemPrompt, updates, values);
+    addPatch("sourceFolder", "source_folder", patch.sourceFolder, updates, values);
     addNullablePatch("rerankModel", "rerank_model", patch.rerankModel, updates, values);
     addNullablePatch("rerankCandidates", "rerank_candidates", patch.rerankCandidates, updates, values);
     addNullablePatch("rerankMinScore", "rerank_min_score", patch.rerankMinScore, updates, values);
@@ -1756,6 +1830,8 @@ class SqliteCollectionRegistry implements CollectionRegistry, AdminUserStore, Se
         fullReason: null,
         reusedFileCount: null,
         reusedChunkCount: null,
+        requestedBy: context.userId,
+        changes: null,
         lockToken: input.lockToken ?? randomUUID(),
         createdAt: now,
         updatedAt: now,
@@ -1774,6 +1850,7 @@ class SqliteCollectionRegistry implements CollectionRegistry, AdminUserStore, Se
           target_embedding_service_id,
           target_chroma_configuration_json,
           requested_mode,
+          requested_by,
           lock_token,
           created_at,
           updated_at
@@ -1789,6 +1866,7 @@ class SqliteCollectionRegistry implements CollectionRegistry, AdminUserStore, Se
           @targetEmbeddingServiceId,
           @targetChromaConfigurationJson,
           @requestedMode,
+          @requestedBy,
           @lockToken,
           @createdAt,
           @updatedAt
@@ -1805,6 +1883,7 @@ class SqliteCollectionRegistry implements CollectionRegistry, AdminUserStore, Se
         targetEmbeddingServiceId: job.targetEmbeddingServiceId ?? null,
         targetChromaConfigurationJson: JSON.stringify(job.targetChromaConfiguration),
         requestedMode: job.requestedMode,
+        requestedBy: job.requestedBy,
         lockToken: job.lockToken,
         createdAt: job.createdAt,
         updatedAt: job.updatedAt,
@@ -2160,6 +2239,7 @@ class SqliteCollectionRegistry implements CollectionRegistry, AdminUserStore, Se
             embeddingProvider: existing.target_embedding_provider,
             embeddingModel: existing.target_embedding_model,
             embeddingServiceId: existing.target_embedding_service_id,
+            sourceFolder: collection.source_folder,
           }),
           ...(result.indexSettings ? { formatVersion: result.indexSettings.formatVersion } : {}),
           ...(result.indexSettings?.formatFingerprint ? { formatFingerprint: result.indexSettings.formatFingerprint } : {}),
@@ -2805,6 +2885,7 @@ function mapCollectionRow(row: CollectionRow): RagCollection {
     displayName: row.display_name,
     description: row.description ?? undefined,
     systemPrompt: row.system_prompt ?? undefined,
+    sourceFolder: row.source_folder ?? null,
     rerankModel: row.rerank_model ?? undefined,
     rerankCandidates: row.rerank_candidates ?? undefined,
     rerankMinScore: row.rerank_min_score ?? undefined,
@@ -2917,6 +2998,16 @@ function mapChatSettingsRow(row: ChatSettingsRow): ChatSettings {
   };
 }
 
+function parseJobChanges(json: string | null | undefined): IndexJobChanges | null {
+  if (!json) return null;
+  try {
+    const parsed = JSON.parse(json) as unknown;
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? (parsed as IndexJobChanges) : null;
+  } catch {
+    return null;
+  }
+}
+
 function mapIndexJobRow(row: IndexJobRow): IndexJob {
   return {
     id: row.id,
@@ -2940,6 +3031,8 @@ function mapIndexJobRow(row: IndexJobRow): IndexJob {
     fullReason: row.full_reason ?? null,
     reusedFileCount: row.reused_file_count ?? null,
     reusedChunkCount: row.reused_chunk_count ?? null,
+    requestedBy: row.requested_by ?? null,
+    changes: parseJobChanges(row.changes_json),
     lockToken: row.lock_token,
     createdAt: row.created_at,
     updatedAt: row.updated_at,

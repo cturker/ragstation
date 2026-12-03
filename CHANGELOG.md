@@ -4,6 +4,16 @@ What each release changed. The Docker image `ghcr.io/kmkarakaya/ragstation:lates
 
 Before 1.0, a release may change the API or settings in ways that need action; its notes then say what to do (for example re-index a collection).
 
+## 0.5.0 (2026-12-03)
+
+Search folders you already have, without uploading them.
+
+- **Server folders.** An admin can create a collection that reads a subfolder of a folder the machine owner chose (`RAG_SOURCE_FOLDERS_DIR`; Docker: `./source-folders`, mounted read-only, or `RAG_SOURCE_FOLDERS_HOST_DIR`). The admin picks the subfolder in **New collection** (collection field `sourceFolder`, `GET /v1/admin/source-folders`); only admins can (capability `manageSourceFolders`), and the real path, symlinks resolved, must stay inside the root. This is not the old `sourcePath`: no operator can point a collection at any server folder.
+- **Read-only, and checked for changes.** Uploads and deletes on such a collection are refused (`409 COLLECTION_FILES_READ_ONLY`), and deleting the collection never touches your folder. Every few minutes the server compares the folder with the last index and starts an incremental re-index when files changed (Settings > Housekeeping > *Folder check interval*, `folderScanIntervalMinutes`, default 5, 0 = only by hand). Sources show the path inside the folder (`hr/policies/leave.pdf`), never a server path.
+- **See what changed.** Jobs show who started them (a person, "Folder check" or "System") and which files were added, changed or removed since the last index (`requestedBy` and `changes` on every job). The Documents tab of a folder collection says whether the index matches the folder (`folderIndex` in the files response) and marks files that are not indexed yet or changed since indexing.
+- **To use it in Docker,** set `RAG_SOURCE_FOLDERS_HOST_DIR` in `.env` to a folder on your computer (for example `C:/Users/<you>/Documents`), or put folders into `./source-folders` next to `docker-compose.yml`, and run `docker compose up -d` again (an existing install also needs the new `docker-compose.yml`). When no folder is shared yet, the panel explains these steps.
+- **`.env` comes with the release.** Every release now includes `env.example` (a copy of `.env.example`), and the install steps download it as `.env` next to `docker-compose.yml`. An existing install can download it under another name to see the new variables; updating never overwrites your `.env`. Details: [docs/configuration.md](docs/configuration.md), [docs/admin_api_endpoints.md](docs/admin_api_endpoints.md).
+
 ## 0.4.0 (2026-12-02)
 
 Better ordering of search results, and your own retrieval models.

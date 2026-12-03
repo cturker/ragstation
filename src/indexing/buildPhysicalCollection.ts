@@ -1,6 +1,6 @@
 import path from "node:path";
 import { analyzeIndexingSource, SUPPORTED_EXTENSIONS, type LoadedFile } from "../ingestion/pipeline.js";
-import { collectionFolder } from "../documents/collectionFiles.js";
+import { resolveCollectionSource, sourceSnapshot, type SourceFileStamp } from "../documents/collectionFiles.js";
 import { getSharedParser, type SourceParser } from "../ingestion/parsingWorkerHost.js";
 import {
   createPhysicalChromaCollection,
@@ -42,6 +42,7 @@ function portableFilePath(filePath: string, folder: string): string {
 const JOB_PHASE_COUNT = 6;
 /** A build of a collection without documents (none uploaded yet, or none of a supported type) stops with this. */
 export const NO_DOCUMENTS_MESSAGE = `This collection has no indexable documents. Upload documents (${SUPPORTED_EXTENSIONS.join(", ")}), then re-index.`;
+export const NO_FOLDER_DOCUMENTS_MESSAGE = `The server folder of this collection has no indexable documents (${SUPPORTED_EXTENSIONS.join(", ")}).`;
 /** Chunks embedded and then written together in step 5 (a slice is written only once it is fully embedded). */
 
 export const WRITE_SLICE_SIZE = 64;
@@ -125,6 +126,11 @@ export async function buildPhysicalCollection(input: {
   mode?: IndexJobRequestedMode;
   /** Called when the mode is decided, and again with the reuse counts once chunking is done. */
   onPlan?: (plan: IndexJobPlan) => Promise<void> | void;
+  /**
+   * The source's indexable files as this build found them (before reading; uploads and server folders alike): the
+   * fingerprint lets the folder check tell later whether files changed, the list shows what a job changed.
+   */
+  onSourceSnapshot?: (snapshot: { fingerprint: string; files: SourceFileStamp[] }) => Promise<void> | void;
   deps?: {
     analyzeIndexingSource?: typeof analyzeIndexingSource;
     createPhysicalChromaCollection?: typeof createPhysicalChromaCollection;
@@ -314,17 +320,19 @@ export async function buildPhysicalCollection(input: {
       return parser.loadFile(file);
     };
 
-    // The collection's own folder of uploaded documents; it does not exist until the first upload.
-    const sourceFolder = collectionFolder(runtimeConfig, collection.id);
+    // The collection's own folder of uploaded documents (it does not exist until the first upload), or the
+    // server folder it reads, checked again against the server folders root.
+    const source = await resolveCollectionSource(runtimeConfig, collection);
+    const sourceFolder = source.folder;
+    if (input.onSourceSnapshot) await input.onSourceSnapshot(await sourceSnapshot(sourceFolder));
     log(`Analyzing indexing source from ${sourceFolder}`);
     await onEvent?.({
       status: "running",
       stage: "loading_source",
       code: "SOURCE_ANALYSIS_STARTED",
       message: "Analyzing indexing source.",
-      details: {
-        sourcePath: sourceFolder,
-      },
+      // Admins see the server folder relative to its root; an uploads folder is the collection's own.
+      details: source.kind === "folder" ? { sourceFolder: source.sourceFolder } : { sourcePath: sourceFolder },
       progress: {
         phase: 3,
         phaseCount: JOB_PHASE_COUNT,
@@ -394,7 +402,7 @@ export async function buildPhysicalCollection(input: {
     const documents = analysis.documents;
 
     if (documents.length === 0) {
-      throw new Error(NO_DOCUMENTS_MESSAGE);
+      throw new Error(source.kind === "folder" ? NO_FOLDER_DOCUMENTS_MESSAGE : NO_DOCUMENTS_MESSAGE);
     }
 
     if (signal?.aborted) throw new Error("Build aborted");
@@ -550,7 +558,7 @@ export async function buildPhysicalCollection(input: {
           // The file must still be the one whose vectors are copied; edited since it was hashed, its text would be
           // paired with vectors of the old content.
           if (loaded.some((document) => document.metadata.sourceHash !== reused.sourceHash)) {
-            throw new Error(`${info.sourcePath} changed during indexing; re-index again.`);
+            throw new Error(`${portableFilePath(info.sourcePath, sourceFolder)} changed during indexing; re-index again.`);
           }
           const chunks = await splitDocuments(loaded, { chunkSize: indexSettings.chunkSize, chunkOverlap: indexSettings.chunkOverlap });
           for (const chunk of chunks) {
@@ -565,7 +573,7 @@ export async function buildPhysicalCollection(input: {
       }
       const text = (await texts).get(info.documentId)?.[info.position];
       if (text === undefined) {
-        throw new Error(`The stored text of ${info.sourcePath} could not be read from the active index, and reading the file again gave different chunks. Re-index with mode "full".`);
+        throw new Error(`The stored text of ${portableFilePath(info.sourcePath, sourceFolder)} could not be read from the active index, and reading the file again gave different chunks. Re-index with mode "full".`);
       }
       return text;
     };

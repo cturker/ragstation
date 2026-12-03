@@ -13,6 +13,7 @@ import { registerSettingsRoutes } from "./settingsRoutes.js";
 import { startReindexJob } from "../indexing/jobs.js";
 import type { RequestContext } from "./requestContext.js";
 import type {
+  CollectionRegistry,
   CreateCollectionInput,
   IndexJob,
   IndexJobContext,
@@ -69,8 +70,13 @@ import {
   placeUploadedFile,
   removeCollectionFolder,
   collectionFolder,
+  listSourceSubfolders,
+  resolveCollectionSource,
+  resolveSourceFolder,
+  type CollectionFile,
   type RejectedUpload,
 } from "../documents/collectionFiles.js";
+import { diffSourceFiles } from "../indexing/sourceChanges.js";
 import { SUPPORTED_EXTENSIONS } from "../ingestion/pipeline.js";
 import { describeFileFormats } from "../ingestion/formats.js";
 import { concurrencyLimitStates } from "../rag.js";
@@ -108,9 +114,53 @@ export function changedCollectionFields(before: RagCollection, after: RagCollect
   const fields: Array<keyof RagCollection> = [
     "displayName", "description", "status", "embeddingProvider", "embeddingModel", "embeddingServiceId",
     "distanceMetric", "chromaCollectionConfiguration", "chunkSize", "chunkOverlap", "retrievalK", "retrievalDistanceThreshold",
-    "systemPrompt", "rerankModel", "rerankCandidates", "rerankMinScore",
+    "systemPrompt", "sourceFolder", "rerankModel", "rerankCandidates", "rerankMinScore",
   ];
   return fields.filter((field) => JSON.stringify(before[field] ?? null) !== JSON.stringify(after[field] ?? null));
+}
+
+type FolderIndexStatus = "never_indexed" | "indexing" | "in_sync" | "changes_pending" | "unknown";
+
+/** Whether a folder collection's index matches its folder, from the listing and the files the last succeeded job saw. */
+async function describeFolderIndex(
+  registry: CollectionRegistry,
+  runtimeConfig: { folderScanIntervalMinutes: number },
+  context: RequestContext,
+  collection: RagCollection,
+  files: CollectionFile[],
+) {
+  const activeJob = await registry.getActiveJobForCollection(context, collection.id);
+  const running = activeJob && (activeJob.status === "queued" || activeJob.status === "running") ? activeJob : null;
+  const finished = (await registry.listJobs(context, {
+    collectionId: collection.id,
+    statuses: ["succeeded", "failed", "cancelled"],
+    limit: 1,
+  })).jobs[0]?.job;
+  const previous = collection.activePhysicalCollection
+    ? registry.getLastSucceededJobSourceFiles(collection.id)
+    : null;
+  const supported = files.filter((file) => file.supported);
+  const diff = previous ? diffSourceFiles(previous, supported, Infinity) : null;
+  const pending = {
+    added: diff?.addedFiles ?? [],
+    changed: diff?.changedFiles ?? [],
+    removed: diff?.removedFiles ?? [],
+  };
+  let status: FolderIndexStatus;
+  if (!collection.activePhysicalCollection) status = "never_indexed";
+  else if (running) status = "indexing";
+  else if (!diff) status = "unknown";
+  else status = diff.added + diff.changed + diff.removed === 0 ? "in_sync" : "changes_pending";
+  return {
+    status,
+    lastIndexedAt: collection.lastIndexedAt ?? null,
+    checkIntervalMinutes: runtimeConfig.folderScanIntervalMinutes,
+    activeJob: running ? { id: running.id, status: running.status as "queued" | "running" } : null,
+    lastFinishedJob: finished
+      ? { id: finished.id, status: finished.status as "succeeded" | "failed" | "cancelled", finishedAt: finished.finishedAt ?? null }
+      : null,
+    pending,
+  };
 }
 
 function serializeJob(
@@ -688,6 +738,61 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
     return next;
   }
 
+  /**
+   * A server folder a create or update names, checked: only admins choose one (manageSourceFolders), and it must be a
+   * real subfolder of RAG_SOURCE_FOLDERS_DIR. Returns its normalised relative path, or null for uploads.
+   */
+  async function chosenSourceFolder(res: Response, value: string | null | undefined): Promise<string | null> {
+    if (value === undefined || value === null) return null;
+    const session = res.locals.adminSessionRecord as AdminSessionRecord | undefined;
+    if (!session || !adminAuth.hasAdminCapability(session.role, "manageSourceFolders")) {
+      throw new HttpError(403, "FORBIDDEN", "Only admins can point a collection at a server folder.");
+    }
+    return (await resolveSourceFolder(runtimeConfig, value)).relative;
+  }
+
+  /**
+   * A new server folder for an existing collection: only for collections that already read one (uploads and server
+   * folders are fixed at creation), only by admins, and not while a job reads the folder.
+   */
+  async function changedSourceFolder(
+    res: Response,
+    context: RequestContext,
+    existing: RagCollection,
+    value: string | undefined,
+  ): Promise<string | undefined> {
+    if (value === undefined) return undefined;
+    if (!existing.sourceFolder) {
+      throw new HttpError(400, "COLLECTION_SOURCE_FIXED", "This collection holds uploaded documents; create a new collection to read a server folder.");
+    }
+    const relative = await chosenSourceFolder(res, value);
+    if (relative === existing.sourceFolder) return undefined;
+    const activeJob = await deps.registry!.getActiveJobForCollection(context, existing.id);
+    if (activeJob && (activeJob.status === "queued" || activeJob.status === "running")) {
+      throw new HttpError(
+        409,
+        "COLLECTION_INDEX_ALREADY_RUNNING",
+        `Index job ${activeJob.id} is ${activeJob.status}; change the folder after it finishes.`,
+        { jobId: activeJob.id, status: activeJob.status },
+      );
+    }
+    return relative ?? undefined;
+  }
+
+  // Subfolders of the server folders root, for choosing a collection's folder (admins only).
+  router.get("/source-folders", async (req, res, next) => {
+    try {
+      if (runtimeConfig.sourceFoldersDir === null) {
+        res.json({ configured: false, path: "", folders: [] });
+        return;
+      }
+      const requested = typeof req.query.path === "string" ? req.query.path : "";
+      res.json({ configured: true, ...(await listSourceSubfolders(runtimeConfig, requested)) });
+    } catch (error) {
+      next(error);
+    }
+  });
+
   router.post("/collections", requireRegistry, async (req, res, next) => {
     try {
       const parsed = collectionCreateSchema.safeParse(req.body);
@@ -700,6 +805,7 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
       const context = res.locals.requestContext as RequestContext;
 
       const input: CreateCollectionInput = buildCreateCollectionInput(parsed.data, runtimeConfig);
+      input.sourceFolder = await chosenSourceFolder(res, parsed.data.sourceFolder);
       input.systemPrompt = (await storedCollectionSystemPrompt(context, parsed.data.systemPrompt)) ?? undefined;
       assertChunkSettings(input);
       const provider = input.embeddingProvider ?? defaultEmbeddingTarget().provider;
@@ -753,6 +859,8 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
         // The limit of answer generation, stated by the server (the LLM runs outside RAGStation). The settings
         // themselves are at GET /v1/admin/settings.
         generation: { note: LLM_CONCURRENCY_NOTE },
+        // Whether collections can read a server folder (RAG_SOURCE_FOLDERS_DIR); the paths stay on the server.
+        sourceFolders: { configured: runtimeConfig.sourceFoldersDir !== null },
         builtinThreads: runtimeConfig.embedding.builtinThreads,
         // Built-in rerank models and the allowed range of passages scored per search (collection settings).
         reranking: {
@@ -1015,6 +1123,7 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
       });
       const patch = await withUpdateEmbeddingService(context, existing, {
         ...parsed.data,
+        sourceFolder: await changedSourceFolder(res, context, existing, parsed.data.sourceFolder),
         systemPrompt: await storedCollectionSystemPrompt(context, parsed.data.systemPrompt),
       });
       const collection = await deps.registry!.updateCollection(context, collectionId, patch);
@@ -1038,7 +1147,8 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
         await deps.jobRunner!.abort(jobId);
       }
 
-      // The uploaded documents belong to the collection and go with it.
+      // The uploaded documents belong to the collection and go with it. A server folder is never touched: this
+      // only removes data/collections/<id>.
       await removeCollectionFolder(runtimeConfig, collection.id);
 
       res.locals.collectionId = collectionId;
@@ -1055,13 +1165,21 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
       const collectionId = req.params.collectionId as string;
       const context = res.locals.requestContext as RequestContext;
       const collection = await requireVisibleCollection(context, collectionId);
-      const files = await listCollectionFiles(collectionFolder(runtimeConfig, collection.id));
+      const source = await resolveCollectionSource(runtimeConfig, collection);
+      const files = await listCollectionFiles(source.folder);
       res.json({
         collectionId,
+        // A server-folder collection is read-only here: its files are changed in the folder itself.
+        sourceFolder: source.kind === "folder" ? source.sourceFolder : null,
+        writable: source.writable,
         files,
         fileCount: files.length,
         totalBytes: files.reduce((sum, file) => sum + file.sizeBytes, 0),
         indexState: collection.indexState,
+        // Only for folder collections: does the index match the folder (nothing is read, only the listing above).
+        ...(source.kind === "folder"
+          ? { folderIndex: await describeFolderIndex(deps.registry!, runtimeConfig, context, collection, files) }
+          : {}),
       });
     } catch (error) {
       next(error);
@@ -1071,6 +1189,15 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
   /** Checks shared by upload and delete: visible, and no index job reading the folder. */
   async function requireWritableCollection(context: RequestContext, collectionId: string) {
     const collection = await requireVisibleCollection(context, collectionId);
+    // Never write to or delete from a server folder: its files are managed there, not through RAGStation.
+    if (collection.sourceFolder) {
+      throw new HttpError(
+        409,
+        "COLLECTION_FILES_READ_ONLY",
+        `This collection reads the server folder "${collection.sourceFolder}"; add, change or remove its files in that folder.`,
+        { sourceFolder: collection.sourceFolder },
+      );
+    }
     const activeJob = await deps.registry!.getActiveJobForCollection(context, collectionId);
     if (activeJob && (activeJob.status === "queued" || activeJob.status === "running")) {
       throw new HttpError(

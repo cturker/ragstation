@@ -161,6 +161,12 @@ export const SETTING_DEFINITIONS: readonly SettingDefinition[] = [
     schema: int(1, 3650).nullable(),
   },
   {
+    key: "folderScanIntervalMinutes", group: "housekeeping", type: "integer", unit: "minutes", min: 0, max: 1440,
+    label: "Folder check interval",
+    description: "How often collections that read a server folder are checked for added, changed or removed files; a change starts an incremental re-index. 0 = never (re-index by hand).",
+    schema: int(0, 1440),
+  },
+  {
     key: "checkForUpdates", group: "housekeeping", type: "boolean",
     label: "Check for new versions",
     description: "Admins see in the panel when a newer RAGStation release is available. The admin's browser asks GitHub's public releases API; the server sends nothing.",
@@ -293,6 +299,7 @@ export function applySettings(runtimeConfig: ResolvedConfig, values: SettingValu
   };
   runtimeConfig.cleanupRetentionMs = values.retiredIndexRetentionMinutes * 60_000;
   runtimeConfig.logRetentionDays = values.logRetentionDays;
+  runtimeConfig.folderScanIntervalMinutes = values.folderScanIntervalMinutes;
   runtimeConfig.checkForUpdates = values.checkForUpdates;
 }
 

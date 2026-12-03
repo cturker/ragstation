@@ -48,6 +48,7 @@ export const MACHINE_ENV = {
   embeddingCacheDir: "RAG_EMBEDDING_CACHE_DIR",
   builtinThreads: "RAG_EMBEDDING_BUILTIN_THREADS",
   sampleCollection: "RAG_SAMPLE_COLLECTION",
+  sourceFoldersDir: "RAG_SOURCE_FOLDERS_DIR",
 } as const;
 
 function envValue(env: NodeJS.ProcessEnv, name: string): string | undefined {
@@ -61,6 +62,11 @@ function envInteger(env: NodeJS.ProcessEnv, name: string, fallback: number, chec
   const value = Number(raw);
   if (!Number.isInteger(value) || !check(value)) throw new Error(`Invalid ${name}: expected ${rule}, got "${raw}".`);
   return value;
+}
+
+function sourceFoldersDir(env: NodeJS.ProcessEnv, cwd: string): string | null {
+  const value = envValue(env, MACHINE_ENV.sourceFoldersDir);
+  return value ? path.resolve(cwd, value) : null;
 }
 
 function envBoolean(env: NodeJS.ProcessEnv, name: string, fallback: boolean): boolean {
@@ -92,6 +98,7 @@ export const SETTING_DEFAULTS = {
   maxContextTokens: null as number | null,
   retiredIndexRetentionMinutes: 60,
   logRetentionDays: null as number | null,
+  folderScanIntervalMinutes: 5,
   checkForUpdates: true,
 };
 
@@ -131,6 +138,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, cwd = process.c
     sampleCollectionEnabled: envBoolean(env, MACHINE_ENV.sampleCollection, true),
     /** Every collection's uploaded documents live in `<uploadsDir>/<collection id>`. */
     uploadsDir: path.resolve(cwd, UPLOADS_DIR),
+    /**
+     * Root of the server folders a collection may read instead of uploads (admins pick a subfolder); null = off.
+     * In Docker it is a read-only bind mount.
+     */
+    sourceFoldersDir: sourceFoldersDir(env, cwd),
     readyTimeoutMs: READY_TIMEOUT_MS,
 
     // ---- Panel settings (src/settings.ts applies the saved values onto these fields, at start and on every save) ----
@@ -161,6 +173,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, cwd = process.c
     rateLimitMaxRequestsPerWindow: defaults.rateLimitPerMinute,
     /** null: operational logs (and the audit log) are kept forever. */
     logRetentionDays: defaults.logRetentionDays,
+    /** How often collections that read a server folder are checked for changes, in minutes; 0 = never. */
+    folderScanIntervalMinutes: defaults.folderScanIntervalMinutes,
     /** Whether admins see a notice in the panel when a newer release exists (the admin's browser asks GitHub). */
     checkForUpdates: defaults.checkForUpdates,
     uploadMaxFileSizeBytes: defaults.maxUploadFileSizeMb * 1024 * 1024,
