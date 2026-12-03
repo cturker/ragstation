@@ -1,4 +1,5 @@
 import type { NextFunction, Request, Response } from "express";
+import { DEFAULT_TENANT_ID } from "../admin/users.js";
 import type { RequestContext } from "../http/requestContext.js";
 
 export const OPERATIONAL_LOG_STATUSES = ["started", "succeeded", "failed", "rejected", "skipped", "cancelled"] as const;
@@ -149,10 +150,14 @@ export function createOperationalHttpLogger(
       // A text/event-stream response is 200 even when the request failed; the error event's status counts.
       const statusCode = typeof res.locals.streamStatusCode === "number" ? res.locals.streamStatusCode : res.statusCode;
       const source = requestSourceFields(context, fullPath, options);
+      // An admin request refused for want of a session or role names no user: x-user-id / x-tenant-id are the
+      // caller's claims, and would let it put its attempts under someone else or in another tenant.
+      const refusedAdmin = fullPath.startsWith("/v1/admin") && !res.locals.adminSessionRecord
+        && (statusCode === 401 || statusCode === 403);
       emitOperationalLog(logEvent, {
         requestId: context?.requestId,
-        tenantId: context?.tenantId,
-        userId: source.userId,
+        tenantId: refusedAdmin ? DEFAULT_TENANT_ID : context?.tenantId,
+        userId: refusedAdmin ? undefined : source.userId,
         accessKeyId: source.accessKeyId,
         clientIp: source.clientIp,
         collectionId: res.locals.collectionId ?? target.collectionId,

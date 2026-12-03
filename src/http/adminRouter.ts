@@ -32,7 +32,8 @@ import {
   validateCollectionDraft,
 } from "./collectionValidation.js";
 import { createAdminAuthService, NO_ADMIN_USERS, requireCapability, type AdminAuthService, type AdminSessionRecord } from "./adminAuth.js";
-import { isAdminUserStore } from "../admin/users.js";
+import { DEFAULT_TENANT_ID, isAdminUserStore } from "../admin/users.js";
+import { auditSafeText, createAuditThrottle, takeLayered } from "../observability/auditThrottle.js";
 import { registerSetupRoutes, registerUserRoutes, sessionResponse } from "./userRoutes.js";
 import {
   BUILTIN_EMBEDDING_SERVICE_ID,
@@ -93,7 +94,7 @@ import { appVersion } from "../version.js";
 import { prepareRerankModel, rerankModelState } from "../reranking/builtinReranker.js";
 import { loadCollectionSystemPrompt, loadDefaultSystemPrompt, storedSystemPrompt } from "../systemPrompts.js";
 import { processStats } from "../observability/processStats.js";
-import { OPERATIONAL_LOG_STATUSES } from "../observability/logger.js";
+import { emitOperationalLog, OPERATIONAL_LOG_STATUSES, type OperationalLogStatus } from "../observability/logger.js";
 import { isActiveJob, summarizeJobProgress, type IndexJobProgressSummary } from "../indexing/jobProgress.js";
 
 type UploadRequest = Request & { uploadFolder?: string; rejectedUploads?: RejectedUpload[] };
@@ -364,7 +365,47 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
     return uniqueJobIds;
   }
 
+  // Failed and refused sign-ins of one name from one address: at most one audit row a minute (a guessing loop).
+  const signInThrottle = createAuditThrottle();
+
+  /** The audit row of a sign-in or sign-out: the name (never the password) and the address. */
+  function logSignIn(
+    res: express.Response,
+    entry: { operation: string; status: OperationalLogStatus; username: string; tenantId?: string; errorCode?: string },
+  ): void {
+    if (!deps.logEvent) return;
+    const context = res.locals.requestContext as RequestContext | undefined;
+    const clientIp = context?.client?.ip;
+    let suppressed = 0;
+    if (entry.status !== "succeeded") {
+      // This name from this address once a minute; the address 20 and everyone 300 times, whatever names are tried.
+      const taken = takeLayered(signInThrottle, [
+        [`${entry.operation}|${clientIp ?? ""}|${entry.username}`, 1],
+        [`addr:${clientIp ?? ""}`, 20],
+        ["*", 300],
+      ]);
+      if (!taken.emit) return;
+      suppressed = taken.suppressed;
+    }
+    emitOperationalLog(deps.logEvent, {
+      requestId: context?.requestId,
+      // The user's tenant once known; never the x-tenant-id header.
+      tenantId: entry.tenantId ?? DEFAULT_TENANT_ID,
+      userId: entry.username,
+      operation: entry.operation,
+      status: entry.status,
+      errorCode: entry.errorCode,
+      clientIp,
+      details: {
+        ...(context?.client?.userAgent ? { userAgent: context.client.userAgent } : {}),
+        ...(suppressed > 0 ? { suppressed } : {}),
+      },
+    });
+  }
+
   router.post("/auth/login", async (req, res, next) => {
+    // What was typed as the name, as the audit log shows it (lower case, bounded).
+    let attemptedName: string | undefined;
     try {
       const parsed = adminLoginSchema.safeParse(req.body);
       if (!parsed.success) {
@@ -372,17 +413,23 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
           issues: parsed.error.issues,
         });
       }
+      attemptedName = auditSafeText(parsed.data.username.trim().toLowerCase(), 64);
 
       const session = await adminAuth.login(parsed.data.username, parsed.data.password, req.ip ?? req.socket.remoteAddress ?? "");
       if (!session) {
+        logSignIn(res, { operation: "login_failed", status: "failed", username: attemptedName, errorCode: "UNAUTHORIZED" });
         throw new HttpError(401, "UNAUTHORIZED", "Invalid admin credentials.");
       }
 
+      logSignIn(res, { operation: "login_succeeded", status: "succeeded", username: session.username, tenantId: session.tenantId });
       adminAuth.setSessionCookie(res, session.sessionId);
       res.setHeader("Cache-Control", "no-store");
       res.json(sessionResponse(session));
     } catch (error) {
       if (error instanceof HttpError && error.statusCode === 429) {
+        if (attemptedName !== undefined) {
+          logSignIn(res, { operation: "login_locked", status: "rejected", username: attemptedName, errorCode: error.code });
+        }
         const retryAfterMs = Number((error.details as { retryAfterMs?: number } | undefined)?.retryAfterMs ?? 60_000);
         res.setHeader("Retry-After", String(Math.max(1, Math.ceil(retryAfterMs / 1000))));
       }
@@ -392,7 +439,10 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
 
   router.post("/auth/logout", async (req, res, next) => {
     try {
+      // Signing out never depends on the audit row: a failed lookup only leaves the row out.
+      const session = await adminAuth.getSessionSummaryFromRequest(req).catch(() => null);
       adminAuth.logout(req, res);
+      if (session) logSignIn(res, { operation: "logout", status: "succeeded", username: session.username, tenantId: session.tenantId });
       res.status(204).send();
     } catch (error) {
       next(error);

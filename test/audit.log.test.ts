@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { createSqliteCollectionRegistry } from "../src/collections/sqliteRegistry.js";
+import { auditSafeText, createAuditThrottle, takeLayered } from "../src/observability/auditThrottle.js";
 import { parseTrustProxy } from "../src/config.js";
 import type { RequestContext } from "../src/http/requestContext.js";
 import { requestSourceFields } from "../src/observability/logger.js";
@@ -83,5 +84,41 @@ describe("audit log filters", () => {
     assert.equal(both.auditLog.length, 2);
     assert.equal((await registry.listAuditLog!(tenantB, { accessKeyId: ["ak_2"] })).auditLog.length, 0);
     registry.close?.();
+  });
+});
+
+describe("audit throttle", () => {
+  it("lets one row per key a window through and counts the rest into the next row", () => {
+    let nowMs = 0;
+    const throttle = createAuditThrottle({ windowMs: 1000, maxKeys: 2, now: () => nowMs });
+    assert.deepEqual(throttle.take("a"), { emit: true, suppressed: 0 });
+    for (let i = 0; i < 5; i++) assert.equal(throttle.take("a").emit, false);
+    assert.deepEqual(throttle.take("b"), { emit: true, suppressed: 0 }, "keys are separate");
+    nowMs = 1000;
+    assert.deepEqual(throttle.take("a"), { emit: true, suppressed: 5 });
+    assert.equal(throttle.take("a").emit, false);
+    throttle.take("c");
+    throttle.take("d");
+    assert.deepEqual(throttle.take("a"), { emit: true, suppressed: 0 }, "bounded: the oldest keys are dropped");
+  });
+});
+
+describe("layered audit throttle", () => {
+  it("a row passes only when every level allows it, and refused rows do not use up broader levels", () => {
+    let nowMs = 0;
+    const throttle = createAuditThrottle({ windowMs: 1000, now: () => nowMs });
+    const levels = (caller: string) => [[`c:${caller}`, 1], ["addr:1.2.3.4", 3], ["*", 100]] as const;
+    assert.equal(takeLayered(throttle, levels("a")).emit, true);
+    assert.equal(takeLayered(throttle, levels("a")).emit, false, "the same caller again");
+    assert.equal(takeLayered(throttle, levels("b")).emit, true);
+    assert.equal(takeLayered(throttle, levels("c")).emit, true);
+    assert.equal(takeLayered(throttle, levels("d")).emit, false, "the address limit, though d is new");
+    nowMs = 1000;
+    assert.deepEqual(takeLayered(throttle, levels("a")), { emit: true, suppressed: 2 }, "a's own and the address's left-out rows");
+  });
+
+  it("keeps text printable and bounded", () => {
+    assert.equal(auditSafeText("a\nb\u0000c\u007f", 100), "a?b?c?");
+    assert.equal(auditSafeText("abcdef", 3), "abc");
   });
 });

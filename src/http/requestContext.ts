@@ -21,7 +21,8 @@ export type RequestContext = {
 const MAX_CLIENT_FIELD_LENGTH = 200;
 
 function clip(value: string | undefined): string | undefined {
-  const trimmed = value?.trim();
+  // Control characters out: they could fake lines where the audit log is shown.
+  const trimmed = value?.trim().replace(/[\u0000-\u001f\u007f]/g, "?");
   return trimmed ? trimmed.slice(0, MAX_CLIENT_FIELD_LENGTH) : undefined;
 }
 
@@ -35,7 +36,8 @@ function readHeaderValue(value: string | string[] | undefined): string | undefin
 
 export function createRequestContext(req: Request): RequestContext {
   return {
-    requestId: readHeaderValue(req.headers["x-request-id"])?.trim() || randomUUID(),
+    // The caller's id is echoed and logged: bounded, and printable characters only.
+    requestId: readHeaderValue(req.headers["x-request-id"])?.trim().replace(/[^\x20-\x7e]/g, "").slice(0, 100) || randomUUID(),
     tenantId: readHeaderValue(req.headers["x-tenant-id"])?.trim() || "default",
     userId: readHeaderValue(req.headers["x-user-id"])?.trim() || "local-dev",
     client: {

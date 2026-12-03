@@ -329,6 +329,94 @@ describe("the public RAG API with access keys", () => {
     assert.ok(clientIp && clientIp !== "203.0.113.7" && clientIp.endsWith("127.0.0.1"), JSON.stringify(created));
   });
 
+  it("refused requests leave one access_denied row per reason, website and caller a minute, never the token", async () => {
+    const { registry: reg } = await start();
+    const { own, other, bearer, key } = await seed(reg);
+    const denied = () => logs.filter((event) => event.operation === "access_denied");
+    const wrongToken = "rsk_wrong_token_value";
+
+    for (let i = 0; i < 100; i++) {
+      const response = await call("POST", `/v1/rag/collections/${own.id}/retrieve`, {
+        body: { question: "q" },
+        headers: { authorization: `Bearer ${wrongToken}`, "x-tenant-id": "tenant-b" },
+      });
+      assert.equal(response.status, 401);
+    }
+    assert.equal(denied().length, 1, "a flood is one row a minute");
+    const invalid = denied()[0]!;
+    assert.deepEqual([invalid.status, invalid.errorCode, invalid.tenantId], ["rejected", "ACCESS_KEY_INVALID", "default"],
+      "the tenant is never the caller's x-tenant-id");
+    assert.match(String(invalid.details?.keyFingerprint), /^[0-9a-f]{8}$/);
+    assert.equal(JSON.stringify(invalid).includes(wrongToken), false);
+    assert.ok(invalid.clientIp, "a refusal keeps the address");
+
+    await call("POST", `/v1/rag/collections/${own.id}/retrieve`, { body: { question: "q" }, headers: { ...bearer, origin: "https://evil.example.com" } });
+    await call("POST", `/v1/rag/collections/${other.id}/retrieve`, { body: { question: "q" }, headers: bearer });
+    await call("POST", `/v1/rag/collections/${own.id}/retrieve`, { body: { question: "q" }, headers: { origin: "https://evil.example.com" } });
+    await call("OPTIONS", `/v1/rag/collections/${own.id}/retrieve`, { headers: { origin: SITE, "access-control-request-headers": "authorization" } });
+    assert.deepEqual(denied().slice(1).map((event) => [event.errorCode, event.accessKeyId, event.tenantId, event.details?.origin]), [
+      ["ACCESS_KEY_ORIGIN_NOT_ALLOWED", key.id, "tenant-a", "https://evil.example.com"],
+      ["COLLECTION_NOT_FOUND", key.id, "tenant-a", undefined],
+      ["ACCESS_KEY_REQUIRED", undefined, "default", "https://evil.example.com"],
+    ], "a preflight is not a refusal");
+    for (const event of denied()) assert.equal(JSON.stringify(event).includes(key.key), false);
+  });
+
+  it("sign-ins, wrong passwords, lockouts and sign-outs are audit rows without passwords", async () => {
+    await start({ adminAuth: true });
+    const login = (password: string) => call("POST", "/v1/admin/auth/login", { body: { username: "Admin", password } });
+    const ok = await login(TEST_PASSWORD);
+    assert.equal(ok.status, 200);
+    const cookie = (ok.headers.get("set-cookie") ?? "").split(";")[0]!;
+    await call("POST", "/v1/admin/auth/logout", { headers: { cookie } });
+
+    for (let i = 0; i < 12; i++) await login("wrong password 123");
+    const rows = logs.filter((event) => event.operation.startsWith("login") || event.operation === "logout");
+    assert.deepEqual(rows.map((event) => [event.operation, event.status, event.userId, event.tenantId]), [
+      ["login_succeeded", "succeeded", "admin", "tenant-a"],
+      ["logout", "succeeded", "admin", "tenant-a"],
+      ["login_failed", "failed", "admin", "default"],
+      ["login_locked", "rejected", "admin", "default"],
+    ], "repeated failures and lockouts are one row a minute each");
+    assert.equal(rows[3]!.errorCode, "RATE_LIMIT_EXCEEDED");
+    for (const row of rows) {
+      assert.ok(row.clientIp);
+      assert.equal(JSON.stringify(row).includes("wrong password"), false);
+      assert.equal(JSON.stringify(row).includes(TEST_PASSWORD), false);
+    }
+  });
+
+  it("rotating tokens still hits the address limit: at most 20 refusal rows a minute from one address", async () => {
+    const { registry: reg } = await start();
+    const { own } = await seed(reg);
+    for (let i = 0; i < 50; i++) {
+      await call("POST", `/v1/rag/collections/${own.id}/retrieve`, { body: { question: "q" }, headers: { authorization: `Bearer rsk_rotating_${i}` } });
+    }
+    const denied = logs.filter((event) => event.operation === "access_denied");
+    assert.equal(denied.length, 20);
+    assert.equal(denied[0]!.collectionId, undefined, "an unknown caller's path is a detail, not the collection's log");
+    assert.equal(denied[0]!.details?.requestedCollection, own.id);
+  });
+
+  it("sign-out without a session leaves no row; names are kept without control characters", async () => {
+    await start({ adminAuth: true });
+    await call("POST", "/v1/admin/auth/logout");
+    await call("POST", "/v1/admin/auth/login", { body: { username: "Evil\nName\u0000", password: "wrong password 123" } });
+    const rows = logs.filter((event) => event.operation.startsWith("login") || event.operation === "logout");
+    assert.deepEqual(rows.map((event) => [event.operation, event.userId]), [["login_failed", "evil?name?"]]);
+  });
+
+  it("an admin request refused for want of a session names no user and no claimed tenant", async () => {
+    await start({ adminAuth: true });
+    const response = await call("POST", "/v1/admin/collections", {
+      body: { displayName: "x" },
+      headers: { "x-tenant-id": "tenant-b", "x-user-id": "someone-else" },
+    });
+    assert.equal(response.status, 401);
+    const row = logs.find((event) => event.operation === "collection_create");
+    assert.deepEqual([row?.status, row?.userId, row?.tenantId], ["failed", undefined, "default"]);
+  });
+
   it("a deleted key stops working at once and lastUsedAt records use", async () => {
     const { registry: reg } = await start();
     const { own, key, bearer } = await seed(reg);
@@ -402,6 +490,8 @@ describe("the public RAG API with access keys", () => {
     const keyless = await call("GET", "/v1/rag/collections", { headers: { "x-tenant-id": "tenant-a" } });
     assert.equal(keyless.status, 401);
     assert.equal(keyless.body.code, "ACCESS_KEY_REQUIRED");
+    const deniedRow = logs.find((event) => event.operation === "access_denied");
+    assert.deepEqual([deniedRow?.errorCode, deniedRow?.tenantId], ["ACCESS_KEY_REQUIRED", "default"]);
     assert.equal((await call("GET", "/v1/rag/collections", { headers: bearer })).status, 200);
 
     const login = await call("POST", "/v1/admin/auth/login", { body: { username: "viewer", password: TEST_PASSWORD } });
