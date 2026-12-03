@@ -68,6 +68,15 @@ function envInteger(env: NodeJS.ProcessEnv, name: string, fallback: number, chec
 
 const TRUST_PROXY_NAMES = new Set(["loopback", "linklocal", "uniquelocal"]);
 
+/** A folder path in RAG_TRUST_PROXY is almost always meant for the source folders setting. */
+function folderHint(raw: string): string {
+  const looksLikePath = /^[A-Za-z]:[\\/]|^\.{0,2}\/|^~|\\/.test(raw);
+  return looksLikePath
+    ? ` This looks like a folder: a folder of documents goes in RAG_SOURCE_FOLDERS_HOST_DIR (Docker) or `
+      + `${MACHINE_ENV.sourceFoldersDir}; leave ${MACHINE_ENV.trustProxy} empty unless a reverse proxy is in front.`
+    : "";
+}
+
 /**
  * Express's "trust proxy" from RAG_TRUST_PROXY: empty = off (req.ip is the connecting address); a number = that many
  * proxies in front; or a comma-separated list of loopback / linklocal / uniquelocal / addresses / CIDR ranges.
@@ -90,7 +99,7 @@ export function parseTrustProxy(raw: string | undefined): false | number | strin
     const version = isIP(address ?? "");
     if (!TRUST_PROXY_NAMES.has(entry) && (rest.length > 0 || version === 0 || (prefix !== undefined && !validPrefix(prefix, version)))) {
       throw new Error(`Invalid ${name}: expected a number of proxies (such as 1), or loopback / linklocal / `
-        + `uniquelocal / IP addresses / CIDR ranges separated by commas, got "${raw}".`);
+        + `uniquelocal / IP addresses / CIDR ranges separated by commas, got "${raw}".${folderHint(raw)}`);
     }
   }
   if (entries.length === 0) {

@@ -22,7 +22,14 @@ describe("RAG_TRUST_PROXY", () => {
 
   it("refuses true, nonsense and bad ranges", () => {
     for (const value of ["true", "yes", "11", "10.0.0.0/33", "10.0.0/8", "fd00::/129", "1.2.3.4/8/9", "-1", ",", " , ", "0.0.0.0/0", "::/0"]) {
-      assert.throws(() => parseTrustProxy(value), /RAG_TRUST_PROXY/, value);
+      assert.throws(() => parseTrustProxy(value), (error: Error) =>
+        /RAG_TRUST_PROXY/.test(error.message) && !/RAG_SOURCE_FOLDERS_HOST_DIR/.test(error.message), value);
+    }
+  });
+
+  it("points a folder path to the source folders setting", () => {
+    for (const value of ["C:\\Users\\me\\Desktop", "C:/Users/me/Documents", "/home/me/docs", "./source-folders", "~/docs"]) {
+      assert.throws(() => parseTrustProxy(value), /This looks like a folder: .*RAG_SOURCE_FOLDERS_HOST_DIR/, value);
     }
   });
 });

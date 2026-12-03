@@ -4,6 +4,10 @@ What each release changed. The Docker image `ghcr.io/kmkarakaya/ragstation:lates
 
 Before 1.0, a release may change the API or settings in ways that need action; its notes then say what to do (for example re-index a collection).
 
+## Unreleased
+
+- **A folder in the wrong `.env` line is explained.** When `RAG_TRUST_PROXY` holds a folder path (such as `C:\Users\<you>\Desktop`), the error that stops the server now says it belongs in `RAG_SOURCE_FOLDERS_HOST_DIR`. In `env.example` the reverse proxy setting moved to the end, away from the folder setting.
+
 ## 0.6.0 (2026-12-03)
 
 A fuller audit log: who, from where, what happened, and what changed.
