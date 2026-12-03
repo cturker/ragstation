@@ -15,6 +15,8 @@ export type RequestContext = {
    * origin and user agent are what the client sent, cut to a safe length.
    */
   client?: { ip?: string; origin?: string; userAgent?: string };
+  /** The user comes from an admin session (not from the caller's x-user-id header). */
+  signedIn?: boolean;
 };
 
 /** Longest origin / user agent kept for the audit log. */

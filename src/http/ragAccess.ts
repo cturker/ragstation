@@ -223,7 +223,7 @@ export function createRagAccessMiddleware(deps: {
           throw new HttpError(401, "ACCESS_KEY_REQUIRED",
             "This server needs a collection access key: send 'Authorization: Bearer <access key>'.");
         }
-        res.locals.requestContext = { ...context, tenantId: session.tenantId, userId: session.username } satisfies RequestContext;
+        res.locals.requestContext = { ...context, tenantId: session.tenantId, userId: session.username, signedIn: true } satisfies RequestContext;
       }
       next();
     } catch (error) {

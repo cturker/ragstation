@@ -543,7 +543,7 @@
             <!-- Audit View -->
             <div id="view-audit" class="view-container hidden space-y-6">
                 <div class="bg-white rounded-xl border border-slate-200 shadow-sm p-4">
-                    <div class="grid gap-4 xl:grid-cols-[minmax(0,1.25fr)_minmax(0,1.35fr)_auto] xl:items-end">
+                    <div class="grid gap-4 xl:grid-cols-[minmax(0,1.25fr)_minmax(0,1.35fr)_minmax(0,1fr)_minmax(0,1fr)_auto] xl:items-end">
                         <div class="relative min-w-0" id="auditCollectionPicker">
                             <div class="mb-2 text-xs font-semibold uppercase tracking-wider text-slate-500">Collections</div>
                             <button id="auditCollectionToggle" type="button" class="flex w-full items-center gap-3 rounded-2xl border border-slate-200 bg-white px-4 py-3 text-left shadow-sm transition-colors hover:bg-slate-50 focus:border-indigo-500 focus:outline-none">
@@ -592,6 +592,48 @@
                                 <div id="auditOperationList" class="mt-3 max-h-72 space-y-2 overflow-auto pr-1"></div>
                             </div>
                         </div>
+                        <div class="relative min-w-0" id="auditAccessKeyPicker">
+                            <div class="mb-2 text-xs font-semibold uppercase tracking-wider text-slate-500">Access keys</div>
+                            <button id="auditAccessKeyToggle" type="button" class="flex w-full items-center gap-3 rounded-2xl border border-slate-200 bg-white px-4 py-3 text-left shadow-sm transition-colors hover:bg-slate-50 focus:border-indigo-500 focus:outline-none">
+                                <span class="min-w-0 flex-1">
+                                    <span id="auditAccessKeySummary" class="block truncate text-sm font-semibold text-slate-800">All access keys</span>
+                                    <span id="auditAccessKeyDetail" class="mt-1 block truncate text-xs text-slate-500">Select one or more access keys</span>
+                                </span>
+                                <svg class="h-4 w-4 shrink-0 text-slate-500" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"></path></svg>
+                            </button>
+                            <div id="auditAccessKeyPanel" class="absolute left-0 top-full z-20 mt-2 hidden w-[min(92vw,26rem)] rounded-2xl border border-slate-200 bg-white p-4 shadow-xl">
+                                <div class="flex flex-col gap-3 sm:flex-row sm:items-center">
+                                    <label class="flex-1">
+                                        <span class="sr-only">Search access keys</span>
+                                        <input id="auditAccessKeySearch" type="search" class="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-slate-700 shadow-sm focus:border-indigo-500 focus:outline-none" placeholder="Search access keys">
+                                    </label>
+                                    <div class="flex gap-2">
+                                        <button id="auditAccessKeyAll" type="button" class="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold uppercase tracking-wider text-slate-600 transition-colors hover:bg-slate-50">All</button>
+                                        <button id="auditAccessKeyClear" type="button" class="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold uppercase tracking-wider text-slate-600 transition-colors hover:bg-slate-50">Clear</button>
+                                    </div>
+                                </div>
+                                <p id="auditAccessKeyMeta" class="mt-3 text-[11px] text-slate-500"></p>
+                                <div id="auditAccessKeyList" class="mt-3 max-h-72 space-y-2 overflow-auto pr-1"></div>
+                            </div>
+                        </div>
+                        <div class="relative min-w-0" id="auditStatusPicker">
+                            <div class="mb-2 text-xs font-semibold uppercase tracking-wider text-slate-500">Statuses</div>
+                            <button id="auditStatusToggle" type="button" class="flex w-full items-center gap-3 rounded-2xl border border-slate-200 bg-white px-4 py-3 text-left shadow-sm transition-colors hover:bg-slate-50 focus:border-indigo-500 focus:outline-none">
+                                <span class="min-w-0 flex-1">
+                                    <span id="auditStatusSummary" class="block truncate text-sm font-semibold text-slate-800">All statuses</span>
+                                    <span id="auditStatusDetail" class="mt-1 block truncate text-xs text-slate-500">Select one or more statuses</span>
+                                </span>
+                                <svg class="h-4 w-4 shrink-0 text-slate-500" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"></path></svg>
+                            </button>
+                            <div id="auditStatusPanel" class="absolute left-0 top-full z-20 mt-2 hidden w-[min(92vw,22rem)] rounded-2xl border border-slate-200 bg-white p-4 shadow-xl">
+                                <div class="flex justify-end gap-2">
+                                    <button id="auditStatusAll" type="button" class="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold uppercase tracking-wider text-slate-600 transition-colors hover:bg-slate-50">All</button>
+                                    <button id="auditStatusClear" type="button" class="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold uppercase tracking-wider text-slate-600 transition-colors hover:bg-slate-50">Clear</button>
+                                </div>
+                                <p id="auditStatusMeta" class="mt-3 text-[11px] text-slate-500"></p>
+                                <div id="auditStatusList" class="mt-3 max-h-72 space-y-2 overflow-auto pr-1"></div>
+                            </div>
+                        </div>
                         <div class="flex flex-wrap gap-2 xl:justify-end">
                             <button id="auditClearFilters" type="button" class="inline-flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-3 text-sm font-medium text-slate-600 shadow-sm transition-colors hover:bg-slate-50">
                                 Clear filters
@@ -613,12 +655,13 @@
                     <p class="mt-3 text-xs text-slate-500">What happened in this tenant, newest first.</p>
                 </div>
                 <div class="bg-white rounded-xl border border-slate-200 shadow-sm table-responsive">
-                    <table class="w-full min-w-[1320px] text-left text-sm">
+                    <table class="w-full min-w-[1560px] text-left text-sm">
                         <thead class="bg-slate-50 border-b border-slate-200 text-slate-500 uppercase text-xs font-semibold">
                             <tr>
                                 <th class="px-4 py-4">Time</th>
                                 <th class="px-4 py-4">Collection</th>
                                 <th class="px-4 py-4">Operation</th>
+                                <th class="px-4 py-4">Source</th>
                                 <th class="px-4 py-4">Status</th>
                                 <th class="px-4 py-4">Related</th>
                                 <th class="px-4 py-4">Error</th>

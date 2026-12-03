@@ -5,7 +5,7 @@ import { pollWatchedJobs } from "./jobWatch.js";
 import { applyRoute, leaveLoginAddress, recordRoute } from "./router.js";
 import { loadServerInfo } from "./serverInfo.js";
 import { elements, state } from "./state.js";
-import { closeAuditPickers, loadAuditLog, loadAuditOperations, renderAuditFilterControls } from "./views/audit.js";
+import { closeAuditPickers, loadAuditAccessKeys, loadAuditLog, loadAuditOperations, renderAuditFilterControls } from "./views/audit.js";
 import { emptyChatSettingsState, loadChatServicesView, loadChatSettings, resetDefaultPromptCard } from "./views/chatSettings.js";
 import { resetChatbotTab } from "./views/chatbot.js";
 import { emptyDefaultPromptState } from "./views/promptEditor.js";
@@ -76,6 +76,8 @@ export function resetDashboardState() {
     elements.inspectorOverlay?.classList.add("hidden");
     elements.inspectorOverlay?.classList.remove("opacity-100");
     state.auditOperations = [];
+    state.auditAccessKeys = [];
+    state.auditAccessKeysError = null;
     state.jobListStatusFilter = "all";
     state.files = { collectionId: null, data: null, loading: false, uploading: false, error: null, rejected: [] };
     state.modelDiscovery = emptyModelDiscovery();
@@ -117,6 +119,8 @@ export function resetDashboardState() {
     state.auditLogError = null;
     state.auditLogCollectionFilter = [];
     state.auditLogOperationFilter = [];
+    state.auditLogAccessKeyFilter = [];
+    state.auditLogStatusFilter = [];
     state.auditLogNextCursor = null;
     state.auditLogCursor = null;
     state.auditLogCursorStack = [];
@@ -212,6 +216,7 @@ export function switchView(viewId) {
     if (viewId === "chat-services") loadChatServicesView();
     if (viewId === "audit") {
         loadAuditOperations();
+        loadAuditAccessKeys();
         loadAuditLog({ cursor: state.auditLogCursor, resetHistory: false });
     }
     if (viewId === "health") loadHealth();

@@ -540,6 +540,7 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
         ...requestContext,
         tenantId: session.tenantId,
         userId: session.username,
+        signedIn: true,
       };
     }
     res.locals.adminSessionRecord = session;

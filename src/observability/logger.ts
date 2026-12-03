@@ -121,6 +121,8 @@ export function requestSourceFields(
   const publicDetails = !isAdmin && (options.recordPublicClientDetails?.() ?? false);
   const details: Record<string, unknown> = {};
   if (accessKey) details.accessKeyName = accessKey.name;
+  // A public request without a key or session names whoever its x-user-id header claims: say so.
+  if (!isAdmin && !accessKey && context?.userId && !context.signedIn) details.userFromHeader = true;
   if (client?.origin) details.origin = client.origin;
   if (publicDetails && client?.userAgent) details.userAgent = client.userAgent;
   return {

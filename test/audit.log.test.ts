@@ -50,6 +50,13 @@ describe("who sent a request, in the audit log", () => {
     });
   });
 
+  it("public requests without a key: a header-claimed user is marked, a signed-in one is not", () => {
+    const header: RequestContext = { ...tenantA, userId: "someone" };
+    assert.equal(requestSourceFields(header, "/v1/rag/collections/c1/query").details.userFromHeader, true);
+    const session: RequestContext = { ...tenantA, userId: "admin", signedIn: true };
+    assert.equal(requestSourceFields(session, "/v1/rag/collections/c1/query").details.userFromHeader, undefined);
+  });
+
   it("admin requests: the user and the address, never the agent", () => {
     const admin: RequestContext = { ...tenantA, client };
     assert.deepEqual(requestSourceFields(admin, "/v1/admin/settings"), {

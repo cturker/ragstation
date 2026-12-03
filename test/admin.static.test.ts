@@ -429,6 +429,51 @@ describe("admin panel static contract", () => {
     assert.ok(!js.includes(".innerHTML"));
   });
 
+  it("shows who sent each audit row, a summary for searches, and filters by access key and status", async () => {
+    const [html, js, auditJs] = await Promise.all([
+      readAdminFile("index.html"),
+      readAdminScripts(),
+      readAdminFile("js/views/audit.js"),
+    ]);
+
+    // The Source column sits after Operation; the table's column count and the rows' colSpan agree.
+    assert.match(html, /<th class="px-4 py-4">Operation<\/th>\s*<th class="px-4 py-4">Source<\/th>\s*<th class="px-4 py-4">Status<\/th>/);
+    const tableHtml = html.slice(html.indexOf('id="view-audit"'), html.indexOf('id="auditLogTableBody"'));
+    assert.equal((tableHtml.match(/<th class="px-4 py-4">/g) ?? []).length, 9);
+    assert.equal((auditJs.match(/cell\.colSpan = 9;/g) ?? []).length, 4);
+    assert.ok(!auditJs.includes("cell.colSpan = 8;"));
+    assert.ok(js.includes("export function formatAuditSource(record)"));
+    assert.ok(js.includes('title: "Unknown caller"'));
+    assert.ok(js.includes("export function createAuditSummary(record)"));
+    assert.ok(js.includes("similar left out"));
+    assert.ok(js.includes('"No answer"'));
+    // Readable names for the new operations.
+    for (const label of ['access_denied: "Refused request"', 'login_succeeded: "Sign-in"', 'login_failed: "Failed sign-in"', 'login_locked: "Sign-in locked"', 'logout: "Sign-out"']) {
+      assert.ok(js.includes(label), label);
+    }
+    // The access key and status filters use the same picker pattern and the new query parameters.
+    for (const id of [
+      "auditAccessKeyPicker", "auditAccessKeyToggle", "auditAccessKeySummary", "auditAccessKeyPanel", "auditAccessKeySearch",
+      "auditAccessKeyAll", "auditAccessKeyClear", "auditAccessKeyList",
+      "auditStatusPicker", "auditStatusToggle", "auditStatusSummary", "auditStatusPanel", "auditStatusAll", "auditStatusClear", "auditStatusList",
+    ]) {
+      assert.ok(html.includes(`id="${id}"`), id);
+    }
+    assert.ok(html.includes("All access keys") && html.includes("All statuses") && html.includes("Search access keys"));
+    assert.ok(js.includes('apiRequest(`${API.admin}/audit-log/access-keys`)'));
+    assert.ok(js.includes("(deleted)"));
+    // "All" clears the key selection (no filter); a failed list says so; a selected id the list lacks stays, as "(unknown)".
+    assert.ok(js.includes("allValues: () => [],"), "All access keys means no filter");
+    assert.ok(js.includes("state.auditAccessKeysError = normalizeError(error);") && js.includes('"Could not load access keys"'));
+    assert.ok(js.includes("(unknown)"));
+    // The operation badge reads the label and keeps the raw name in the tooltip; header-claimed users are marked.
+    assert.ok(js.includes("AUDIT_OPERATION_LABELS[operationName] ?? operationName") && js.includes("operationBadge.title = operationName;"));
+    assert.ok(js.includes("details.userFromHeader === true") && js.includes('createBadge("unverified"'));
+    assert.ok(js.includes('params.append("accessKeyId", accessKeyId);'));
+    assert.ok(js.includes('params.append("status", status);'));
+    assert.ok(js.includes("state.auditLogAccessKeyFilter = [];") && js.includes("state.auditLogStatusFilter = [];"));
+  });
+
   it("asks with its own accessible dialog, never window.confirm", async () => {
     const js = await readAdminScripts();
     assert.ok(!/[^.\w]confirm\(/.test(js), "no native confirm() calls");
