@@ -1,5 +1,6 @@
 import type { NextFunction, Request, Response } from "express";
 import { DEFAULT_TENANT_ID } from "../admin/users.js";
+import { auditSafeText } from "./auditThrottle.js";
 import type { RequestContext } from "../http/requestContext.js";
 
 export const OPERATIONAL_LOG_STATUSES = ["started", "succeeded", "failed", "rejected", "skipped", "cancelled"] as const;
@@ -145,10 +146,19 @@ export function createOperationalHttpLogger(
       return;
     }
 
-    res.on("finish", () => {
+    let written = false;
+    const writeRow = (clientClosed: boolean) => {
+      if (written) return;
+      written = true;
+      // Left out by a flood guard (rate limit): an earlier row of the same client counts it as suppressed.
+      if (res.locals.skipAudit) return;
       const context = res.locals.requestContext as RequestContext | undefined;
-      // A text/event-stream response is 200 even when the request failed; the error event's status counts.
-      const statusCode = typeof res.locals.streamStatusCode === "number" ? res.locals.streamStatusCode : res.statusCode;
+      // A text/event-stream response is 200 even when the request failed; the error event's status counts. A client
+      // that went away before the response ended is 499 (as proxies log it), with what was known by then.
+      const statusCode = clientClosed
+        ? 499
+        : typeof res.locals.streamStatusCode === "number" ? res.locals.streamStatusCode : res.statusCode;
+      if (clientClosed) res.locals.errorCode ??= "CLIENT_CLOSED_REQUEST";
       const source = requestSourceFields(context, fullPath, options);
       // An admin request refused for want of a session or role names no user: x-user-id / x-tenant-id are the
       // caller's claims, and would let it put its attempts under someone else or in another tenant.
@@ -164,9 +174,11 @@ export function createOperationalHttpLogger(
         physicalCollection: res.locals.physicalCollection,
         jobId: res.locals.jobId ?? target.jobId,
         operation: target.operation,
-        status: statusCode >= 400 ? "failed" : "succeeded",
+        // A rate-limited request was refused, not attempted.
+        status: statusCode === 429 ? "rejected" : statusCode >= 400 ? "failed" : "succeeded",
         latencyMs: Date.now() - startedAt,
         errorCode: res.locals.errorCode,
+        ...(typeof res.locals.errorMessage === "string" ? { message: auditSafeText(res.locals.errorMessage, 500) } : {}),
         details: {
           method: req.method,
           path: fullPath,
@@ -174,9 +186,13 @@ export function createOperationalHttpLogger(
           ...(res.locals.stageStream ? { stream: true } : {}),
           ...source.details,
           ...(res.locals.auditDetails ?? {}),
+          ...(clientClosed ? { cause: "client_closed" } : {}),
         },
       });
-    });
+    };
+    res.on("finish", () => writeRow(false));
+    // No finish when the client went away first (the response could not be completed).
+    res.on("close", () => writeRow(!res.writableFinished));
 
     next();
   };

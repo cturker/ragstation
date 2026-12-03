@@ -123,6 +123,9 @@ function errorReply(input: {
 
 function writeErrorReply(res: Response, reply: ApiErrorReply): void {
   res.locals.errorCode = reply.body.code;
+  // The audit row's message: what the client was told (service keys are already redacted). An internal error's text
+  // can carry paths or SQL, so its row keeps only the code.
+  res.locals.errorMessage = reply.body.code === "INTERNAL_ERROR" ? undefined : reply.body.message;
   for (const [name, value] of Object.entries(reply.headers)) res.setHeader(name, value);
   res.status(reply.statusCode).json(reply.body);
 }

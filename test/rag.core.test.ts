@@ -210,6 +210,42 @@ describe("answer generation with the optional chat LLM", () => {
     );
   });
 
+  it("fills the request's audit row: counts, best distance, chat model, timings, tokens and answered", async (t) => {
+    mockRetrieval(t);
+    t.mock.method(ChatOpenAICompletions.prototype, "invoke", async () => ({
+      content: "He is a professor.",
+      usage_metadata: { input_tokens: 120, output_tokens: 8, total_tokens: 128 },
+    }) as any);
+    const audit: Record<string, unknown> = {};
+    await answerQuestion("Who is he?", { collectionName: "c", ...EMBEDDING, ...CHAT, runtimeConfig: chatEnabledConfig, audit });
+    assert.deepEqual(
+      [audit.answered, audit.retrievedCount, audit.sourceCount, audit.topDistance, audit.chatServiceId, audit.chatModel],
+      [true, 1, 1, 0.1, "llm-1", "test-model"],
+    );
+    assert.deepEqual(audit.tokens, { input: 120, output: 8, total: 128 });
+    assert.equal(typeof (audit.timings as any)?.generationMs, "number");
+    assert.equal(JSON.stringify(audit).includes("Who is he?"), false, "no question text without the setting");
+    assert.equal(JSON.stringify(audit).includes("professor"), false, "no answer text");
+  });
+
+  it("a model without usage reports no tokens; a no-answer is answered: false and still counts its tokens", async (t) => {
+    mockRetrieval(t);
+    let reply: any = { content: "He is a professor." };
+    t.mock.method(ChatOpenAICompletions.prototype, "invoke", async () => reply);
+    const plain: Record<string, unknown> = {};
+    await answerQuestion("q", { collectionName: "c", ...EMBEDDING, ...CHAT, runtimeConfig: chatEnabledConfig, audit: plain });
+    assert.equal("tokens" in plain, false);
+
+    reply = { content: "__NO_ANSWER_FROM_CONTEXT__", usage_metadata: { input_tokens: 50, output_tokens: 5 } };
+    const noAnswer: Record<string, unknown> = {};
+    await assert.rejects(
+      answerQuestion("q", { collectionName: "c", ...EMBEDDING, ...CHAT, runtimeConfig: chatEnabledConfig, audit: noAnswer }),
+      (error) => error instanceof RagQueryError && error.code === "ANSWER_NOT_IN_RETRIEVED_CONTEXT",
+    );
+    assert.equal(noAnswer.answered, false);
+    assert.deepEqual(noAnswer.tokens, { input: 50, output: 5, total: 55 });
+  });
+
   it("returns the generated answer and the global chat model", async (t) => {
     mockRetrieval(t);
     t.mock.method(ChatOpenAICompletions.prototype, "invoke", async () => ({ content: "He is a professor." }) as any);
@@ -312,20 +348,19 @@ describe("generation context and prompt", () => {
     const waitForAbort = (options: any) => new Promise((_resolve, reject) => {
       options.signal.addEventListener("abort", () => reject(Object.assign(new Error("Request was aborted."), { name: "AbortError" })), { once: true });
     });
-    const logged: any[] = [];
-    const logEvent = (event: any) => { logged.push(event); };
 
     it("the client closed the connection: CLIENT_CLOSED_REQUEST, not a timeout", async (t) => {
       failing(t, waitForAbort);
       const client = new AbortController();
       setTimeout(() => client.abort(), 30);
+      const audit: Record<string, unknown> = {};
       await assert.rejects(
-        answerQuestion("q", { collectionName: "c", ...EMBEDDING, ...CHAT, runtimeConfig: chatEnabledConfig, abortSignal: client.signal, logEvent }),
+        answerQuestion("q", { collectionName: "c", ...EMBEDDING, ...CHAT, runtimeConfig: chatEnabledConfig, abortSignal: client.signal, audit }),
         (error) => error instanceof RagQueryError && error.code === "CLIENT_CLOSED_REQUEST" && error.statusCode === 499 && error.details?.cause === "client_closed",
       );
-      const failure = logged.filter((event: any) => event.operation === "query" && event.status === "failed").pop();
-      assert.equal(failure.errorCode, "CLIENT_CLOSED_REQUEST");
-      assert.equal(failure.details.cause, "client_closed", "the log says who stopped it");
+      assert.equal(audit.cause, "client_closed", "the audit row says who stopped it");
+      assert.equal(audit.answered, undefined, "not a no-answer");
+      assert.equal(audit.retrievedCount, 1);
     });
 
     it("RAGStation's step timeout: says so and names the setting", async (t) => {

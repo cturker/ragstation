@@ -800,6 +800,9 @@ describe("v1 admin and rag api endpoints", () => {
       assert.equal(queryLog.physicalCollection, activePhysicalCollection);
       assert.equal(queryLog.status, "succeeded");
       assert.equal(typeof queryLog.latencyMs, "number");
+      for (const requestId of ["retrieve-log-test", "query-log-test"]) {
+        assert.equal(operationalLogs.filter((event) => event.requestId === requestId).length, 1, `one row per request: ${requestId}`);
+      }
     } finally {
       resolveReadableCollectionOverride = undefined;
     }
@@ -1273,7 +1276,9 @@ describe("v1 admin and rag api endpoints", () => {
         && event.status === "rejected"
         && event.errorCode === "RATE_LIMIT_EXCEEDED"
         && event.collectionId === "rate-limit-col"
+        && event.details?.rateLimitKey !== undefined
       )));
+      assert.equal(rateLimitLogs.filter((event) => event.operation === "query").length, 1, "one row per refused request");
     } finally {
       await stopServer(started.server);
     }

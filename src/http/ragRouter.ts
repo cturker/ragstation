@@ -6,7 +6,7 @@ import { HttpError } from "./errors.js";
 import { config, MAX_RETRIEVAL_K, type ResolvedConfig } from "../config.js";
 import type { RequestContext } from "./requestContext.js";
 import { requireVisibleRagCollection, resolveReadableCollection } from "../collections/resolveReadableCollection.js";
-import { retrieveSources, answerQuestion, type RerankSettings } from "../rag.js";
+import { retrieveSources, answerQuestion, type RagAuditDetails, type RerankSettings } from "../rag.js";
 import { activeEmbeddingTarget } from "../embeddings/index.js";
 import { resolveEmbeddingTarget } from "../embeddings/services.js";
 import { chatNotConfiguredMessage, isChatTargetReady } from "../chat.js";
@@ -175,6 +175,9 @@ export function createRagRouter(deps: AppDependencies, runtimeConfig: ResolvedCo
       res.locals.physicalCollection = collection.activePhysicalCollection;
       if (wantsStageStream(req)) stream = openStageStream(res);
 
+      // What the search learns goes into this request's one audit row (written by the request log, also on failure).
+      const audit: RagAuditDetails = {};
+      res.locals.auditDetails = audit;
       const result = await retrieve(parsed.data.question, {
         collectionId: collection.id,
         collectionName: collection.activePhysicalCollection!,
@@ -187,7 +190,7 @@ export function createRagRouter(deps: AppDependencies, runtimeConfig: ResolvedCo
         ...collectionRerank(collection),
         context,
         abortSignal,
-        logEvent: deps.logEvent,
+        audit,
         onStage: stream?.stage,
         // resolveCollection already checked that the active physical collection is readable in Chroma.
         collectionVerified: true,
@@ -254,6 +257,8 @@ export function createRagRouter(deps: AppDependencies, runtimeConfig: ResolvedCo
       const systemPrompt = await loadCollectionSystemPrompt(deps.registry, context, collection);
       if (wantsStageStream(req)) stream = openStageStream(res);
 
+      const audit: RagAuditDetails = {};
+      res.locals.auditDetails = audit;
       const result = await answer(parsed.data.question, {
         collectionId: collection.id,
         collectionName: collection.activePhysicalCollection!,
@@ -268,7 +273,7 @@ export function createRagRouter(deps: AppDependencies, runtimeConfig: ResolvedCo
         ...collectionRerank(collection),
         context,
         abortSignal,
-        logEvent: deps.logEvent,
+        audit,
         onStage: stream?.stage,
         // resolveCollection already checked that the active physical collection is readable in Chroma.
         collectionVerified: true,

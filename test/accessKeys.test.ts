@@ -102,6 +102,8 @@ describe("the public RAG API with access keys", () => {
   let registry: SqliteRegistry | undefined;
   let baseUrl = "";
   let logs: OperationalLogEvent[] = [];
+  /** A test's own retrieve (the default answers at once). */
+  let retrieveOverride: ((options: any) => Promise<any>) | undefined;
 
   afterEach(async () => {
     if (server) {
@@ -112,6 +114,7 @@ describe("the public RAG API with access keys", () => {
     registry?.close?.();
     registry = undefined;
     logs = [];
+    retrieveOverride = undefined;
   });
 
   async function start(options: { overrides?: Partial<ResolvedConfig>; adminAuth?: boolean } = {}) {
@@ -134,7 +137,9 @@ describe("the public RAG API with access keys", () => {
       ragHandlers: {
         resolveReadableCollection: async (req) =>
           requireVisibleRagCollection(reg, req.res!.locals.requestContext as RequestContext, req.params.collectionId as string),
-        retrieveSources: async () => ({ distanceScoreThreshold: 1, sources: [{ content: "Answer text", sourcePath: "data/collections/x/a.md", distanceScore: 0.2 }] }),
+        retrieveSources: async (question, options) => retrieveOverride
+          ? retrieveOverride(options)
+          : ({ distanceScoreThreshold: 1, sources: [{ content: "Answer text", sourcePath: "data/collections/x/a.md", distanceScore: 0.2 }] }),
         answerQuestion: async () => ({
           answer: "Written answer",
           embeddingProvider: "builtin",
@@ -404,6 +409,48 @@ describe("the public RAG API with access keys", () => {
     await call("POST", "/v1/admin/auth/login", { body: { username: "Evil\nName\u0000", password: "wrong password 123" } });
     const rows = logs.filter((event) => event.operation.startsWith("login") || event.operation === "logout");
     assert.deepEqual(rows.map((event) => [event.operation, event.userId]), [["login_failed", "evil?name?"]]);
+  });
+
+  it("a client that goes away leaves one 499 row with what was known by then", async () => {
+    const { registry: reg } = await start();
+    const { own, bearer } = await seed(reg);
+    let started!: () => void;
+    const running = new Promise<void>((resolve) => { started = resolve; });
+    retrieveOverride = (options) => new Promise((_resolve, reject) => {
+      options.audit.k = 5;
+      started();
+      options.abortSignal.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
+    });
+    const client = new AbortController();
+    const pending = fetch(`${baseUrl}/v1/rag/collections/${own.id}/retrieve`, {
+      method: "POST",
+      headers: { ...bearer, "content-type": "application/json" },
+      body: JSON.stringify({ question: "q" }),
+      signal: client.signal,
+    }).catch(() => null);
+    await running;
+    client.abort();
+    await pending;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    const rows = logs.filter((event) => event.operation === "retrieve");
+    assert.equal(rows.length, 1);
+    assert.deepEqual([rows[0]!.status, rows[0]!.errorCode, rows[0]!.details?.statusCode, rows[0]!.details?.cause, rows[0]!.details?.k],
+      ["failed", "CLIENT_CLOSED_REQUEST", 499, "client_closed", 5]);
+  });
+
+  it("a client past its limit: one rejected row a minute, the next one counts the rest", async () => {
+    const { registry: reg } = await start();
+    const { own, bearer } = await seed(reg, { maxRequestsPerMinute: 1 });
+    for (let i = 0; i < 5; i++) {
+      await call("POST", `/v1/rag/collections/${own.id}/retrieve`, { body: { question: "q" }, headers: bearer });
+    }
+    const rows = logs.filter((event) => event.operation === "retrieve");
+    assert.deepEqual(rows.map((event) => [event.status, event.errorCode ?? null]), [
+      ["succeeded", null],
+      ["rejected", "RATE_LIMIT_EXCEEDED"],
+    ], "4 refusals, one row");
+    assert.equal(rows[1]!.message?.startsWith("Rate limit exceeded"), true);
+    assert.equal(rows[1]!.accessKeyId !== undefined, true);
   });
 
   it("an admin request refused for want of a session names no user and no claimed tenant", async () => {

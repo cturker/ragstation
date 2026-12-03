@@ -27,10 +27,7 @@ import { abortError } from "./embeddings/scheduler.js";
 import { publicSourcePath } from "./paths.js";
 import { BUILTIN_SYSTEM_PROMPT, NO_ANSWER_SIGNAL } from "./systemPrompts.js";
 import type { RequestContext } from "./http/requestContext.js";
-import {
-  emitOperationalLog,
-  type OperationalLogSink,
-} from "./observability/logger.js";
+import { auditSafeText } from "./observability/auditThrottle.js";
 import { isTimeoutOrAbortError, OperationTimeoutError, withTimeoutAndAbort } from "./observability/timeout.js";
 import { rerankTexts, type RerankOutcome, type RerankRunner } from "./reranking/builtinReranker.js";
 import { DEFAULT_RERANK_CANDIDATES, type RerankSkipReason } from "./reranking/models.js";
@@ -693,9 +690,44 @@ function toEmbeddingError(
   }
 }
 
-/** The interruption cause of a failed step, for its log entry (how a request ended is what the log is for). */
-function failureCause(error: unknown): { details?: { cause: unknown } } {
-  return error instanceof RagQueryError && error.details?.cause ? { details: { cause: error.details.cause } } : {};
+/** How a failed step ended, for the audit row: why it was interrupted, and which queue it waited in for how long. */
+function failureCause(error: unknown): { cause?: unknown; stage?: unknown; waitedMs?: unknown } {
+  if (!(error instanceof RagQueryError) || !error.details) return {};
+  const { cause, stage, waitedMs } = error.details as { cause?: unknown; stage?: unknown; waitedMs?: unknown };
+  return {
+    ...(cause !== undefined ? { cause } : {}),
+    ...(stage !== undefined ? { stage } : {}),
+    ...(waitedMs !== undefined ? { waitedMs } : {}),
+  };
+}
+
+/**
+ * What a retrieve or query learned, for its one audit row: the HTTP request log (createOperationalHttpLogger) adds
+ * it to the row's details, also when the request failed half way. No question or answer text: those are personal
+ * data, kept only with the setting auditQuestionText (added by the router).
+ */
+export type RagAuditDetails = Record<string, unknown>;
+
+/** The no-answer outcomes: nothing close enough was found, or the model found no answer in what was. */
+const NO_ANSWER_CODES = new Set(["NO_RELEVANT_CONTEXT", "ANSWER_NOT_IN_RETRIEVED_CONTEXT"]);
+
+/** The best passage's distance and rerank score (absent when there is no such score). */
+function topScores(sources: RagSource[]): { topDistance?: number; topRerankScore?: number } {
+  const distances = sources.map((source) => source.distanceScore).filter((value): value is number => typeof value === "number");
+  const rerankScores = sources.map((source) => source.rerankScore).filter((value): value is number => typeof value === "number");
+  return {
+    ...(distances.length > 0 ? { topDistance: Math.min(...distances) } : {}),
+    ...(rerankScores.length > 0 ? { topRerankScore: Math.max(...rerankScores) } : {}),
+  };
+}
+
+/** Tokens the chat model reported for one answer (LangChain's usage_metadata); undefined when it reported none. */
+function tokenUsage(response: unknown): { input: number; output: number; total: number } | undefined {
+  const usage = (response as { usage_metadata?: { input_tokens?: unknown; output_tokens?: unknown; total_tokens?: unknown } })
+    ?.usage_metadata;
+  if (!usage || typeof usage.input_tokens !== "number" || typeof usage.output_tokens !== "number") return undefined;
+  const total = typeof usage.total_tokens === "number" ? usage.total_tokens : usage.input_tokens + usage.output_tokens;
+  return { input: usage.input_tokens, output: usage.output_tokens, total };
 }
 
 function timeoutError(label: string, timeoutMs: number): Error {
@@ -717,7 +749,8 @@ export async function retrieveSources(
     retrievalDistanceThreshold?: number;
     context?: RequestContext;
     abortSignal?: AbortSignal;
-    logEvent?: OperationalLogSink;
+    /** Filled with what this search learned, for the request's one audit row (see RagAuditDetails). */
+    audit?: RagAuditDetails;
     /** Called as the request moves through its stages (text/event-stream clients). */
     onStage?: StageListener;
     /**
@@ -736,6 +769,7 @@ export async function retrieveSources(
   const runtimeConfig = options.runtimeConfig;
   const startedAt = options.requestStartedAt ?? Date.now();
   const k = options.k ?? runtimeConfig.retrievalK;
+  if (options.audit) options.audit.k = k;
   // With a reranker, at least k and by default DEFAULT_RERANK_CANDIDATES passages are scored.
   const rerankCount = options.rerank ? Math.max(k, options.rerank.candidates ?? DEFAULT_RERANK_CANDIDATES) : k;
   const settings = resolveCollectionRuntimeSettings(runtimeConfig, {
@@ -889,16 +923,6 @@ export async function retrieveSources(
           .sort((left, right) => right.rerankScore - left.rerankScore)
           .filter((source) => minScore === null || source.rerankScore >= minScore)
           .slice(0, k);
-      } else {
-        emitOperationalLog(options.logEvent, {
-          requestId: options.context?.requestId,
-          tenantId: options.context?.tenantId,
-          collectionId: options.collectionId,
-          operation: "rerank",
-          status: "skipped",
-          message: `Reranking skipped (${outcome.reason}); passages kept in vector order.${outcome.error ? ` ${outcome.error}` : ""}`,
-          details: { model: options.rerank.model, reason: outcome.reason },
-        });
       }
       rerank = {
         model: options.rerank.model,
@@ -906,6 +930,10 @@ export async function retrieveSources(
         ...(outcome.applied ? {} : { reason: outcome.reason }),
         candidates: pool.length,
       };
+      if (options.audit) {
+        // A skipped rerank kept vector order: the audit row says why (and the model's error, bounded).
+        options.audit.rerank = { ...rerank, ...(!outcome.applied && outcome.error ? { error: auditSafeText(String(outcome.error), 300) } : {}) };
+      }
     }
 
     const finishedAt = Date.now();
@@ -919,22 +947,14 @@ export async function retrieveSources(
       totalMs,
     };
 
-    emitOperationalLog(options.logEvent, {
-      requestId: options.context?.requestId,
-      tenantId: options.context?.tenantId,
-      userId: options.context?.userId,
-      collectionId: options.collectionId,
-      physicalCollection: options.collectionName,
-      operation: "retrieve",
-      status: "succeeded",
-      latencyMs: totalMs,
-      details: {
-        retrievalMs,
-        sourceCount: sources.length,
+    if (options.audit) {
+      Object.assign(options.audit, {
         k,
+        sourceCount: sources.length,
+        ...topScores(sources),
         timings,
-      },
-    });
+      });
+    }
 
     return {
       distanceScoreThreshold: settings.retrievalDistanceThreshold,
@@ -943,19 +963,7 @@ export async function retrieveSources(
       timings,
     };
   } catch (error) {
-    emitOperationalLog(options.logEvent, {
-      requestId: options.context?.requestId,
-      tenantId: options.context?.tenantId,
-      userId: options.context?.userId,
-      collectionId: options.collectionId,
-      physicalCollection: options.collectionName,
-      operation: "retrieve",
-      status: "failed",
-      latencyMs: Date.now() - startedAt,
-      errorCode: error instanceof RagQueryError ? error.code : undefined,
-      message: errorMessage(error),
-      ...failureCause(error),
-    });
+    if (options.audit) Object.assign(options.audit, failureCause(error));
     throw error;
   }
 }
@@ -975,7 +983,8 @@ export async function answerQuestion(question: string, options: {
   retrievalDistanceThreshold?: number;
   context?: RequestContext;
   abortSignal?: AbortSignal;
-  logEvent?: OperationalLogSink;
+  /** See retrieveSources: filled for the request's one audit row. */
+  audit?: RagAuditDetails;
   /** Called as the request moves through its stages (text/event-stream clients). */
   onStage?: StageListener;
   /** See retrieveSources: the physical collection was already checked. */
@@ -1015,20 +1024,12 @@ export async function answerQuestion(question: string, options: {
   const k = options.retrievalK ?? runtimeConfig.retrievalK;
   const reportStage = createStageReporter(options.onStage);
   logStep(`query started; chatModel=${settings.chatModel}; k=${k}; reqId=${options.context?.requestId || "-"}`);
-  const emitQueryFailure = (error: unknown) => {
-    emitOperationalLog(options.logEvent, {
-      requestId: options.context?.requestId,
-      tenantId: options.context?.tenantId,
-      userId: options.context?.userId,
-      collectionId: options.collectionId,
-      physicalCollection: options.collectionName,
-      operation: "query",
-      status: "failed",
-      latencyMs: Date.now() - startedAt,
-      errorCode: error instanceof RagQueryError ? error.code : undefined,
-      message: errorMessage(error),
-      ...failureCause(error),
-    });
+  /** Adds what a failed query learned to its audit row (the HTTP request log writes the row and the error code). */
+  const auditQueryFailure = (error: unknown) => {
+    if (!options.audit) return;
+    Object.assign(options.audit, failureCause(error));
+    // A question the documents could not answer: the signal to look for gaps in them.
+    if (error instanceof RagQueryError && NO_ANSWER_CODES.has(error.code)) options.audit.answered = false;
   };
 
   logStep(`retrieval started; reqId=${options.context?.requestId || "-"}`);
@@ -1046,20 +1047,21 @@ export async function answerQuestion(question: string, options: {
       retrievalDistanceThreshold: settings.retrievalDistanceThreshold,
       context: options.context,
       abortSignal: options.abortSignal,
-      logEvent: options.logEvent,
+      audit: options.audit,
       onStage: reportStage,
       collectionVerified: options.collectionVerified,
       rerank: options.rerank,
       rerankRunner: options.rerankRunner,
     });
   } catch (error) {
-    emitQueryFailure(error);
+    auditQueryFailure(error);
     throw error;
   }
   const retrievalElapsedMs = Date.now() - retrievalStartedAt;
   const retrievedSources = retrieval.sources;
 
   if (retrievedSources.length === 0) {
+    if (options.audit) Object.assign(options.audit, { retrievedCount: 0, chatModel: settings.chatModel });
     const error = new RagQueryError(
       "NO_RELEVANT_CONTEXT",
       `No retrieved chunks remained under the configured distance threshold (${retrieval.distanceScoreThreshold}).`,
@@ -1072,12 +1074,21 @@ export async function answerQuestion(question: string, options: {
         chatModel: settings.chatModel,
       },
     );
-    emitQueryFailure(error);
+    auditQueryFailure(error);
     throw error;
   }
 
   const instructions = options.systemPrompt || BUILTIN_SYSTEM_PROMPT;
   const sources = selectSourcesForGeneration(retrievedSources, runtimeConfig, instructions);
+  if (options.audit) {
+    // The passages found, those given to the model (the context cap may leave some out), and who answers.
+    Object.assign(options.audit, {
+      retrievedCount: retrievedSources.length,
+      sourceCount: sources.length,
+      chatServiceId: chatTarget.connection.serviceId,
+      chatModel: settings.chatModel,
+    });
+  }
   logStep(
     `retrieval finished; retrievedSources=${retrievedSources.length}; generationSources=${sources.length}; elapsedMs=${Date.now() - startedAt}`,
   );
@@ -1096,7 +1107,7 @@ export async function answerQuestion(question: string, options: {
         embeddingModel: settings.embeddingModel,
         chatModel: settings.chatModel,
       });
-      emitQueryFailure(error);
+      auditQueryFailure(error);
       throw error;
     }
     options.abortSignal.addEventListener("abort", onParentAbort);
@@ -1172,6 +1183,12 @@ export async function answerQuestion(question: string, options: {
     };
     logStep(`chat generation finished; totalElapsedMs=${totalMs}; retrievalMs=${retrievalElapsedMs}; generationMs=${generationElapsedMs}; reqId=${options.context?.requestId || "-"}`);
 
+    if (options.audit) {
+      // Spent also when the model then finds no answer: tokens and timings go in either way.
+      const tokens = tokenUsage(response);
+      Object.assign(options.audit, { timings, ...(tokens ? { tokens } : {}) });
+    }
+
     const rawAnswer = contentToString(response.content).trim();
 
     if (rawAnswer.length === 0) {
@@ -1208,23 +1225,7 @@ export async function answerQuestion(question: string, options: {
       );
     }
 
-    emitOperationalLog(options.logEvent, {
-      requestId: options.context?.requestId,
-      tenantId: options.context?.tenantId,
-      userId: options.context?.userId,
-      collectionId: options.collectionId,
-      physicalCollection: options.collectionName,
-      operation: "query",
-      status: "succeeded",
-      latencyMs: totalMs,
-      details: {
-        retrievalMs: retrievalElapsedMs,
-        generationMs: generationElapsedMs,
-        sourceCount: sources.length,
-        k,
-        timings,
-      },
-    });
+    if (options.audit) options.audit.answered = true;
 
     return {
       answer,
@@ -1238,7 +1239,7 @@ export async function answerQuestion(question: string, options: {
       timings,
     };
   } catch (error) {
-    emitQueryFailure(error);
+    auditQueryFailure(error);
     throw error;
   } finally {
     if (timer) clearTimeout(timer);

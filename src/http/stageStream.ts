@@ -59,6 +59,7 @@ export function openStageStream(res: Response): StageStream {
       const reply = buildErrorReply(error, res.locals.requestContext as RequestContext | undefined);
       // For the operational log: the request failed although the response status is 200.
       res.locals.errorCode = reply.body.code;
+      res.locals.errorMessage = reply.body.code === "INTERNAL_ERROR" ? undefined : reply.body.message;
       res.locals.streamStatusCode = reply.statusCode;
       send("error", reply.body);
       end();
