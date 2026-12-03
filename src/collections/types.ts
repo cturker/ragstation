@@ -460,6 +460,8 @@ export type ListAuditLogInput = {
   operation?: string[];
   accessKeyId?: string[];
   status?: string[];
+  /** false: questions the documents could not answer (details.answered); true: answered ones. */
+  answered?: boolean;
   limit?: number;
   cursor?: string | null;
 };

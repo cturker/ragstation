@@ -68,6 +68,18 @@ export function normalizeAuditStatusValues(values = []) {
     return normalizeAuditSelectionValues(values, AUDIT_STATUSES);
 }
 
+/** Whether a query was answered (details.answered on the server); only query rows carry it. */
+const AUDIT_ANSWERS = ["true", "false"];
+const AUDIT_ANSWER_LABELS = { true: "Answered", false: "No answer" };
+
+export function auditAnswerOptions() {
+    return AUDIT_ANSWERS.map((value) => ({ value, label: AUDIT_ANSWER_LABELS[value] }));
+}
+
+export function normalizeAuditAnswerValues(values = []) {
+    return normalizeAuditSelectionValues(values, AUDIT_ANSWERS);
+}
+
 /** The access keys seen in this tenant's log (GET /v1/admin/audit-log/access-keys); deleted ones are marked. */
 export function auditAccessKeyOptions() {
     const options = state.auditAccessKeys.map((key) => {
@@ -155,6 +167,14 @@ export function getAuditStatusFilterValues() {
     return normalizeAuditStatusValues(state.auditLogStatusFilter);
 }
 
+export function getAuditAnswerFilterValues() {
+    return normalizeAuditAnswerValues(state.auditLogAnswerFilter);
+}
+
+export function setAuditAnswerFilterValues(values) {
+    state.auditLogAnswerFilter = normalizeAuditAnswerValues(values);
+}
+
 export function setAuditAccessKeyFilterValues(values) {
     state.auditLogAccessKeyFilter = normalizeAuditAccessKeyValues(values);
 }
@@ -167,7 +187,8 @@ function hasAuditFilters() {
     return getAuditCollectionFilterValues().length > 0
         || getAuditOperationFilterValues().length > 0
         || getAuditAccessKeyFilterValues().length > 0
-        || getAuditStatusFilterValues().length > 0;
+        || getAuditStatusFilterValues().length > 0
+        || getAuditAnswerFilterValues().length > 0;
 }
 
 export function getAuditAccessKeySummaryText() {
@@ -197,6 +218,18 @@ export function getAuditStatusDetailText() {
     const selectedCount = getAuditStatusFilterValues().length;
     if (selectedCount === 0 || selectedCount === AUDIT_STATUSES.length) return "Select one or more statuses";
     return `${selectedCount} of ${AUDIT_STATUSES.length} selected`;
+}
+
+export function getAuditAnswerSummaryText() {
+    const selected = getAuditAnswerFilterValues();
+    if (selected.length === 0 || selected.length === AUDIT_ANSWERS.length) return "All answers";
+    return AUDIT_ANSWER_LABELS[selected[0]];
+}
+
+export function getAuditAnswerDetailText() {
+    const selectedCount = getAuditAnswerFilterValues().length;
+    if (selectedCount === 0 || selectedCount === AUDIT_ANSWERS.length) return "Questions answered or not";
+    return `${selectedCount} of ${AUDIT_ANSWERS.length} selected`;
 }
 
 export function getAuditCollectionSummaryText() {
@@ -396,6 +429,30 @@ export function renderAuditStatusPickerList() {
     });
 }
 
+export function renderAuditAnswerPickerList() {
+    if (!elements.auditAnswerList) return;
+    clearNode(elements.auditAnswerList);
+
+    const selectedValues = new Set(getAuditAnswerFilterValues());
+    if (elements.auditAnswerMeta) {
+        elements.auditAnswerMeta.textContent = "Only queries have an answer; other rows are left out when one is selected.";
+    }
+
+    auditAnswerOptions().forEach((option) => {
+        const row = createEl("label", "flex cursor-pointer items-center gap-3 rounded-xl border border-slate-200 bg-white px-3 py-3 shadow-sm transition-colors hover:bg-slate-50");
+        const checkbox = createEl("input", "h-4 w-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500");
+        checkbox.type = "checkbox";
+        checkbox.value = option.value;
+        checkbox.checked = selectedValues.has(option.value);
+        checkbox.dataset.auditAnswer = option.value;
+        const content = createEl("div", "min-w-0 flex-1");
+        content.appendChild(createBadge(option.label, getStatusColor(option.value === "true" ? "succeeded" : "warn")));
+        row.appendChild(checkbox);
+        row.appendChild(content);
+        elements.auditAnswerList.appendChild(row);
+    });
+}
+
 export function renderAuditFilterControls() {
     if (elements.auditAccessKeySummary) {
         elements.auditAccessKeySummary.textContent = getAuditAccessKeySummaryText();
@@ -408,6 +465,12 @@ export function renderAuditFilterControls() {
     }
     if (elements.auditStatusDetail) {
         elements.auditStatusDetail.textContent = getAuditStatusDetailText();
+    }
+    if (elements.auditAnswerSummary) {
+        elements.auditAnswerSummary.textContent = getAuditAnswerSummaryText();
+    }
+    if (elements.auditAnswerDetail) {
+        elements.auditAnswerDetail.textContent = getAuditAnswerDetailText();
     }
     if (elements.auditCollectionSummary) {
         elements.auditCollectionSummary.textContent = getAuditCollectionSummaryText();
@@ -426,6 +489,7 @@ export function renderAuditFilterControls() {
     renderAuditOperationPickerList();
     renderAuditAccessKeyPickerList();
     renderAuditStatusPickerList();
+    renderAuditAnswerPickerList();
     updateAuditLogControls();
 }
 
@@ -448,6 +512,7 @@ function auditPickerPairs() {
         [elements.auditOperationPanel, elements.auditOperationToggle],
         [elements.auditAccessKeyPanel, elements.auditAccessKeyToggle],
         [elements.auditStatusPanel, elements.auditStatusToggle],
+        [elements.auditAnswerPanel, elements.auditAnswerToggle],
     ];
 }
 
@@ -744,6 +809,7 @@ export async function loadAuditLog(options = {}) {
             operations: getAuditOperationFilterValues(),
             accessKeyIds: getAuditAccessKeyFilterValues(),
             statuses: getAuditStatusFilterValues(),
+            answers: getAuditAnswerFilterValues(),
         }));
 
         if (token !== loadTokens.auditLog) return;
@@ -772,6 +838,7 @@ export async function clearAuditLogFilters() {
     setAuditOperationFilterValues([]);
     setAuditAccessKeyFilterValues([]);
     setAuditStatusFilterValues([]);
+    setAuditAnswerFilterValues([]);
     syncAuditLogFilterInputs();
     await loadAuditLog({ cursor: null, resetHistory: true });
 }
@@ -795,6 +862,7 @@ export async function openAuditLogForCollection(collectionId) {
     setAuditOperationFilterValues([]);
     setAuditAccessKeyFilterValues([]);
     setAuditStatusFilterValues([]);
+    setAuditAnswerFilterValues([]);
     state.auditLogCursor = null;
     state.auditLogCursorStack = [];
     syncAuditLogFilterInputs();

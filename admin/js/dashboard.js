@@ -121,6 +121,7 @@ export function resetDashboardState() {
     state.auditLogOperationFilter = [];
     state.auditLogAccessKeyFilter = [];
     state.auditLogStatusFilter = [];
+    state.auditLogAnswerFilter = [];
     state.auditLogNextCursor = null;
     state.auditLogCursor = null;
     state.auditLogCursorStack = [];

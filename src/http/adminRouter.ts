@@ -333,6 +333,11 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
         `Invalid audit log status: ${unknownStatus}. Use ${OPERATIONAL_LOG_STATUSES.join(", ")}.`);
     }
 
+    const answeredRaw = normalizeStringList(query.answered);
+    if (answeredRaw.length > 1 || (answeredRaw.length === 1 && !["true", "false"].includes(answeredRaw[0]!))) {
+      throw new HttpError(400, "INVALID_REQUEST_BODY", "Invalid audit log answered filter. Use true or false.");
+    }
+
     if (limit !== undefined && (!Number.isFinite(limit) || !Number.isInteger(limit) || limit <= 0)) {
       throw new HttpError(400, "INVALID_REQUEST_BODY", "Invalid audit log limit.");
     }
@@ -343,6 +348,7 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
       // Another tenant's key id matches nothing: every audit query is scoped by the tenant.
       accessKeyId: accessKeyIds.length > 0 ? accessKeyIds : undefined,
       status: statuses.length > 0 ? statuses : undefined,
+      answered: answeredRaw.length === 1 ? answeredRaw[0] === "true" : undefined,
       cursor: cursor || undefined,
       limit,
     };
