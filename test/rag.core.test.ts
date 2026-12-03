@@ -75,6 +75,9 @@ describe("rag core", () => {
         assert.equal(error.details?.retrievalK, 2);
         assert.notEqual(error.details?.retrievalK, runtimeConfig.retrievalK);
         assert.equal(error.details?.distanceScoreThreshold, 0.5);
+        assert.equal(error.details?.thresholdLeftOut, 1);
+        assert.equal(error.details?.nearestLeftOutDistance, 0.9);
+        assert.match(error.message, /\(0\.5\)\. The nearest passage was 0\.9 away\.$/);
         return true;
       },
     );
@@ -142,6 +145,69 @@ describe("retrieveSources", () => {
     assert.match(prompt, /Source 1 \| file=data\/h\.pdf \| location=pages 2-3 \| type=pdf/);
     assert.match(prompt, /Source 2 \| file=data\/o\.xlsx \| location=sheet Offices, rows 2-21 \| type=xlsx/);
     assert.match(prompt, /Source 3 \| file=data\/n\.txt \| type=text\n/);
+  });
+});
+
+describe("passages the distance threshold left out", () => {
+  const found = (id: string, distance: number, text = `text ${id}`) =>
+    [{ metadata: { documentId: id, sourcePath: `data/${id}.md` }, pageContent: text }, distance];
+
+  function mockHits(t: any, hits: unknown[]) {
+    t.mock.method(ChromaClient.prototype, "getCollection", async () => ({ count: async () => hits.length }) as any);
+    t.mock.method(Chroma.prototype, "similaritySearchVectorWithScore", async () => hits as any);
+  }
+
+  it("is 0, with no nearestLeftOutDistance, when the threshold removed nothing", async (t) => {
+    mockHits(t, [found("a", 0.1), found("b", 0.2)]);
+    const result = await retrieveSources("q", {
+      collectionName: "c", ...EMBEDDING, runtimeConfig: { ...config, retrievalDistanceThreshold: 0.5 }, k: 3,
+    });
+    assert.equal(result.thresholdLeftOut, 0);
+    assert.equal("nearestLeftOutDistance" in result, false);
+    assert.equal(result.sources.length, 2);
+  });
+
+  it("counts the passages within the first k that were farther than the threshold", async (t) => {
+    mockHits(t, [found("e", 0.9), found("a", 0.2), found("c", 0.5), found("b", 0.7), found("d", 0.6)]);
+    const audit: Record<string, unknown> = {};
+    const result = await retrieveSources("q", {
+      collectionName: "c", ...EMBEDDING, runtimeConfig: { ...config, retrievalDistanceThreshold: 0.3 }, k: 3, audit,
+    });
+    assert.deepEqual(result.sources.map((source) => source.documentId), ["a"]);
+    assert.equal(result.thresholdLeftOut, 2, "k is 3: one within the threshold, the next two left out");
+    assert.equal(result.nearestLeftOutDistance, 0.5);
+    assert.equal(audit.thresholdLeftOut, 2);
+  });
+
+  it("counts a repeated text once", async (t) => {
+    mockHits(t, [
+      found("a", 0.1),
+      found("b", 0.5, "the same words, twice"),
+      found("c", 0.6, "the same words, twice"),
+      found("d", 0.8),
+    ]);
+    const result = await retrieveSources("q", {
+      collectionName: "c", ...EMBEDDING, runtimeConfig: { ...config, retrievalDistanceThreshold: 0.3 }, k: 3,
+    });
+    assert.equal(result.thresholdLeftOut, 2, "b and d; c repeats b");
+    assert.equal(result.nearestLeftOutDistance, 0.5);
+  });
+
+  it("counts up to the reranker's candidates instead of k", async (t) => {
+    mockHits(t, ["a", "b", "c", "d", "e", "f", "g"].map((id, index) => found(id, (index + 1) / 10)));
+    const options = {
+      collectionName: "c", ...EMBEDDING, runtimeConfig: { ...config, retrievalDistanceThreshold: 0.25 }, k: 2,
+    };
+    const plain = await retrieveSources("q", options);
+    assert.equal(plain.thresholdLeftOut, 0, "k is 2 and both fit under the threshold");
+
+    const reranked = await retrieveSources("q", {
+      ...options,
+      rerank: { model: "any-model", candidates: 5 },
+      rerankRunner: async (req) => ({ applied: true, scores: req.texts.map(() => 0.5) }),
+    });
+    assert.equal(reranked.thresholdLeftOut, 3, "pool of 5: two within the threshold, c, d, e left out");
+    assert.equal(reranked.nearestLeftOutDistance, 0.3);
   });
 });
 

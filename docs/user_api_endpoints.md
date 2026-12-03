@@ -483,6 +483,8 @@ Response body:
   "k": 5,
   "sourceCount": 2,
   "distanceScoreThreshold": 0.42,
+  "thresholdLeftOut": 3,
+  "nearestLeftOutDistance": 0.47,
   "sources": [
     {
       "documentId": "doc-17",
@@ -517,6 +519,7 @@ Notes:
 - `timings` says where the time went; with `Accept: text/event-stream` the request reports its stages while it runs. See [Request stages and timings](#request-stages-and-timings).
 - `k` is optional (1-50) and defaults to the collection's configured `retrievalK` (also at most 50). A larger value is `400 INVALID_REQUEST_BODY`.
 - `sourceCount` equals `sources.length`.
+- **What the distance threshold removed.** `thresholdLeftOut` (always present, in `retrieve` and `query`) counts the passages that would have been in the result but were farther than `distanceScoreThreshold`. That means the passages within the first `k`, or, when the collection has a reranker, within its candidate pool. Repeated texts are not counted. `0` means the threshold removed nothing. When it is above 0, `nearestLeftOutDistance` is the distance of the nearest passage that was left out: a threshold of at least this value brings one more passage back. A client can use these to tell "the threshold is too strict" from "the documents have nothing on this".
 - `retrieve.sources` is the threshold-filtered retrieval result set returned by the backend for evidence browsing. A passage whose text repeats a better-ranked one (for example the same document uploaded twice) is left out, and the next one takes its place, so the `k` results are not copies of each other.
 - **Where a passage is in its file.** A source carries the location fields its format has, and no others:
 
@@ -552,6 +555,7 @@ Response body:
 {
   "answer": "The ruling states that withholding tax applies under the cited conditions.",
   "distanceScoreThreshold": 0.42,
+  "thresholdLeftOut": 0,
   "sources": [
     {
       "documentId": "doc-17",
@@ -651,8 +655,8 @@ data: { ...the same body as the JSON response... }
 | `COLLECTION_NOT_FOUND` | `404` | Collection does not exist |
 | `COLLECTION_NOT_READY` | `404` | Collection exists but has no active indexed version and is not indexing |
 | `COLLECTION_INDEXING` | `503` | Collection is still indexing and has no active indexed version yet. `details`: `collectionId`, `jobStatus` (`queued` = waiting for a free index slot, or `running`) and `queuePosition` (`1` = next to start; `null` unless queued) |
-| `NO_RELEVANT_CONTEXT` | `422` | Retrieval did not find acceptable chunks |
-| `ANSWER_NOT_IN_RETRIEVED_CONTEXT` | `422` | Chunks were retrieved but cannot support a grounded answer |
+| `NO_RELEVANT_CONTEXT` | `422` | Retrieval did not find acceptable chunks. `details` includes `thresholdLeftOut` and, when it is above 0, `nearestLeftOutDistance`; the message then names the nearest distance ("... The nearest passage was 1.34 away."), so a threshold that is too strict can be told from an empty topic |
+| `ANSWER_NOT_IN_RETRIEVED_CONTEXT` | `422` | Chunks were retrieved but cannot support a grounded answer. `details` also carries `thresholdLeftOut` (and `nearestLeftOutDistance` when above 0) |
 | `EMPTY_MODEL_RESPONSE` | `502` | Model returned an empty answer |
 | `MODEL_BACKPRESSURE` | `503` | Timeout, overload, or a network/connection error reaching Chroma. After a queue timeout (a request waited longer than *Longest wait in a queue*, Settings > Load, default 30 s) it has a `Retry-After` header (seconds) and `details: { stage, waitedMs, retryAfterSeconds }` (`stage` is `queued` or `generation_queued`; `Retry-After` and `retryAfterSeconds` are the same value, 3 with the default 30 s). When a step stopped before it finished, `details.cause` says why: `step_timeout` (longer than Settings > Load > *Step timeout*) or `provider_timeout` (the model's service stopped it: its own timeout, or it closed the connection) |
 | `CLIENT_CLOSED_REQUEST` | `499` | The client closed the connection before the answer was ready (a browser, proxy or tunnel gave up), `details.cause: "client_closed"`. Nothing reaches the client; it is what the log and the audit log record, so a slow model behind a proxy with a short timeout is easy to tell from a timeout of RAGStation's own |

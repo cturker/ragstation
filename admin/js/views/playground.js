@@ -137,6 +137,14 @@ export function renderSourceList(parent, sources) {
     parent.appendChild(wrapper);
 }
 
+// Passages the distance threshold removed: "0", "N (nearest X)", or "-" when the server did not report it.
+function formatLeftOut(data) {
+    const count = data?.thresholdLeftOut;
+    if (typeof count !== "number") return "-";
+    if (count === 0) return "0";
+    return data?.nearestLeftOutDistance === undefined ? String(count) : `${count} (nearest ${formatMetric(data.nearestLeftOutDistance)})`;
+}
+
 export function renderRetrieveResult(data) {
     clearNode(elements.pgResult);
     const container = createEl("div", "space-y-4 font-sans");
@@ -146,6 +154,7 @@ export function renderRetrieveResult(data) {
     meta.appendChild(createMetaItem("K", data?.k));
     meta.appendChild(createMetaItem("Source count", data?.sourceCount ?? data?.sources?.length ?? 0));
     meta.appendChild(createMetaItem("Threshold", formatMetric(data?.distanceScoreThreshold)));
+    meta.appendChild(createMetaItem("Left out by threshold", formatLeftOut(data)));
     meta.appendChild(createMetaItem("Embedding", `${providerName(data?.embeddingProvider)}, ${data?.embeddingModel || "-"}`));
     meta.appendChild(createMetaItem("Collection", data?.collectionDisplayName || data?.collectionId || state.selectedCollection?.displayName));
     meta.appendChild(createMetaItem("Active version", data?.activeVersion));
@@ -164,6 +173,7 @@ export function renderQueryResult(data) {
     container.appendChild(answer);
     const meta = createEl("div", "grid grid-cols-1 gap-3 sm:grid-cols-2");
     meta.appendChild(createMetaItem("Threshold", formatMetric(data?.distanceScoreThreshold)));
+    meta.appendChild(createMetaItem("Left out by threshold", formatLeftOut(data)));
     meta.appendChild(createMetaItem("Embedding", `${providerName(data?.embeddingProvider)}, ${data?.embeddingModel || "-"}`));
     meta.appendChild(createMetaItem("Chat model", data?.chatModel
         ? `${data.chatModel}${data.chatServiceId ? ` via ${chatServiceName(data.chatServiceId)}` : ""}`

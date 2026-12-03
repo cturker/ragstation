@@ -348,6 +348,8 @@ Successful output:
 
 - `answer: string`
 - `distanceScoreThreshold: number`
+- `thresholdLeftOut: number` (passages the distance threshold removed; 0 = none)
+- `nearestLeftOutDistance?: number` (only when `thresholdLeftOut` > 0)
 - `sources: Array<{ documentId?, sourcePath?, sourceType?, chunkIndex?, distanceScore?, content }>`
 - `collectionId: string`
 - `collectionDisplayName: string`
@@ -409,6 +411,8 @@ Successful output:
 - `question: string`
 - `k: number`
 - `distanceScoreThreshold: number`
+- `thresholdLeftOut: number` (passages the distance threshold removed; 0 = none)
+- `nearestLeftOutDistance?: number` (only when `thresholdLeftOut` > 0)
 - `sourceCount: number`
 - `sources: Array<{ documentId?, sourcePath?, sourceType?, chunkIndex?, distanceScore?, content }>`
 - `collectionId: string`
@@ -501,7 +505,8 @@ The important distinction here is this:
 - Retrieval results return with a `distanceScore`.
 - A smaller score means a closer chunk.
 - Chunks above the collection's `retrievalDistanceThreshold` are removed for both `/v1/rag/collections/:collectionId/retrieve` and `/v1/rag/collections/:collectionId/query`.
-- If no chunk is left, the backend treats this not as a success but as a `NO_RELEVANT_CONTEXT` error.
+- Responses say how many chunks the threshold removed (`thresholdLeftOut`) and how far the nearest one was (`nearestLeftOutDistance`).
+- If no chunk is left, the backend treats this not as a success but as a `NO_RELEVANT_CONTEXT` error; its `details` carry the same two fields.
 - Finding chunks alone is no guarantee of answerability; `POST /v1/rag/collections/:collectionId/query` can produce `ANSWER_NOT_IN_RETRIEVED_CONTEXT` if the required factual evidence is missing.
 
 These gaps do not mean that Vanilla RAG is "wrong". This repo is only at baseline level on the retrieval side.
@@ -623,7 +628,7 @@ When a client calls `POST /v1/rag/collections/:collectionId/query`, this chain o
 14. The chunks are joined in the prompt (if the `maxContextTokens` setting is filled, as many as fit this budget).
 15. The question + system prompt are given to the tenant's chat LLM through `ChatOpenAICompletions`; if the chat service's `maxParallelRequests` limit is exceeded, the request waits in RAGStation's queue.
 16. The model answer is received and an empty answer / the no-answer signal is validated by the backend.
-17. If successful, the JSON answer `{ answer, distanceScoreThreshold, sources, collectionId, collectionDisplayName, activeVersion, chatModel, chatServiceId, embeddingProvider, embeddingModel, timings }` is returned; if not, a typed error is produced (chat API errors `CHAT_PROVIDER_UNREACHABLE` / `CHAT_PROVIDER_ERROR`).
+17. If successful, the JSON answer `{ answer, distanceScoreThreshold, thresholdLeftOut, nearestLeftOutDistance?, sources, collectionId, collectionDisplayName, activeVersion, chatModel, chatServiceId, embeddingProvider, embeddingModel, timings }` is returned; if not, a typed error is produced (chat API errors `CHAT_PROVIDER_UNREACHABLE` / `CHAT_PROVIDER_ERROR`).
 
 In this flow the job of the backend is to set up a context contract between retrieval and the LLM.
 

@@ -209,6 +209,8 @@ before(async () => {
         retrieveCalls.push({ ...options });
         return {
           distanceScoreThreshold: options.retrievalDistanceThreshold ?? -1,
+          thresholdLeftOut: 2,
+          nearestLeftOutDistance: 0.6,
           sources: [],
         };
       },
@@ -224,6 +226,8 @@ before(async () => {
           chatServiceId: options.chatTarget?.serviceId ?? "",
           chatModel: options.chatTarget?.model ?? "",
           distanceScoreThreshold: options.retrievalDistanceThreshold ?? -1,
+          thresholdLeftOut: 2,
+          nearestLeftOutDistance: 0.6,
           sources: [],
         };
       },
@@ -751,6 +755,8 @@ describe("v1 admin and rag api endpoints", () => {
       assert.equal(retrieveBody.k, 3);
       assert.equal(retrieveBody.sourceCount, 0);
       assert.equal(retrieveBody.distanceScoreThreshold, 0.42);
+      assert.equal(retrieveBody.thresholdLeftOut, 2);
+      assert.equal(retrieveBody.nearestLeftOutDistance, 0.6);
       assert.equal(retrieveBody.embeddingModel, "embed-collection-specific");
       assert.equal(retrieveBody.collectionId, createdCollection.id);
       assert.equal(retrieveBody.activeVersion, "v-route-settings");
@@ -776,6 +782,8 @@ describe("v1 admin and rag api endpoints", () => {
       assert.equal(queryBody.embeddingModel, "embed-collection-specific");
       assert.equal(queryBody.chatModel, CHAT_MODEL);
       assert.equal(queryBody.distanceScoreThreshold, 0.42);
+      assert.equal(queryBody.thresholdLeftOut, 2);
+      assert.equal(queryBody.nearestLeftOutDistance, 0.6);
       assert.equal(queryBody.collectionId, createdCollection.id);
       assert.equal(queryBody.activeVersion, "v-route-settings");
       assert.equal("debug" in queryBody, false);
