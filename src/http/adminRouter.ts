@@ -33,6 +33,7 @@ import {
 } from "./collectionValidation.js";
 import { createAdminAuthService, NO_ADMIN_USERS, requireCapability, type AdminAuthService, type AdminSessionRecord } from "./adminAuth.js";
 import { DEFAULT_TENANT_ID, isAdminUserStore } from "../admin/users.js";
+import { auditChange } from "../observability/auditChanges.js";
 import { auditSafeText, createAuditThrottle, takeLayered } from "../observability/auditThrottle.js";
 import { registerSetupRoutes, registerUserRoutes, sessionResponse } from "./userRoutes.js";
 import {
@@ -119,6 +120,28 @@ export function changedCollectionFields(before: RagCollection, after: RagCollect
     "systemPrompt", "sourceFolder", "rerankModel", "rerankCandidates", "rerankMinScore",
   ];
   return fields.filter((field) => JSON.stringify(before[field] ?? null) !== JSON.stringify(after[field] ?? null));
+}
+
+/** Short scalar collection fields whose old and new value the audit log keeps. */
+const AUDITED_COLLECTION_VALUES = [
+  "displayName", "embeddingProvider", "embeddingModel", "embeddingServiceId", "distanceMetric",
+  "chunkSize", "chunkOverlap", "retrievalK", "retrievalDistanceThreshold", "rerankModel", "rerankCandidates", "rerankMinScore",
+] as const satisfies ReadonlyArray<keyof RagCollection>;
+
+/**
+ * Old and new values of the changed fields, for the audit log. Only short scalar fields carry values; the system
+ * prompt and the description are just "changed" (free text is never logged) and the source folder, the Chroma
+ * configuration and the status carry nothing.
+ */
+export function collectionFieldChanges(before: RagCollection, after: RagCollection): Record<string, unknown> {
+  const changed = new Set<string>(changedCollectionFields(before, after));
+  const changes: Record<string, unknown> = {};
+  for (const field of AUDITED_COLLECTION_VALUES) {
+    if (changed.has(field)) changes[field] = auditChange(before[field], after[field]);
+  }
+  if (changed.has("description")) changes.description = "changed";
+  if (changed.has("systemPrompt")) changes.systemPrompt = "changed";
+  return changes;
 }
 
 type FolderIndexStatus = "never_indexed" | "indexing" | "in_sync" | "changes_pending" | "unknown";
@@ -1188,8 +1211,11 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
         systemPrompt: await storedCollectionSystemPrompt(context, parsed.data.systemPrompt),
       });
       const collection = await deps.registry!.updateCollection(context, collectionId, patch);
-      // The audit log names the settings that changed (not their values).
-      res.locals.auditDetails = { changedFields: changedCollectionFields(existing, collection) };
+      // The audit log names the settings that changed, with old and new values for the short ones.
+      res.locals.auditDetails = {
+        changedFields: changedCollectionFields(existing, collection),
+        changes: collectionFieldChanges(existing, collection),
+      };
       prepareCollectionRerankModel(collection);
       res.json({ collection: await withSystemPrompt(context, collection) });
     } catch (error) {

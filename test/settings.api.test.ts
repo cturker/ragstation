@@ -169,6 +169,29 @@ describe("settings API (GET/PUT /v1/admin/settings)", () => {
     assert.equal(getHttpOperationTarget({ method: "PUT", path: "/v1/admin/settings" } as Request)?.operation, "settings_update");
   });
 
+  it("audit rows carry the old and new effective value of every changed setting; null records the default", async () => {
+    await start();
+    const admin = await login("admin");
+    await put(admin, { rateLimitPerMinute: 5, publicBaseUrl: "https://rag.example.com/", requireAccessKey: false });
+    // requireAccessKey sent again with its current value is no change.
+    await put(admin, { rateLimitPerMinute: null, publicBaseUrl: "https://rag2.example.com", temperature: 0.3, requireAccessKey: false });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    const rows = logs.filter((event) => event.operation === "settings_update" && event.status === "succeeded");
+    assert.equal(rows.length, 2);
+    assert.deepEqual(rows[0]!.details?.changes, {
+      rateLimitPerMinute: { from: 60, to: 5 },
+      publicBaseUrl: { from: SETTING_DEFAULTS.publicBaseUrl, to: "https://rag.example.com" },
+      requireAccessKey: { from: true, to: false },
+    });
+    assert.deepEqual(rows[1]!.details?.changedSettings, ["rateLimitPerMinute", "publicBaseUrl", "temperature"]);
+    assert.deepEqual(rows[1]!.details?.changes, {
+      rateLimitPerMinute: { from: 5, to: 60 },
+      publicBaseUrl: { from: "https://rag.example.com", to: "https://rag2.example.com" },
+      temperature: { from: SETTING_DEFAULTS.temperature, to: 0.3 },
+    });
+  });
+
   it("saves one change at a time, so two that are valid alone cannot add up to an invalid result", async () => {
     await start();
     const admin = await login("admin");

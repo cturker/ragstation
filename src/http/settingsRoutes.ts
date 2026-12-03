@@ -10,6 +10,7 @@ import {
   type ServerSettingsStore,
 } from "../settings.js";
 import type { AdminSessionRecord } from "./adminAuth.js";
+import { auditChange } from "../observability/auditChanges.js";
 import { HttpError } from "./errors.js";
 
 /**
@@ -71,8 +72,16 @@ export function registerSettingsRoutes(router: Router, deps: {
     const stored = await store.listServerSettings();
     applySettings(deps.runtimeConfig, effectiveSettings(stored));
     deps.jobRunner?.pump?.();
-    // The audit log names the changed settings (not their values).
-    res.locals.auditDetails = { changedSettings: changes.map((change) => change.key) };
+    // The audit log names the changed settings with their old and new effective value (null went back to the default).
+    const after = effectiveSettings(stored);
+    // Only what really changed: a value saved again, or a default "reset" to the default, is no change.
+    const changedKeys = changes.map((change) => change.key)
+      .filter((key) => JSON.stringify(current[key]) !== JSON.stringify(after[key]));
+    res.locals.auditDetails = {
+      changedSettings: changedKeys,
+      // No setting holds a secret; one that ever does must be written as "changed", never with its value.
+      changes: Object.fromEntries(changedKeys.map((key) => [key, auditChange(current[key], after[key])])),
+    };
     return { ...describeSettings(stored), changed: changes.map((change) => change.key) };
   }
 }

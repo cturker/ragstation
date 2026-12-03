@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { createSqliteCollectionRegistry } from "../src/collections/sqliteRegistry.js";
+import { auditUrl, auditValue } from "../src/observability/auditChanges.js";
 import { auditSafeText, createAuditThrottle, takeLayered } from "../src/observability/auditThrottle.js";
 import { parseTrustProxy } from "../src/config.js";
 import type { RequestContext } from "../src/http/requestContext.js";
@@ -120,5 +121,19 @@ describe("layered audit throttle", () => {
   it("keeps text printable and bounded", () => {
     assert.equal(auditSafeText("a\nb\u0000c\u007f", 100), "a?b?c?");
     assert.equal(auditSafeText("abcdef", 3), "abc");
+  });
+});
+
+describe("old and new values in audit rows", () => {
+  it("keeps plain values, cuts text, and writes only \"changed\" for lists and objects", () => {
+    assert.equal(auditValue("x".repeat(300)), "x".repeat(200));
+    assert.deepEqual([auditValue(3), auditValue(false), auditValue(undefined), auditValue(null)], [3, false, null, null]);
+    assert.equal(auditValue(["https://a.example"]), "changed");
+    assert.equal(auditValue({ apiKey: "secret" }), "changed");
+  });
+
+  it("keeps a service address without credentials, query or fragment", () => {
+    assert.equal(auditUrl("https://user:pw@llm.example.com/v1?key=SECRET#x"), "https://llm.example.com/v1");
+    assert.equal(auditUrl(null), null);
   });
 });

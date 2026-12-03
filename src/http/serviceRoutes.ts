@@ -6,6 +6,7 @@ import {
   type ServiceConnection,
   type UpdateServiceConnectionPatch,
 } from "../collections/types.js";
+import { auditChange, auditUrl } from "../observability/auditChanges.js";
 import { HttpError, type ApiErrorCode } from "./errors.js";
 import type { RequestContext } from "./requestContext.js";
 
@@ -85,6 +86,23 @@ export type ServiceKind = {
   /** A stored service was deleted: forget its queues and limits. */
   onDeleted?: (serviceId: string) => void;
 };
+
+/**
+ * The audit details of a service update: the fields that changed, with old and new values for the name, the address
+ * and the limit. The API key is only ever "changed" or "removed", never its value (nor the old one).
+ */
+function serviceUpdateAuditDetails(before: ServiceConnection, after: ServiceConnection) {
+  const changes: Record<string, unknown> = {};
+  for (const field of ["displayName", "baseUrl", "maxParallelRequests"] as const) {
+    if (before[field] === after[field]) continue;
+    // The address without credentials or query: an API key can be written into a URL.
+    changes[field] = field === "baseUrl"
+      ? { from: auditUrl(before.baseUrl), to: auditUrl(after.baseUrl) }
+      : auditChange(before[field], after[field]);
+  }
+  if ((before.apiKey ?? null) !== (after.apiKey ?? null)) changes.apiKey = after.apiKey ? "changed" : "removed";
+  return { changedFields: Object.keys(changes), changes };
+}
 
 function capitalize(text: string): string {
   return text.charAt(0).toUpperCase() + text.slice(1);
@@ -212,7 +230,7 @@ export function registerServiceConnectionRoutes(
         throw new HttpError(400, "INVALID_REQUEST_BODY", `Invalid ${kind.label} update`, { issues: parsed.error.issues });
       }
       const ctx = context(res);
-      await helpers.requireWritable(ctx, serviceId);
+      const before = await helpers.requireWritable(ctx, serviceId);
       if (parsed.data.name !== undefined) await helpers.assertUniqueName(ctx, parsed.data.name, serviceId);
       const duplicates = parsed.data.baseUrl !== undefined ? await helpers.duplicateUrlWarnings(ctx, parsed.data.baseUrl, serviceId) : [];
       const updated = await kind.store.update(ctx, serviceId, {
@@ -222,6 +240,7 @@ export function registerServiceConnectionRoutes(
         maxParallelRequests: parsed.data.maxParallelRequests,
       });
       kind.onLimitChanged?.(serviceId, updated.maxParallelRequests);
+      res.locals.auditDetails = serviceUpdateAuditDetails(before, updated);
       res.json({ service: await serializedOne(ctx, serviceId), warnings: duplicates });
     } catch (error) {
       next(error);

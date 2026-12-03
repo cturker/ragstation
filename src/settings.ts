@@ -43,12 +43,12 @@ export const SETTING_GROUPS = [
 
 export type SettingGroupId = (typeof SETTING_GROUPS)[number]["id"];
 
-/** A public address: empty, or http(s) without query, fragment or user (code samples call it). */
+/** A public address: empty, or http(s) without query, fragment, user or password (code samples call it). */
 function isEmptyOrHttpBaseUrl(value: string): boolean {
   if (value === "") return true;
   try {
     const url = new URL(value);
-    return (url.protocol === "http:" || url.protocol === "https:") && !url.search && !url.hash && !url.username;
+    return (url.protocol === "http:" || url.protocol === "https:") && !url.search && !url.hash && !url.username && !url.password;
   } catch {
     return false;
   }
