@@ -66,7 +66,7 @@ macOS / Linux (Terminal):
 ```bash
 mkdir ragstation && cd ragstation
 curl -LO https://github.com/kmkarakaya/ragstation/releases/latest/download/docker-compose.yml
-curl -fL -o .env https://github.com/kmkarakaya/ragstation/releases/latest/download/env.example
+curl -fL --no-clobber -o .env https://github.com/kmkarakaya/ragstation/releases/latest/download/env.example
 docker compose up -d
 docker compose logs -f backend   # wait for the setup code, then press Ctrl+C
 ```
@@ -76,14 +76,14 @@ Windows (PowerShell):
 ```powershell
 mkdir ragstation; cd ragstation
 curl.exe -LO https://github.com/kmkarakaya/ragstation/releases/latest/download/docker-compose.yml
-curl.exe -fL -o .env https://github.com/kmkarakaya/ragstation/releases/latest/download/env.example
+curl.exe -fL --no-clobber -o .env https://github.com/kmkarakaya/ragstation/releases/latest/download/env.example
 docker compose up -d
 docker compose logs -f backend   # wait for the setup code, then press Ctrl+C
 ```
 
 In Windows PowerShell, `curl` (without `.exe`) is a different command and `&&` does not work, so use the PowerShell block as written.
 
-The second line downloads the settings file and saves it as `.env`. It holds the ports, a folder to search and CPU threads; every value in it is empty, which means the default, so the stack runs unchanged. Fill in only what you need; everything else is set in the admin panel.
+The second line downloads the settings file and saves it as `.env`; if a `.env` is already there, it is kept and the new file is saved as `.env.1`. The file holds the ports, a folder to search and CPU threads; every value in it is empty, which means the default, so the stack runs unchanged. Fill in only what you need; everything else is set in the admin panel.
 
 1. A new server has no user yet, so it prints a one-time **setup code** under "No admin user yet" (the last command above shows it; the first start takes a few seconds). Later, `docker compose logs backend` shows it again until the first admin exists.
 2. Open `http://localhost:3010/admin`. The sign-in page shows **Create the first admin**: enter the setup code, a username and a password (at least 12 characters), and you are in. A collection called **Sample documents** is created and indexed on the first start. The first indexing downloads the built-in embedding model (about 350 MB, once), so it can take a few minutes; **Jobs** shows the progress.
