@@ -361,6 +361,9 @@ export async function openInspector(id, options = {}) {
     setInspectorActionsEnabled(true);
     setCollectionTabsEnabled(true);
     setupEditorTab(collection);
+    // Model lists change while the panel is open (a model added under Retrieval models becomes ready), so they load
+    // again each time a collection opens, as for a new one.
+    void loadModelDiscovery();
     // Switch before opening, so the panel records one history entry for the tab it opens on.
     const initialTab = options.tab && options.tab !== "ready" ? options.tab : "ready";
     switchTab(initialTab);

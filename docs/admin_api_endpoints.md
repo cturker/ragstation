@@ -98,7 +98,6 @@ Server facts a client needs to build its UI, so it never keeps its own copy of t
   ],
   "generation": { "note": "RAGStation manages retrieval for many collections, users and jobs itself. Answer generation (query) runs on the LLM server you connect; that server decides how many answers are generated at once and how fast. RAGStation sends up to the chat service's maxParallelRequests requests at once, keeps the rest in its own queue and reports the wait (generation_queued, generationQueueMs). Waiting inside the LLM server is not visible to RAGStation and counts as generationMs." },
   "reranking": {
-    "models": [{ "id": "Horizon-Labs/multilingual-reranker-small", "approxDownloadMb": 303 }],
     "defaultCandidates": 10,
     "minCandidates": 5,
     "maxCandidates": 50
@@ -112,7 +111,7 @@ Server facts a client needs to build its UI, so it never keeps its own copy of t
 - `uploads.maxFileSizeBytes` follows the Settings value *Largest file* live (a saved change shows at once).
 - `uploads.formats` has one entry per extension in `uploads.extensions` (the example shows three): a label to show and `locations`, the source fields passages of that format carry (see [where a passage is in its file](user_api_endpoints.md#post-v1ragcollectionscollectionidretrieve)).
 - `generation.note` states the limit of answer generation, for clients to show: the LLM runs outside RAGStation.
-- `reranking` lists the built-in rerankers a collection can choose (`rerankModel`) with their approximate download size, and the limits of `rerankCandidates`. See [Reranking](#reranking).
+- `reranking` gives the limits of `rerankCandidates`. The rerankers a collection can choose are in [`GET /v1/admin/models`](#get-v1adminmodels) (`rerankModels`), because they change while a client is open. See [Reranking](#reranking).
 - `sourceFolders.configured` is `true` when the machine setting `RAG_SOURCE_FOLDERS_DIR` is set (see [configuration](./configuration.md)): collections can then read a [server folder](#server-folders). A create form hides the folder choice when it is `false`.
 - `builtinThreads` is the built-in model's CPU threads (the effective number; a machine setting, `RAG_EMBEDDING_BUILTIN_THREADS`, see [configuration](./configuration.md)). The server-wide limits (queue wait, index jobs at once, requests per minute, ...) and the public API settings are in [`GET /v1/admin/settings`](#server-settings), not here.
 - `servicePresets` are starting points for `POST /v1/admin/embedding-services` and `POST /v1/admin/chat-services` (`kinds` says which fit). Their URLs assume the backend runs in Docker and the service on the same computer; outside Docker use `localhost`.
@@ -160,7 +159,7 @@ What the server is busy with right now, read from its live queues, generation sl
 
 ### `GET /v1/admin/models`
 
-Returns embedding model suggestions per embedding provider, for the collection `embeddingProvider` / `embeddingModel` fields, and the models of every chat service (`chatServices`), for choosing the chat model with `PUT /v1/admin/chat-settings`.
+Returns embedding model suggestions per embedding provider, for the collection `embeddingProvider` / `embeddingModel` fields, the rerankers a collection can choose (`rerankModels`, for `rerankModel`), and the models of every chat service (`chatServices`), for choosing the chat model with `PUT /v1/admin/chat-settings`. Models added under [Retrieval models](#retrieval-models) appear here as soon as they are ready, so clients should ask again each time they open a collection form.
 
 There are two embedding providers:
 
@@ -187,11 +186,16 @@ Example response:
   "defaultEmbeddingServiceId": "openai-4f2a9c1b7e",
   "chatServices": [
     { "id": "openrouter-8c1d2e3f4a", "name": "OpenRouter", "reachable": true, "authOk": true, "models": ["openai/gpt-4o-mini"] }
+  ],
+  "rerankModels": [
+    { "id": "Horizon-Labs/multilingual-reranker-small", "approxDownloadMb": 303, "source": "catalog" }
   ]
 }
 ```
 
 `chatServices` lists every chat service of the tenant with its models.
+
+`rerankModels` lists the rerankers a collection can choose (`rerankModel`) with their approximate download size: first those that come with RAGStation (`source: "catalog"`), then the ready models added under Retrieval models (`source: "added"`). Server-wide, the same for every tenant.
 
 `embeddingServices` lists every embedding service the tenant can use with its models; a collection picks one with `embeddingServiceId`. `defaultEmbeddingServiceId` is the service a new `openai-compatible` collection gets when the request sends no `embeddingServiceId`: the tenant's only service; `null` when there is none, or when there are several and the client must choose (create then returns `400`). Clients that offer a "default" choice should show this value instead of re-implementing the rule.
 
@@ -436,8 +440,8 @@ A collection can rerank its search results with a built-in cross-encoder model: 
 
 | Field | Meaning |
 | --- | --- |
-| `rerankModel` | A model id from `GET /v1/admin/server-info` (`reranking.models`); `null` = off. Any other id is `400 INVALID_REQUEST_BODY`. |
-| `rerankCandidates` | How many passages are scored per search, 5-50; `null` = the server default (`reranking.defaultCandidates`). At least `retrievalK` are always scored. |
+| `rerankModel` | A model id from [`GET /v1/admin/models`](#get-v1adminmodels) (`rerankModels`); `null` = off. Any other id is `400 INVALID_REQUEST_BODY`. |
+| `rerankCandidates` | How many passages are scored per search, 5-50; `null` = the server default (`GET /v1/admin/server-info` `reranking.defaultCandidates`). At least `retrievalK` are always scored. |
 | `rerankMinScore` | 0-1; passages scoring lower are left out; `null` = no filter. If none is left, the search finds nothing, exactly as when the distance threshold removes everything. |
 
 - The model is downloaded into the model cache (`RAG_EMBEDDING_CACHE_DIR`, `models/`) in the background as soon as a collection turns it on (about 303 MB for the one model, `Horizon-Labs/multilingual-reranker-small`, multilingual, Apache-2.0); it is not part of the Docker image. At server start, models used by a collection and already downloaded are loaded.

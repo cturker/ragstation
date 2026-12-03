@@ -3023,25 +3023,10 @@ components:
         reranking:
           type: object
           description: >-
-            The built-in rerankers a collection can use (rerankModel) and the limits of rerankCandidates, for forms
-            to show. A model downloads in the background when a collection first turns it on.
-          required: [models, defaultCandidates, minCandidates, maxCandidates]
+            The limits of rerankCandidates, for forms to show. The rerankers a collection can use are in
+            GET /v1/admin/models (rerankModels), because they change while a client is open.
+          required: [defaultCandidates, minCandidates, maxCandidates]
           properties:
-            models:
-              type: array
-              items:
-                type: object
-                required: [id, approxDownloadMb, source]
-                properties:
-                  id:
-                    type: string
-                    description: The value of rerankModel.
-                  approxDownloadMb:
-                    type: integer
-                  source:
-                    type: string
-                    enum: [catalog, added]
-                    description: catalog = comes with RAGStation; added = added under Retrieval models (ready ones only).
             defaultCandidates:
               type: integer
               description: Used when a collection's rerankCandidates is null.
@@ -4435,7 +4420,7 @@ components:
         rerankModel:
           type: [string, "null"]
           description: >-
-            A reranker from GET /v1/admin/server-info (reranking.models); null = off, any other id is 400. The model
+            A reranker from GET /v1/admin/models (rerankModels); null = off, any other id is 400. The model
             downloads in the background when a collection turns it on. Applies at once, never needs a re-index.
         rerankCandidates:
           type: [integer, "null"]
@@ -4521,7 +4506,7 @@ components:
         rerankModel:
           type: [string, "null"]
           description: >-
-            A reranker from GET /v1/admin/server-info (reranking.models); null = off, any other id is 400. The model
+            A reranker from GET /v1/admin/models (rerankModels); null = off, any other id is 400. The model
             downloads in the background when a collection turns it on. Applies at once, never needs a re-index.
         rerankCandidates:
           type: [integer, "null"]
@@ -4655,7 +4640,7 @@ components:
         rerankModel:
           type: [string, "null"]
           description: >-
-            A reranker from GET /v1/admin/server-info (reranking.models); null = off, any other id is 400. The model
+            A reranker from GET /v1/admin/models (rerankModels); null = off, any other id is 400. The model
             downloads in the background when a collection turns it on. Applies at once, never needs a re-index.
         rerankCandidates:
           type: [integer, "null"]
@@ -4859,7 +4844,7 @@ components:
     AdminModelDiscoveryResponse:
       type: object
       description: >-
-        Embedding model suggestions per provider for the collection embeddingProvider / embeddingModel fields.
+        Embedding model suggestions per provider for the collection embeddingProvider / embeddingModel fields, and the rerankers a collection can choose.
         The chat LLM is not discovered here.
       required: [default, providers]
       properties:
@@ -4910,6 +4895,25 @@ components:
             the chat model with PUT /v1/admin/chat-settings.
           items:
             $ref: "#/components/schemas/EmbeddingServiceModels"
+        rerankModels:
+          type: array
+          description: >-
+            The rerankers a collection can choose (rerankModel), server-wide: the ones that come with RAGStation,
+            then the models added under Retrieval models once they are ready. A model downloads in the background
+            when a collection first turns it on.
+          items:
+            type: object
+            required: [id, approxDownloadMb, source]
+            properties:
+              id:
+                type: string
+                description: The value of rerankModel.
+              approxDownloadMb:
+                type: [integer, "null"]
+              source:
+                type: string
+                enum: [catalog, added]
+                description: catalog = comes with RAGStation; added = added under Retrieval models (ready ones only).
     EmbeddingServiceModels:
       type: object
       required: [id, name, reachable, authOk, models]
