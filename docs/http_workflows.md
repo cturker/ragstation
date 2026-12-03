@@ -278,6 +278,20 @@ Send-Json PATCH "$BASE_URL$PATCH_PATH" `
   -SignedIn -Token $ACTION_TOKEN
 ```
 
+### Switch hybrid search on
+
+Hybrid search also searches by keywords, which helps with exact terms such as product codes, article numbers and names. It applies at once, with no re-index. `keywordWeight` `null` means 1.
+
+```powershell
+$PATCH_PATH = "/v1/admin/collections/$COLLECTION_ID"
+$ACTION_TOKEN = New-ActionToken PATCH $PATCH_PATH
+Send-Json PATCH "$BASE_URL$PATCH_PATH" `
+  @{ hybridSearch = $true; keywordWeight = $null } `
+  -SignedIn -Token $ACTION_TOKEN
+```
+
+A `retrieve` response of this collection then carries `keyword`, for example `{"applied":true,"matches":12,"weight":1}`. `applied: false` with a `reason` (`keyword_index_missing`: an index built before hybrid search needs one incremental re-index, no re-embedding) means the passages came from the vector search alone. All fields: [Hybrid search](./user_api_endpoints.md#hybrid-search) and [collection fields](./admin_api_endpoints.md#hybrid-search).
+
 ### Inspect physical collection lifecycle visibility
 
 ```powershell

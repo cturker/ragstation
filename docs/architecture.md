@@ -490,7 +490,7 @@ Implementation in the repo:
 
 - Retrieval is done over the Chroma vector store in [src/rag.ts](../src/rag.ts).
 - The `createVectorStore({ collectionName, runtimeConfig, embeddingProvider, embeddingModel })` function creates the Chroma client through LangChain.
-- The retrieval step is a similarity search, with an optional rerank of its top passages.
+- The retrieval step is a similarity search, optionally merged with a keyword search ([hybrid search](#hybrid-search)), with an optional rerank of its top passages.
 
 What this means:
 
@@ -498,6 +498,19 @@ What this means:
 - Reranking is optional, per collection, and built in: a cross-encoder (`Horizon-Labs/multilingual-reranker-small`, ONNX, in a worker thread) reads each candidate passage together with the question and scores it. It runs at query time only, so it needs no re-index and changes nothing in the index. When it cannot run (still downloading, busy, too slow, failed) the search does not fail: the passages come back in vector order with `rerank.applied: false` and a reason, because a slower or weaker search is better than none. See [Reranking](./admin_api_endpoints.md#reranking) and [concurrency.md](./concurrency.md#reranking).
 - There is a distance threshold.
 - There is no metadata filter.
+
+#### Hybrid search
+
+Hybrid search is optional, per collection: next to the vector search, the passages are searched by keywords, and the two rankings are merged. The order of the steps and the fields are in [Hybrid search](./user_api_endpoints.md#hybrid-search) (search) and [Hybrid search](./admin_api_endpoints.md#hybrid-search) (collection fields); this section gives the reasons for the design.
+
+- **The keyword index is FTS5 (BM25) in its own SQLite file**, `data/keyword-index.sqlite` next to the registry, one table per physical collection ([src/keywordIndex/](../src/keywordIndex/)). SQLite is already a dependency, so there is no new service. It is a separate file so that the registry stays small and the index can be dropped or rebuilt without touching it. It is built for every index, also when hybrid search is off, so that switching it on later needs no new index. It is written in the same step as Chroma (copied chunks too), dropped when a retired index is deleted, and orphan tables are swept at startup. It holds the chunk text and the chunk title (file name, sheet, section).
+- **Why not Chroma's own hybrid search.** Chroma's Search API (hybrid, Reciprocal Rank Fusion, sparse/BM25 vectors) is Chroma Cloud only; for a local single-node Chroma it is only planned ([Chroma docs](https://docs.trychroma.com/cloud/search-api/overview)).
+- **Why not LangChain's `BM25Retriever`.** It keeps every document in memory and builds its index on each call, with no persistence, which does not fit collections that are indexed once and searched many times. `SqliteKeywordRetriever` is a LangChain `BaseRetriever` over the FTS5 table instead.
+- **Fusion is LangChain's `EnsembleRetriever`** (`@langchain/classic`): weighted Reciprocal Rank Fusion, constant 60, over two retrievers (the already computed vector results and the keyword retriever). RRF needs no common scale for the two scores, which BM25 and a vector distance do not have.
+- **Passages found only by keyword get their real vector distance** from Chroma (a `query` with their `ids`), so the distance threshold means the same for every passage and `distanceScore` is always a vector distance.
+- **Turkish.** FTS5 has no Turkish stemming; the text is normalized (`ı`/`i`, `ş`/`s`, ... and case) and words are matched by prefix from 3 characters; this partly makes up for the missing stemming.
+- **An incremental re-index builds the keyword index without embedding again.** A collection indexed before hybrid search has no keyword index; the unchanged files are copied from the active index, and their keyword rows are written from the copied chunks. Until then the search falls back to the vector search with `keyword.applied: false`.
+- **Measured** with `npm run eval -- --hybrid` (65 questions, 15 of them for exact terms): hit@1 92% to 97% on all questions and 80% to 87% on the exact-term ones, built-in model, weight 1; with the reranker both are about the same with and without hybrid search.
 - There is no query rewriting.
 
 The important distinction here is this:
@@ -622,7 +635,7 @@ When a client calls `POST /v1/rag/collections/:collectionId/query`, this chain o
 8. If the collection is visible but not authorized, `403 COLLECTION_FORBIDDEN`; if it does not exist at all, `404 COLLECTION_NOT_FOUND` is returned.
 9. If the tenant's chat LLM is not chosen, the request ends here with `503 CHAT_NOT_CONFIGURED` (after the body validation and the collection resolution).
 10. `answerQuestion(question, { collectionName, retrievalK, embeddingProvider, embeddingModel, ... })` is called with the collection's active embedding pair.
-11. `assertChromaCollectionReadable`, the question embedding (`embedQuery`) and `similaritySearchVectorWithScore(queryVector, k)` run under timeout/abort protection. Embedding errors are classified as `EMBEDDING_PROVIDER_NOT_CONFIGURED` / `EMBEDDING_PROVIDER_UNREACHABLE` / `EMBEDDING_PROVIDER_ERROR` / `EMBEDDING_DIMENSION_MISMATCH`.
+11. `assertChromaCollectionReadable`, the question embedding (`embedQuery`) and `similaritySearchVectorWithScore(queryVector, k)` run under timeout/abort protection. Embedding errors are classified as `EMBEDDING_PROVIDER_NOT_CONFIGURED` / `EMBEDDING_PROVIDER_UNREACHABLE` / `EMBEDDING_PROVIDER_ERROR` / `EMBEDDING_DIMENSION_MISMATCH`. When the collection has hybrid search, the keyword search runs here too and the two rankings are merged before the next step ([how](#hybrid-search)).
 12. The chunks are sorted by the `distanceScore` field and the ones above the collection threshold are removed.
 13. If no chunk is left, a `422 NO_RELEVANT_CONTEXT` error is returned.
 14. The chunks are joined in the prompt (if the `maxContextTokens` setting is filled, as many as fit this budget).
@@ -1014,7 +1027,7 @@ The remaining gaps are more about system maturity than about the core architectu
 
 - benchmark/evaluation
 - measuring test coverage (tests exist; coverage and quality measurement do not)
-- richer retrieval (filters, reranking, hybrid search) and more file formats
+- richer retrieval (metadata filters; reranking and hybrid search exist) and more file formats
 - richer observability (metrics)
 - an MCP server
 
