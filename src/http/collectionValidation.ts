@@ -6,7 +6,7 @@ import type {
   UpdateCollectionPatch,
 } from "../collections/types.js";
 import type { ResolvedConfig } from "../config.js";
-import { collectionFolder, listCollectionFiles } from "../documents/collectionFiles.js";
+import { listCollectionFiles, resolveCollectionSource } from "../documents/collectionFiles.js";
 import { checkChromaHealth } from "../rag.js";
 import {
   checkEmbeddingTarget,
@@ -49,6 +49,11 @@ export type CollectionValidationDraft = {
   description?: string;
   embeddingProvider: EmbeddingProvider;
   embeddingModel: string;
+  /**
+   * The server folder the documents are read from now (null = uploads). A new folder in an update is checked
+   * when it is saved (admins only); validation keeps looking at the current one.
+   */
+  sourceFolder?: string | null;
   /** openai-compatible: the embedding service (null/undefined = none chosen). */
   embeddingServiceId?: string | null;
   chunkSize: number;
@@ -97,6 +102,7 @@ const REINDEX_FIELDS = new Set([
   "embeddingProvider",
   "embeddingModel",
   "embeddingServiceId",
+  "sourceFolder",
 ]);
 
 const EMBEDDING_FIELDS = new Set([
@@ -247,6 +253,7 @@ function buildChangedFields(collection: RagCollection, patch: UpdateCollectionPa
   pushIfChanged("displayName", collection.displayName);
   if (patch.description !== undefined && patch.description !== collection.description) changed.push("description");
   pushIfChanged("distanceMetric", collection.distanceMetric);
+  pushIfChanged("sourceFolder", collection.sourceFolder ?? undefined);
   pushIfChanged("chunkSize", collection.chunkSize);
   pushIfChanged("chunkOverlap", collection.chunkOverlap);
   pushIfChanged("retrievalK", collection.retrievalK);
@@ -293,6 +300,7 @@ export function buildUpdateValidationDraft(
     mode: "update",
     id: collection.id,
     status: collection.status,
+    sourceFolder: collection.sourceFolder,
     displayName: patch.displayName ?? collection.displayName,
     description: patch.description ?? collection.description,
     embeddingProvider: patch.embeddingProvider ?? collection.embeddingProvider,
@@ -311,6 +319,8 @@ export function buildUpdateValidationDraft(
   };
 }
 
+const FOLDER_DOCUMENTS_ACTION = "Add supported documents to the collection's server folder, then re-index.";
+
 const UPLOAD_DOCUMENTS_ACTION =
   "Upload documents to this collection (the Documents tab in the admin panel, or POST /v1/admin/collections/<id>/files), then re-index.";
 
@@ -328,16 +338,23 @@ async function analyzeSourcePath(
   const issues = (issue: CollectionValidationIssue) =>
     settingsChange ? { blockers: [], warnings: [issue] } : { blockers: [issue], warnings: [] };
 
-  const noDocuments = (): CollectionValidationIssue =>
-    makeIssue("NO_INDEXABLE_DOCUMENTS", "This collection has no documents.", runtimeConfig, UPLOAD_DOCUMENTS_ACTION);
+  const sourceFolder = draft.sourceFolder ?? null;
+  const noDocuments = (): CollectionValidationIssue => sourceFolder === null
+    ? makeIssue("NO_INDEXABLE_DOCUMENTS", "This collection has no documents.", runtimeConfig, UPLOAD_DOCUMENTS_ACTION)
+    : makeIssue("NO_INDEXABLE_DOCUMENTS", `The server folder "${sourceFolder}" has no indexable documents.`, runtimeConfig, FOLDER_DOCUMENTS_ACTION);
 
   try {
     // Only whether a supported file is there: reading (and parsing) them is the index job's work, in the parsing
     // worker. A missing folder (nothing uploaded yet) lists no files. A file without text still fails the job.
-    const files = await listCollectionFiles(collectionFolder(runtimeConfig, draft.id));
+    const source = await resolveCollectionSource(runtimeConfig, { id: draft.id, sourceFolder });
+    const files = await listCollectionFiles(source.folder);
     return files.some((file) => file.supported) ? { blockers: [], warnings: [] } : issues(noDocuments());
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
+    // Our own HttpErrors (INVALID_SOURCE_FOLDER, ...) name only the relative folder; a raw file system error of a
+    // server folder would name an absolute server path, so it is not passed on.
+    const message = error instanceof HttpError || sourceFolder === null
+      ? (error instanceof Error ? error.message : String(error))
+      : `The server folder "${sourceFolder}" cannot be read.`;
     return issues(
       makeIssue("INDEXING_SOURCE_UNREADABLE", `The documents of this collection cannot be read. ${message}`.trim(), runtimeConfig),
     );

@@ -54,4 +54,17 @@ describe("indexState.reasons", () => {
     const { formatVersion: _omit, ...withoutVersion } = snapshot();
     assert.deepEqual(buildCollectionIndexState(collection, withoutVersion, 2).reasons, []);
   });
+
+  it("treats a changed source folder as a settings change, and a missing one as null (uploads)", () => {
+    const folder = buildCollectionIndexState({ ...collection, sourceFolder: "team/docs" }, snapshot(), 2);
+    assert.deepEqual(folder.reasons, ["settings_changed"]);
+    assert.deepEqual(folder.changedFields, ["sourceFolder"]);
+
+    const moved = buildCollectionIndexState({ ...collection, sourceFolder: "b" }, snapshot({ sourceFolder: "a" }), 2);
+    assert.deepEqual(moved.changedFields, ["sourceFolder"]);
+
+    assert.equal(buildCollectionIndexState({ ...collection, sourceFolder: "a" }, snapshot({ sourceFolder: "a" }), 2).status, "synced");
+    // An old snapshot has no sourceFolder; an uploads collection is in sync with it.
+    assert.equal(buildCollectionIndexState({ ...collection, sourceFolder: null }, snapshot(), 2).status, "synced");
+  });
 });

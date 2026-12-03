@@ -12,9 +12,14 @@
 # first admin with it. A "Sample documents" collection is created and indexed on the first start. Create your own
 # collections there and upload documents in their Documents tab; they are stored in ./data/collections.
 #
+# Documents you already have: set RAG_SOURCE_FOLDERS_HOST_DIR in .env to a folder on this computer (e.g.
+# C:/Users/<you>/Documents), or put folders into ./source-folders. Admins pick a subfolder when creating a
+# collection; it is mounted read-only.
+#
 # Two places for settings:
-#   - .env next to this file (.env.example lists them): only the machine, e.g. BACKEND_HOST_PORT / CHROMA_HOST_PORT
-#     (default 3010 / 8000). After a change run `docker compose up -d` again.
+#   - .env next to this file (the install steps download it as .env, release asset env.example): only the
+#     machine, e.g. BACKEND_HOST_PORT / CHROMA_HOST_PORT (default 3010 / 8000). After a change run
+#     `docker compose up -d` again.
 #   - the admin panel (Settings, Users, Embedding services, Chat services): everything else, applied at once.
 #
 # Embedding and chat services (Ollama, OpenAI, ...) are added in the admin panel (Embedding services, Chat services),
@@ -42,11 +47,15 @@ services:
       RAG_EMBEDDING_BUILTIN_THREADS: ${RAG_EMBEDDING_BUILTIN_THREADS:-}
       # Set to false to skip the sample collection on the first start.
       RAG_SAMPLE_COLLECTION: ${RAG_SAMPLE_COLLECTION:-}
+      # Where the server folders are inside the container (see the volume below).
+      RAG_SOURCE_FOLDERS_DIR: /app/source-folders
     volumes:
       # Uploaded documents (./data/collections/<collection id>) and the SQLite registry.
       - ./data:/app/data
       # Built-in embedding models, downloaded once on the first indexing and kept across restarts.
       - ./models:/app/models
+      # Existing document folders that collections can read (read-only; never changed by RAGStation).
+      - ${RAG_SOURCE_FOLDERS_HOST_DIR:-./source-folders}:/app/source-folders:ro
     extra_hosts:
       - "host.docker.internal:host-gateway"
     depends_on:

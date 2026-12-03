@@ -6,6 +6,7 @@ import { API, EDIT_FIELD_IDS, elements, loadTokens, state } from "../state.js";
 import { describeChatSettings, syncChatSettingsModels } from "./chatSettings.js";
 import { loadAdminCollectionDetail, loadCollections, mergeCollectionIntoState } from "./collections.js";
 import { closeInspector, openInspector, renderCollectionValidation, renderReadinessData, setCollectionTabsEnabled, setInspectorActionsEnabled, syncSaveButtonAccess } from "./inspector.js";
+import { sourceFolderChoiceMissing, syncSourceFields } from "./sourceFolder.js";
 
 export function normalizeModelList(models) {
     return [...new Set(
@@ -157,7 +158,7 @@ export function syncModelDiscoveryPanel() {
 }
 
 /** Settings that apply only at the next re-index (shown in the note when an existing collection changes them). */
-const REINDEX_FIELDS = ["chunkSize", "chunkOverlap", "distanceMetric", "embeddingProvider", "embeddingServiceId", "embeddingModel"];
+const REINDEX_FIELDS = ["sourceFolder", "chunkSize", "chunkOverlap", "distanceMetric", "embeddingProvider", "embeddingServiceId", "embeddingModel"];
 
 /** Editing an existing collection: once a setting that applies at the next re-index changes, say which. */
 /** After any change of a field: the re-index note for settings that apply at the next re-index, and "Unsaved changes". */
@@ -453,6 +454,7 @@ export function clearEditorForm() {
     });
     elements.editId.value = "";
     syncRerankFields(null);
+    syncSourceFields(null);
 
     syncModelDiscoveryPanel();
     syncConfigDefaultsPanel();
@@ -593,6 +595,7 @@ export function setupEditorTab(collection) {
     elements.editRetrievalK.value = collection.retrievalK ?? "";
     elements.editRetrievalDistanceThreshold.value = collection.retrievalDistanceThreshold ?? "";
     syncRerankFields(collection);
+    syncSourceFields(collection);
     if (elements.editEmbeddingProvider) {
         elements.editEmbeddingProvider.value = collection.embeddingProvider || "";
         elements.editEmbeddingProvider.dataset.value = collection.embeddingProvider || "";
@@ -630,6 +633,7 @@ export function readEditorValues() {
     return {
         displayName: readTrimmed(EDIT_FIELD_IDS.displayName),
         description: readTrimmed(EDIT_FIELD_IDS.description),
+        sourceFolder: readTrimmed(EDIT_FIELD_IDS.sourceFolder),
         distanceMetric: readTrimmed(EDIT_FIELD_IDS.distanceMetric),
         chunkSize: readOptionalInteger(EDIT_FIELD_IDS.chunkSize),
         chunkOverlap: readOptionalInteger(EDIT_FIELD_IDS.chunkOverlap),
@@ -651,6 +655,9 @@ export function readEditorValues() {
 export function validateCollectionForm(mode) {
     const values = readEditorValues();
     const errors = [];
+    if (mode === "create" && sourceFolderChoiceMissing()) {
+        errors.push("Choose the server folder, or choose Upload documents.");
+    }
     for (const field of ["chunkSize", "chunkOverlap", "retrievalK", "retrievalDistanceThreshold", "rerankCandidates", "rerankMinScore"]) {
         if (Number.isNaN(values[field])) errors.push(`${formatValidationFieldLabel(field)} must be a number.`);
     }
@@ -672,6 +679,8 @@ export function buildCollectionPayload(mode) {
     if (mode === "create") {
         payload.displayName = values.displayName;
         addIfText(payload, "description", values.description);
+        // No sourceFolder = the collection keeps uploaded documents.
+        addIfText(payload, "sourceFolder", values.sourceFolder);
         if (values.distanceMetric) payload.distanceMetric = values.distanceMetric;
         addIfNumber(payload, "chunkSize", values.chunkSize);
         addIfNumber(payload, "chunkOverlap", values.chunkOverlap);
@@ -694,7 +703,8 @@ export function buildCollectionPayload(mode) {
         else if (initial.description) payload.description = null;
     }
 
-    ["embeddingProvider", "embeddingModel"].forEach((key) => {
+    // Only a folder collection has a folder to change (uploads and a folder are fixed at creation).
+    ["sourceFolder", "embeddingProvider", "embeddingModel"].forEach((key) => {
         if (values[key] && values[key] !== initial[key]) payload[key] = values[key];
     });
     if (selectedEmbeddingProvider() === "openai-compatible"
@@ -781,10 +791,12 @@ export async function saveCollection() {
             const createdId = data?.collection?.id;
             await loadCollections();
             if (createdId) {
-                // Open the new collection on its next step: uploading documents.
-                await openInspector(createdId, { tab: "files" });
+                // Open the new collection on its next step: uploading documents, or indexing its folder.
+                await openInspector(createdId, { tab: payload.sourceFolder ? "ready" : "files" });
                 if (hasWarnings) renderCollectionValidation(validation, getValidationTitle(mode));
-                showToast("Collection created. Add documents here, then re-index.", "success");
+                showToast(payload.sourceFolder
+                    ? "Collection created. Re-index it to make its folder searchable."
+                    : "Collection created. Add documents here, then re-index.", "success");
                 return;
             }
             showToast("Collection created.", "success");

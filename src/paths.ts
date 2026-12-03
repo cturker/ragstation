@@ -23,3 +23,17 @@ export function toPortablePath(input: string, projectRoot: string = process.cwd(
 
   return relative.split(path.sep).join("/");
 }
+
+/**
+ * The form of a chunk's source file path that API clients see. Files of a server folder are shown relative to the
+ * server folders root (`hr/policies/leave.pdf`), uploads relative to the project root (`data/collections/<id>/x.pdf`).
+ * Anything else is reduced to its file name: an absolute server path never leaves the API.
+ */
+export function publicSourcePath(input: string, roots: { projectRoot: string; sourceFoldersDir?: string | null }): string {
+  if (roots.sourceFoldersDir) {
+    const relative = path.relative(path.resolve(roots.sourceFoldersDir), path.resolve(roots.projectRoot, input));
+    if (relative && !relative.startsWith("..") && !path.isAbsolute(relative)) return relative.split(path.sep).join("/");
+  }
+  const portable = toPortablePath(input, roots.projectRoot);
+  return path.isAbsolute(portable) ? path.basename(portable) : portable;
+}

@@ -5,6 +5,7 @@ import { isAdminUserStore } from "./admin/users.js";
 import type { CollectionRegistry } from "./collections/types.js";
 import { createSqliteCollectionRegistry } from "./collections/sqliteRegistry.js";
 import { createIndexJobRunner, type IndexJobRunner } from "./indexing/jobRunner.js";
+import { createFolderScanCycle } from "./indexing/folderScan.js";
 import { cleanupRetiredPhysicalCollections } from "./indexing/cleanup.js";
 import { STALE_JOB_THRESHOLD_MS } from "./indexing/jobs.js";
 import { assertNoRemovedSettings, config, type ResolvedConfig } from "./config.js";
@@ -266,6 +267,8 @@ export async function startServer(input: {
   // deleted once their retention has passed, and old operational log entries are pruned daily.
   const staleJobCheckIntervalMs = input.staleJobCheckIntervalMs ?? 60_000;
   const maintenanceCycle = createMaintenanceCycle({ registry, jobRunner, runtimeConfig, log, logEvent });
+  // Collections that read a server folder: checked on the same tick, at most every folderScanIntervalMinutes.
+  const folderScanCycle = createFolderScanCycle({ registry, jobRunner, runtimeConfig, log, logEvent });
   // Ticks wait until the startup maintenance has finished, so the two never work on the same collections at once.
   let startupMaintenanceDone = false;
   void startupMaintenancePromise.finally(() => {
@@ -273,7 +276,9 @@ export async function startServer(input: {
   });
   const staleJobTimer = staleJobCheckIntervalMs > 0
     ? setInterval(() => {
-      if (startupMaintenanceDone) void maintenanceCycle();
+      if (!startupMaintenanceDone) return;
+      void maintenanceCycle();
+      void folderScanCycle();
     }, staleJobCheckIntervalMs)
     : undefined;
   staleJobTimer?.unref?.();

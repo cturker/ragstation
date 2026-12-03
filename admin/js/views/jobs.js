@@ -27,6 +27,42 @@ export function jobModeText(job) {
     return null;
 }
 
+/** Who started the job, as a label: the folder check, the system, or the user's name; null when the server did not record it (older jobs). */
+export function jobStartedByLabel(job) {
+    const by = typeof job?.requestedBy === "string" ? job.requestedBy.trim() : "";
+    if (!by) return null;
+    if (by === "system:folder-scan") return "Folder check";
+    if (by === "system" || by.startsWith("system:")) return "System";
+    return by;
+}
+
+/** "1 added, 1 removed, 3 unchanged" (zero parts left out), "No file changes" when nothing differs; null when the server does not know. */
+export function jobChangesText(job) {
+    const changes = job?.changes;
+    if (!changes || typeof changes !== "object") return null;
+    const count = (key) => (Number.isFinite(changes[key]) ? changes[key] : 0);
+    const parts = ["added", "changed", "removed", "unchanged"]
+        .filter((key) => count(key) > 0)
+        .map((key) => `${formatCount(count(key))} ${key}`);
+    if (count("added") + count("changed") + count("removed") === 0) {
+        return count("unchanged") > 0 ? `No file changes (${formatCount(count("unchanged"))} unchanged)` : "No file changes";
+    }
+    return parts.join(", ");
+}
+
+/** The file names behind a job's changes: [{ label, names, more }] for the kinds that have any; `more` = files not listed (counts are complete, lists are capped). */
+export function jobChangeFileGroups(job) {
+    const changes = job?.changes;
+    if (!changes || typeof changes !== "object") return [];
+    return [["Added", "added", "addedFiles"], ["Changed", "changed", "changedFiles"], ["Removed", "removed", "removedFiles"]]
+        .map(([label, countKey, listKey]) => {
+            const names = Array.isArray(changes[listKey]) ? changes[listKey].filter((name) => typeof name === "string") : [];
+            const total = Number.isFinite(changes[countKey]) ? changes[countKey] : names.length;
+            return { label, names, more: Math.max(0, total - names.length) };
+        })
+        .filter((group) => group.names.length > 0 || group.more > 0);
+}
+
 /** What a running job is doing right now, as the server reports it ("Embedding chunks (296 of 481) · 61%"); null otherwise. */
 export function jobProgressText(job) {
     if (job?.status !== "running" || !job.progress) return null;
@@ -428,6 +464,10 @@ export function renderJobs() {
         // A running job's step and percent; a finished one's build mode (incremental or full, with the reason).
         const statusDetail = jobProgressText(job) ?? jobModeText(job);
         if (statusDetail && !job.queuePosition) statusNode.appendChild(createEl("div", "text-[11px] text-slate-500", statusDetail));
+        const startedBy = jobStartedByLabel(job);
+        if (startedBy) statusNode.appendChild(createEl("div", "text-[11px] text-slate-500", `Started by ${startedBy}`));
+        const changesText = jobChangesText(job);
+        if (changesText) statusNode.appendChild(createEl("div", "text-[11px] text-slate-500", changesText));
         appendCell(row, "", statusNode);
 
         const target = createEl("div", "space-y-1 break-all-words text-slate-600");
@@ -535,12 +575,29 @@ export function renderJobDetail() {
         job.queuePosition ? `Queue position ${job.queuePosition}: ${job.progress?.message ?? "waiting for a free index slot"}` : null,
         job.progress?.updatedAt ? `Last update ${formatTime(job.progress.updatedAt)}` : null,
         jobModeText(job),
+        jobStartedByLabel(job) ? `Started by ${jobStartedByLabel(job)}` : null,
+        jobChangesText(job),
     ].filter(Boolean).join(" \u00b7 ");
     if (job.error) elements.jobDetailBody.appendChild(createEl("p", "mb-3 rounded-lg border border-rose-100 bg-rose-50 p-2 text-xs text-rose-700", job.error));
     if (canReindexFromJob(job)) {
         const reindexRow = createEl("div", "mb-3");
         reindexRow.appendChild(createReindexFromJobButton(job, "text-xs font-medium text-indigo-600 hover:text-indigo-800"));
         elements.jobDetailBody.appendChild(reindexRow);
+    }
+
+    // Which files the job found added, changed or removed (names from the server, capped; "and N more").
+    const changeGroups = jobChangeFileGroups(job);
+    if (changeGroups.length > 0) {
+        const files = createEl("div", "mb-3 space-y-1 rounded-lg border border-slate-100 bg-slate-50 p-2 text-xs text-slate-700");
+        changeGroups.forEach((group) => {
+            const names = group.names.join(", ");
+            const more = group.more > 0 ? `${names ? " " : ""}and ${formatCount(group.more)} more` : "";
+            const line = createEl("p", "break-all-words");
+            line.appendChild(createEl("span", "font-semibold", `${group.label}: `));
+            appendText(line, `${names}${more}`);
+            files.appendChild(line);
+        });
+        elements.jobDetailBody.appendChild(files);
     }
 
     const list = createEl("ol", "space-y-1 text-xs");

@@ -191,6 +191,158 @@ describe("sqlite collection registry", () => {
     assert.deepEqual(noOp, unranked);
   });
 
+  it("stores a collection's source folder on create and update, null for uploads", async () => {
+    const uploads = await registry.createCollection(context, collectionInput);
+    assert.equal(uploads.sourceFolder, null);
+
+    const folder = await registry.createCollection(context, { ...collectionInput, sourceFolder: "team/docs" });
+    assert.equal(folder.sourceFolder, "team/docs");
+    assert.equal((await registry.getVisibleCollection(context, folder.id))?.sourceFolder, "team/docs");
+
+    const moved = await registry.updateCollection(context, folder.id, { sourceFolder: "other" });
+    assert.equal(moved.sourceFolder, "other");
+    const untouched = await registry.updateCollection(context, folder.id, { displayName: "Renamed" });
+    assert.equal(untouched.sourceFolder, "other");
+  });
+
+  it("records a job's source fingerprint and returns the last finished one", async () => {
+    const collection = await registry.createCollection(context, collectionInput);
+    assert.equal(registry.getLastFinishedJobSourceFingerprint(collection.id), null);
+
+    const first = await registry.beginIndexJob(context, collection.id);
+    registry.setIndexJobSourceFingerprint(first.id, "fp-1");
+    // Still queued: not finished yet.
+    assert.equal(registry.getLastFinishedJobSourceFingerprint(collection.id), null);
+    await registry.failIndexJob(first.id, "boom");
+    assert.equal(registry.getLastFinishedJobSourceFingerprint(collection.id), "fp-1");
+
+    const second = await registry.beginIndexJob(context, collection.id);
+    registry.setIndexJobSourceFingerprint(second.id, "fp-2");
+    await registry.cancelIndexJob(second.id);
+    assert.equal(registry.getLastFinishedJobSourceFingerprint(collection.id), "fp-2");
+
+    // A job cancelled before it ran recorded no fingerprint: the last recorded one still counts, so the folder check
+    // does not start a re-index for an unchanged folder after a cancel.
+    const third = await registry.beginIndexJob(context, collection.id);
+    await registry.cancelIndexJob(third.id);
+    assert.equal(registry.getLastFinishedJobSourceFingerprint(collection.id), "fp-2");
+    assert.equal(registry.getLastFinishedJobSourceFingerprint("no-such-collection"), null);
+  });
+
+  it("records who started a job and keeps it on the stored job", async () => {
+    const collection = await registry.createCollection(context, collectionInput);
+    const job = await registry.beginIndexJob({ ...context, userId: "system:folder-scan" }, collection.id);
+    assert.equal(job.requestedBy, "system:folder-scan");
+    assert.equal((await registry.getJob(job.id))?.requestedBy, "system:folder-scan");
+    assert.equal((await registry.getJob(job.id))?.changes, null);
+    // Old jobs (column empty) read as null.
+    rawDb.prepare("UPDATE index_jobs SET requested_by = NULL WHERE id = ?").run(job.id);
+    assert.equal((await registry.getJob(job.id))?.requestedBy, null);
+  });
+
+  it("round-trips a job's changes, tolerates bad stored JSON and keeps the file list internal", async () => {
+    const collection = await registry.createCollection(context, collectionInput);
+    const job = await registry.beginIndexJob(context, collection.id);
+    const changes = { added: 1, changed: 0, removed: 2, unchanged: 3, addedFiles: ["a.txt"], changedFiles: [], removedFiles: ["b.txt", "c.txt"] };
+    registry.setIndexJobSourceFingerprint(job.id, "fp", [{ name: "a.txt", sizeBytes: 1, modifiedAt: "2026-01-01T00:00:00.000Z" }]);
+    registry.setIndexJobChanges(job.id, changes);
+    const stored = await registry.getJob(job.id);
+    assert.deepEqual(stored?.changes, changes);
+    assert.equal("sourceFiles" in (stored as object), false);
+    assert.equal(JSON.stringify(stored).includes("source_files"), false);
+
+    registry.setIndexJobChanges(job.id, null);
+    assert.equal((await registry.getJob(job.id))?.changes, null);
+    rawDb.prepare("UPDATE index_jobs SET changes_json = '{not json' WHERE id = ?").run(job.id);
+    assert.equal((await registry.getJob(job.id))?.changes, null);
+  });
+
+  it("returns the file list of the newest succeeded job that recorded one", async () => {
+    const collection = await registry.createCollection(context, collectionInput);
+    assert.equal(registry.getLastSucceededJobSourceFiles(collection.id), null);
+    const file = (name: string) => [{ name, sizeBytes: 1, modifiedAt: "2026-01-01T00:00:00.000Z" }];
+
+    async function finish(outcome: "succeeded" | "failed" | "cancelled", files?: ReturnType<typeof file>) {
+      const queued = await registry.beginIndexJob(context, collection.id);
+      const running = await registry.markIndexJobRunning(queued.id);
+      if (files) registry.setIndexJobSourceFingerprint(running.id, `fp-${files[0]!.name}`, files);
+      if (outcome === "failed") await registry.failIndexJob(running.id, "boom");
+      else if (outcome === "cancelled") await registry.cancelIndexJob(running.id);
+      else {
+        await registry.createPhysicalCollectionRecord({
+          name: running.targetPhysicalCollection,
+          tenantId: context.tenantId,
+          collectionId: collection.id,
+          version: running.targetVersion,
+          chromaConfiguration: running.targetChromaConfiguration,
+        });
+        await registry.completeIndexJob(running.id, {
+          activePhysicalCollection: running.targetPhysicalCollection,
+          activeVersion: running.targetVersion,
+          documentCount: 1,
+          chunkCount: 1,
+          retentionMs: 0,
+        });
+      }
+      return running.id;
+    }
+
+    await finish("failed", file("failed.txt"));
+    assert.equal(registry.getLastSucceededJobSourceFiles(collection.id), null);
+    const first = await finish("succeeded", file("first.txt"));
+    assert.deepEqual(registry.getLastSucceededJobSourceFiles(collection.id), file("first.txt"));
+    await finish("succeeded"); // succeeded without a recorded list: skipped
+    assert.deepEqual(registry.getLastSucceededJobSourceFiles(collection.id), file("first.txt"));
+    await finish("cancelled", file("cancelled.txt"));
+    assert.deepEqual(registry.getLastSucceededJobSourceFiles(collection.id), file("first.txt"));
+    const second = await finish("succeeded", file("second.txt"));
+    assert.deepEqual(registry.getLastSucceededJobSourceFiles(collection.id), file("second.txt"));
+    // The job asking is left out, so it compares with the one before.
+    assert.deepEqual(registry.getLastSucceededJobSourceFiles(collection.id, second), file("first.txt"));
+    assert.equal(registry.getLastSucceededJobSourceFiles(collection.id, first) !== null, true);
+    assert.equal(registry.getLastSucceededJobSourceFiles("no-such-collection"), null);
+  });
+
+  it("lists folder collections of all tenants and leaves out uploads and archived ones", async () => {
+    const other: RequestContext = { ...context, tenantId: "other" };
+    await registry.createCollection(context, collectionInput);
+    const a = await registry.createCollection(context, { ...collectionInput, displayName: "Folder A", sourceFolder: "a" });
+    const b = await registry.createCollection(other, { ...collectionInput, displayName: "Folder B", sourceFolder: "b/c" });
+    const gone = await registry.createCollection(context, { ...collectionInput, displayName: "Folder Gone", sourceFolder: "gone" });
+    await registry.deleteCollection(context, gone.id);
+
+    const listed = registry.listFolderCollections();
+    assert.deepEqual(listed.map((c) => c.id).sort(), [a.id, b.id].sort());
+    assert.equal(listed.find((c) => c.id === b.id)?.tenantId, "other");
+  });
+
+  it("writes the collection's source folder into the index snapshot when a job completes", async () => {
+    const collection = await registry.createCollection(context, { ...collectionInput, sourceFolder: "team/docs" });
+    const queued = await registry.beginIndexJob(context, collection.id);
+    const running = await registry.markIndexJobRunning(queued.id);
+    await registry.createPhysicalCollectionRecord({
+      name: running.targetPhysicalCollection,
+      tenantId: context.tenantId,
+      collectionId: collection.id,
+      version: running.targetVersion,
+      chromaConfiguration: running.targetChromaConfiguration,
+    });
+    await registry.completeIndexJob(running.id, {
+      activePhysicalCollection: running.targetPhysicalCollection,
+      documentCount: 1,
+      chunkCount: 1,
+      retentionMs: 0,
+    });
+
+    const ready = await registry.getVisibleCollection(context, collection.id);
+    assert.equal(ready?.indexState?.activeSnapshot?.sourceFolder, "team/docs");
+    assert.equal(ready?.indexState?.status, "synced");
+
+    const moved = await registry.updateCollection(context, collection.id, { sourceFolder: "elsewhere" });
+    assert.deepEqual(moved.indexState?.reasons, ["settings_changed"]);
+    assert.deepEqual(moved.indexState?.changedFields, ["sourceFolder"]);
+  });
+
   it("prevents a second queued or running job for the same collection", async () => {
     const collection = await registry.createCollection(context, collectionInput);
     const firstJob = await registry.beginIndexJob(context, collection.id);

@@ -103,6 +103,7 @@ Server facts a client needs to build its UI, so it never keeps its own copy of t
     "minCandidates": 5,
     "maxCandidates": 50
   },
+  "sourceFolders": { "configured": true },
   "builtinThreads": 6
 }
 ```
@@ -112,6 +113,7 @@ Server facts a client needs to build its UI, so it never keeps its own copy of t
 - `uploads.formats` has one entry per extension in `uploads.extensions` (the example shows three): a label to show and `locations`, the source fields passages of that format carry (see [where a passage is in its file](user_api_endpoints.md#post-v1ragcollectionscollectionidretrieve)).
 - `generation.note` states the limit of answer generation, for clients to show: the LLM runs outside RAGStation.
 - `reranking` lists the built-in rerankers a collection can choose (`rerankModel`) with their approximate download size, and the limits of `rerankCandidates`. See [Reranking](#reranking).
+- `sourceFolders.configured` is `true` when the machine setting `RAG_SOURCE_FOLDERS_DIR` is set (see [configuration](./configuration.md)): collections can then read a [server folder](#server-folders). A create form hides the folder choice when it is `false`.
 - `builtinThreads` is the built-in model's CPU threads (the effective number; a machine setting, `RAG_EMBEDDING_BUILTIN_THREADS`, see [configuration](./configuration.md)). The server-wide limits (queue wait, index jobs at once, requests per minute, ...) and the public API settings are in [`GET /v1/admin/settings`](#server-settings), not here.
 - `servicePresets` are starting points for `POST /v1/admin/embedding-services` and `POST /v1/admin/chat-services` (`kinds` says which fit). Their URLs assume the backend runs in Docker and the service on the same computer; outside Docker use `localhost`.
 
@@ -280,7 +282,7 @@ Capability: `manageUsers` (admins). No action token.
   "roles": [
     { "role": "viewer", "capabilities": ["read"] },
     { "role": "operator", "capabilities": ["read", "createCollection", "..."] },
-    { "role": "admin", "capabilities": ["read", "...", "manageUsers", "manageSettings"] }
+    { "role": "admin", "capabilities": ["read", "...", "manageUsers", "manageSettings", "manageSourceFolders"] }
   ],
   "passwordRule": { "minLength": 12, "maxLength": 256 },
   "usernameRule": "1-64 characters: letters, digits, dot, dash or underscore (stored in lower case)"
@@ -374,11 +376,12 @@ Optional:
 - `embeddingProvider`: `builtin` or `openai-compatible`
 - `embeddingServiceId`: `openai-compatible` only; the id of one of the tenant's embedding services
 - `embeddingModel`
+- `sourceFolder`: a folder inside the server folders root to read the documents from instead of uploads (admins only, see [Server folders](#server-folders))
 
 Behavior:
 
 - Returns `201 Created` on success.
-- Documents: every collection gets its own folder, `data/collections/<collection id>`. The folder is worked out from the collection id; a request never gives it, and `sourcePath` is not accepted (`400 INVALID_REQUEST_BODY`). Add the documents with the [files endpoints](#documents-of-a-collection).
+- Documents: every collection gets its own folder, `data/collections/<collection id>`. The folder is worked out from the collection id; a request never gives it, and `sourcePath` is not accepted (`400 INVALID_REQUEST_BODY`). Add the documents with the [files endpoints](#documents-of-a-collection). The one alternative is `sourceFolder`: a folder of the machine owner's server folders root, read instead of uploads (see [Server folders](#server-folders)).
 - Embedding service (`openai-compatible` only): `embeddingServiceId` must be one of the tenant's services (`404 EMBEDDING_SERVICE_NOT_FOUND` otherwise; `400` with the `builtin` provider). Left out, the server picks the tenant's only service; with several services it asks for `embeddingServiceId` (`400`), with none it returns `422 EMBEDDING_PROVIDER_NOT_CONFIGURED` (add a service first). The response's `collection.embeddingServiceId` shows the choice. Changing it later (PATCH) is a re-index field, like the model; a PATCH that switches a collection to `openai-compatible` without `embeddingServiceId` picks the service the same way.
 - Embedding: omitted `embeddingProvider` / `embeddingModel` mean the built-in model (`modelDefaults`). `openai-compatible` needs an explicit `embeddingModel` (otherwise `422 UNAVAILABLE_MODEL`). The stored provider and model belong to the collection and never change by themselves.
 - Collections have no chat model. Sending `chatModel` (or any other unknown field) returns `400 INVALID_REQUEST_BODY`. The chat LLM used by `/query` is chosen per tenant and optional (see [chat services and the chat choice](#chat-services-and-the-chat-choice)).
@@ -397,6 +400,7 @@ All fields above are optional on update. Limits are the same as on create (`retr
 Special cases:
 
 - `description: null` clears the description.
+- `sourceFolder` (a string, never `null`) changes the folder of a collection that already reads a server folder; see [Server folders](#server-folders). A collection that reads uploads cannot start reading a folder (`400 COLLECTION_SOURCE_FIXED`), and a folder collection cannot go back to uploads.
 - Which changes apply at once and which need a reindex: [below](#immediate-vs-reindex-bound-fields).
 
 ## Immediate vs Reindex-Bound Fields
@@ -420,6 +424,7 @@ Reindex-bound fields:
 - `embeddingProvider`
 - `embeddingModel`
 - `embeddingServiceId`
+- `sourceFolder` (see [Server folders](#server-folders))
 
 If any reindex-bound field changes, the backend persists the configuration but expects a reindex before the indexed snapshot fully matches the desired settings.
 
@@ -572,6 +577,7 @@ Notes:
 - This DTO is richer than the public RAG collection DTO.
 - `embeddingProvider` / `embeddingModel` are the saved (desired) embedding used by the next reindex; `activeEmbeddingProvider` / `activeEmbeddingModel` are what the active index was built with (see [Live Read Model vs Desired Model](#live-read-model-vs-desired-model)). The active pair is absent until the first successful reindex.
 - `systemPrompt` is the collection's own prompt and is absent while it follows the default; `effectiveSystemPrompt` is the text `/query` answers with and `systemPromptSource` (`collection`, `tenant` or `builtin`) says where it comes from. The public API never returns any of the three. See [The system prompt of answers](#the-system-prompt-of-answers).
+- `sourceFolder` is the server folder the collection reads (relative to the server folders root, `/` separators, for example `hr/policies`) or `null` for uploaded documents. Admin routes only: the public API never returns it. The index snapshots (`activeSnapshot` / `desiredSnapshot`) carry it too, so changing the folder lists `sourceFolder` in `changedFields`. See [Server folders](#server-folders).
 - Collection detail is tenant-scoped; another tenant receives `403 COLLECTION_FORBIDDEN`.
 
 ### `GET /v1/admin/collections/:collectionId/physical-collections`
@@ -762,6 +768,7 @@ Key behaviors:
 - Returns `impact.immediateFields` and `impact.reindexFields`.
 - Checks the collection's documents: `NO_INDEXABLE_DOCUMENTS` ("This collection has no documents.") when its folder is missing or has no supported documents, with the action to upload documents and re-index. With an empty draft (the check before a re-index) it is a blocker. When the draft changes an index setting, it is only a warning: settings can be saved before documents are uploaded. `INDEXING_SOURCE_UNREADABLE` appears only for a real read error ("The documents of this collection cannot be read. ..."): check that the server can read its data folder (with Docker: the `./data` volume and its permissions). A create draft never checks documents, because a new collection has none.
 - `sourcePath` is not accepted in a draft (`400 INVALID_REQUEST_BODY`), and `impact.reindexFields` never contains it.
+- `sourceFolder` is a re-index field (it appears under `impact.reindexFields`). The documents check looks at the collection's current folder: for a folder collection an empty folder is the blocker `NO_INDEXABLE_DOCUMENTS` (message: `The server folder "hr/policies" has no indexable documents.`, action: add supported documents to the collection's server folder, then re-index).
 
 ### `PATCH /v1/admin/collections/:collectionId`
 
@@ -787,6 +794,7 @@ Notes:
 
 - Unknown body keys (including `chatModel`) are rejected with `400 INVALID_REQUEST_BODY`, as on create.
 - `systemPrompt` (a string, or `null` for "back to the default") sets the collection's own prompt for answers; it applies on the next `/query`, with no re-index. Details: [The system prompt of answers](#the-system-prompt-of-answers).
+- `sourceFolder` (a string) needs `manageSourceFolders` (`403 FORBIDDEN` otherwise, so an operator can edit the other fields of a folder collection but not its folder) and is refused while an index job is queued or running (`409 COLLECTION_INDEX_ALREADY_RUNNING`). The audit log's `changedFields` of the update include `sourceFolder`. Details: [Server folders](#server-folders).
 - Patching reindex-bound fields usually changes `collection.indexState` to `reindex_required`; reads keep using the active embedding until then (see [Live Read Model vs Desired Model](#live-read-model-vs-desired-model)).
 - `PATCH` itself does not run the embedding preflight; use the validate endpoint to check a new embedding first (embedding readiness codes such as `EMBEDDING_MODEL_UNSUPPORTED`, `EMBEDDING_PROVIDER_NOT_CONFIGURED`, `EMBEDDING_PROVIDER_UNREACHABLE`, `EMBEDDING_PROVIDER_AUTH_FAILED`, `EMBEDDING_MODEL_MISSING` appear as blockers, `EMBEDDING_MODEL_NOT_DOWNLOADED` / `EMBEDDING_MODEL_UNVERIFIED` as warnings). The reindex preflight checks it again before a job starts.
 
@@ -798,7 +806,7 @@ Behavior:
 
 - The collection disappears from subsequent public and admin lookups.
 - Any running jobs associated with the collection are aborted.
-- The collection's documents folder (`data/collections/<collection id>`) and its documents are deleted.
+- The collection's documents folder (`data/collections/<collection id>`) and its documents are deleted. A [server folder](#server-folders) the collection read is never touched.
 
 ### `POST /v1/admin/collections/:collectionId/reindex`
 
@@ -838,6 +846,7 @@ Notes:
 - When the job succeeds, the collection's `activeEmbeddingProvider` / `activeEmbeddingModel` become the job's `targetEmbeddingProvider` / `targetEmbeddingModel`.
 - Reindex is one of the rate-limited operations ([operations.md](./operations.md#limits)).
 - A job of a collection without documents fails with "This collection has no indexable documents. Upload documents (.txt, .md, .pdf, .doc, .docx, .pptx, .html, .htm, .csv, .xlsx), then re-index."
+- A job of a [server folder](#server-folders) collection reads the folder instead: an empty folder fails it with "The server folder of this collection has no indexable documents (.txt, .md, ...)." (the supported extensions); a folder that is gone fails it with the `INVALID_SOURCE_FOLDER` message. Its `SOURCE_ANALYSIS_STARTED` event has `details.sourceFolder` (uploads: `details.sourcePath`). The re-index is also started by the server's periodic folder check (user `system:folder-scan`).
 
 ## Embedding services
 
@@ -1035,7 +1044,7 @@ Restores the built-in prompt as the default → `200`, the same shape as GET (`s
 
 ## Documents of a collection
 
-Upload, list, replace and delete the documents of a collection. Every collection's documents live in its own folder, `data/collections/<collection id>`. The admin panel's Documents tab uses exactly these endpoints.
+Upload, list, replace and delete the documents of a collection. Every collection's uploaded documents live in its own folder, `data/collections/<collection id>` (a collection can instead read a [server folder](#server-folders), read-only). The admin panel's Documents tab uses exactly these endpoints.
 
 - After an upload (new or replaced document), the collection's `indexState` becomes `reindex_required` with `documentsChanged: true` until the next successful reindex (`POST /v1/admin/collections/:collectionId/reindex`). Until then, searches use the previous content.
 - A delete takes effect in search right away: the document's chunks are removed from the active index, so no reindex is needed (and the last document of a collection can be removed too).
@@ -1043,6 +1052,7 @@ Upload, list, replace and delete the documents of a collection. Every collection
 Rules for every upload and delete:
 
 - While a reindex job of the collection is queued or running, uploads and deletes return `409 COLLECTION_INDEX_ALREADY_RUNNING` (`details.jobId`, `details.status`).
+- A collection that reads a [server folder](#server-folders) is read-only here: uploads and deletes return `409 COLLECTION_FILES_READ_ONLY` (`details.sourceFolder`) and nothing is written or deleted. The files change in the folder itself.
 - Supported types: `.txt`, `.md`, `.pdf`, `.doc`, `.docx`, `.pptx`, `.html`, `.htm`, `.csv`, `.xlsx` (the list is `uploads.extensions` in `GET /v1/admin/server-info`). File names are plain names (no paths), may not start with a dot, and may not contain `< > : " | ? *` or control characters. UTF-8 names (for example Turkish characters) are kept.
 - Each file may be at most `maxUploadFileSizeMb` (Settings > Uploads; default 50 MB; larger files return `413 FILE_TOO_LARGE`), at most 20 files per request (`400 TOO_MANY_FILES`).
 - Uploads and deletes need the `manageDocuments` capability (operator, admin) and an action token for the exact path, like other mutations.
@@ -1057,6 +1067,8 @@ Example response:
 ```json
 {
   "collectionId": "my-docs-1a2b3c4d5e",
+  "sourceFolder": null,
+  "writable": true,
   "files": [
     { "name": "handbook.pdf", "sizeBytes": 248331, "modifiedAt": "2026-11-18T10:12:03.000Z", "supported": true }
   ],
@@ -1066,7 +1078,24 @@ Example response:
 }
 ```
 
-`indexState` is abbreviated here; it has the same shape as in `GET /v1/admin/collections/:collectionId`. `name` is the file name; `supported: false` marks files the indexer skips.
+`indexState` is abbreviated here; it has the same shape as in `GET /v1/admin/collections/:collectionId`. `name` is the file name; `supported: false` marks files the indexer skips. `sourceFolder` is the [server folder](#server-folders) the collection reads, or `null` for uploaded documents; `writable` is `false` for a folder collection (its files cannot be uploaded or deleted here). For a folder collection `name` is relative to the folder, with `/` separators, and may include subfolders (`2026/leave.pdf`).
+
+A folder collection's response also has `folderIndex` (absent for uploaded documents), which says whether the index matches the folder. It is worked out from the listing and the file lists the jobs stored; no file is read.
+
+```json
+"folderIndex": {
+  "status": "changes_pending",
+  "lastIndexedAt": "2026-12-03T08:00:00.000Z",
+  "checkIntervalMinutes": 5,
+  "activeJob": null,
+  "lastFinishedJob": { "id": "job_001", "status": "succeeded", "finishedAt": "2026-12-03T08:00:00.000Z" },
+  "pending": { "added": ["2026/new.pdf"], "changed": [], "removed": ["old.docx"] }
+}
+```
+
+- `status`: `never_indexed` (no active index), `indexing` (a job is `queued` or `running`; `pending` is still given when possible), `in_sync` (the supported files equal the files of the last succeeded job that recorded them), `changes_pending` (they differ), `unknown` (no earlier job recorded its files, for example the last index is from before this field; `pending` is empty; re-index once).
+- `lastIndexedAt` is the collection's `lastIndexedAt`. `checkIntervalMinutes` is the setting `folderScanIntervalMinutes`; `0` means no automatic check. `activeJob` and `lastFinishedJob` (`succeeded`, `failed` or `cancelled`) are `null` when there is none.
+- `pending` lists the supported files that are only in the folder (`added`), differ in size or modification time (`changed`) or are only in the index (`removed`), as full lists with the same relative names as `files`.
 
 ### `POST /v1/admin/collections/:collectionId/files`
 
@@ -1102,6 +1131,34 @@ Files that cannot be accepted are listed in `rejected` (`UNSUPPORTED_FILE` or `I
 Deletes one document and returns `204 No Content`. URL-encode the name (for example `my%20notes.md`). An unknown name returns `404 DOCUMENT_NOT_FOUND`.
 
 If the collection has an active index, the document's chunks are removed from it first, and the collection's `chunkCount` and `documentCount` are lowered accordingly and `indexedFileCount` by one; the document no longer appears in search results. If Chroma cannot be reached, the response is `503 COLLECTION_STORAGE_INCONSISTENT` and nothing is deleted, so the request can be retried.
+
+## Server folders
+
+A collection can read its documents from a folder of the server instead of uploads (`sourceFolder`). The machine owner decides where such folders may be: the machine setting `RAG_SOURCE_FOLDERS_DIR` ([configuration](./configuration.md); with Docker the read-only mount `./source-folders`) is the **server folders root**, and a collection can only name a folder inside it. Without that setting the feature is off (`GET /v1/admin/server-info` → `sourceFolders.configured: false`).
+
+- **Only admins choose a folder.** Setting or changing `sourceFolder` (create or `PATCH`) and browsing the folders need the capability `manageSourceFolders` (`403 FORBIDDEN` otherwise). Operators can still re-index, validate and edit the other settings of a folder collection.
+- **`sourceFolder`** is a path relative to the root, `/` separators; it is normalised (`hr\policies/` becomes `hr/policies`). It is checked against the real path (symlinks resolved), so it can never leave the root. `400 INVALID_SOURCE_FOLDER`: absolute path, `.` / `..` parts, hidden (dot) parts, forbidden characters, a folder that does not exist or is not a folder, a real path outside the root, or the root itself. `422 SOURCE_FOLDERS_NOT_CONFIGURED`: the root is not set or does not exist.
+- **Fixed at creation.** Uploads or a folder is chosen when the collection is created. A collection that reads uploads cannot be given a folder, and a folder cannot be removed: `PATCH` with `sourceFolder` on an uploads collection is `400 COLLECTION_SOURCE_FIXED`. Only the folder of a folder collection can be changed, and not while an index job is queued or running (`409 COLLECTION_INDEX_ALREADY_RUNNING`).
+- **Changing the folder** makes `indexState` `reindex_required` with the reason `settings_changed` (`changedFields` contains `sourceFolder`; the index snapshots carry the field); the next index is a full rebuild.
+- **Read-only.** The server never writes into the folder: uploads and deletes of a folder collection return `409 COLLECTION_FILES_READ_ONLY`, and deleting the collection leaves the folder alone. In search results `sources[].sourcePath` is relative to the root (`hr/policies/leave.pdf`), never an absolute server path.
+- **Changes are picked up** by a periodic folder check and by a manual re-index. The check runs on the server's one-minute tick, at most every `folderScanIntervalMinutes` (Settings > Housekeeping, default 5, `0` = never): for each folder collection that has been indexed before and has no job running it compares a fingerprint of the supported files (names, sizes, modification times; no file is read) with the one the last finished job started from, and when it differs it starts an incremental re-index (`mode: "auto"`) as the user `system:folder-scan`. A first index is always started by a person, and a failed job is not retried until the files change again. The operational log records `operation: "folder_scan"` (`status: "started"`, or `"skipped"` when the embedding is not available).
+
+### `GET /v1/admin/source-folders`
+
+Browse the server folders root. Capability: `manageSourceFolders` (admins); no action token. Query: `path` (optional; a folder relative to the root; empty = the root).
+
+```json
+{
+  "configured": true,
+  "path": "hr",
+  "folders": [
+    { "name": "benefits", "path": "hr/benefits" },
+    { "name": "policies", "path": "hr/policies" }
+  ]
+}
+```
+
+`folders` are the direct subfolders of `path`, sorted by name; hidden (dot) folders and symbolic links are left out, and each `path` is what `sourceFolder` takes. When `RAG_SOURCE_FOLDERS_DIR` is not set the response is `{ "configured": false, "path": "", "folders": [] }`. Errors: `403 FORBIDDEN`; `400 INVALID_SOURCE_FOLDER` for a bad `path` (as above); `422 SOURCE_FOLDERS_NOT_CONFIGURED` when the root is set but does not exist.
 
 ## Using a collection from apps and websites
 
@@ -1288,6 +1345,8 @@ Notes:
 - Every job (here and in the list) carries how it builds (see `POST /v1/admin/collections/:collectionId/reindex`): `requestedMode` (`auto` or `full`, what was asked), `mode` (`incremental` or `full`; `null` until the build decides, right after it starts), `fullReason` (why a `full` job rebuilds everything; `null` for incremental jobs), and `reusedFileCount` / `reusedChunkCount` (files and chunks copied from the active index; `0` for full jobs, `null` until the source was read). They are set while the job runs, so a client can show "Reused N files / M chunks" before it ends. Events: `INDEX_MODE_SELECTED` (`details.mode`, `details.fullReason`) before the source is read; for incremental jobs `CHUNKING_COMPLETED` adds `details.reusedFileCount` and `details.reusedChunkCount`, step 5 reports copying with `CHUNKS_REUSED`, and `CHUNK_COPY_FALLBACK` says when copied chunks had to be embedded instead (they then do not count in `reusedChunkCount`).
 - Every job (here and in the list) has two server-computed booleans: `collectionExists` (the job's collection still exists for the tenant; `false` once it was deleted) and `isLatestForCollection` (no newer job, by `createdAt` and then `id`, exists for the same collection, whatever its status). A client offers "re-index" on a `failed` job only when both are `true`: re-indexing starts a new job from the collection's current settings (`POST /v1/admin/collections/:collectionId/reindex`); it does not repeat the old job.
 - `queuePosition` (server-computed): for a `queued` job that waits for a free slot (Settings > Load > *Index jobs at once*), its place in the queue (`1` = next to start); `null` for every other job. While it waits, its `progress.message` says how many jobs are ahead of it, for example `"Waiting for 2 other index jobs (2 run at a time)."`, and its events include `JOB_WAITING_FOR_SLOT` (a static record, message `"Waiting for a free index slot."`; the live count is only in `progress.message` and `queuePosition`). How the queue works (order, cancel, restart): [operations.md](./operations.md#concurrency-model).
+- Every job (here and in the list) has `requestedBy`: who started it, the user name of the request, `system:folder-scan` for the server's [folder check](./operations.md#index-lifecycle-and-cleanup), `system` for other automatic starts, `null` for jobs from before this field existed. The panel shows `system:folder-scan` as "Folder check" and `system` as "System".
+- Every job also has `changes`: which files differ from the last succeeded job of the collection that recorded its files, or `null` when not known (the source was not read yet, or the collection has an active index but no earlier job recorded its files). The first index of a collection counts every file as added. It has the counts `added`, `changed`, `removed`, `unchanged` (complete) and the file names `addedFiles`, `changedFiles`, `removedFiles` (relative to the collection's folder, `/` separators, sorted, at most 20 each). Only supported files count, compared by name, size and modification time, not content, so a file saved without changes may show as `changed` (an incremental job still copies it from the index). It is recorded for every collection, uploads and folders. Example: `"changes": { "added": 1, "changed": 0, "removed": 1, "unchanged": 3, "addedFiles": ["2026/new.pdf"], "changedFiles": [], "removedFiles": ["old.docx"] }`.
 - A succeeded job has `indexedFileCount` (files indexed), `documentCount` (loaded document parts: a PDF gives one per page, so this is not the number of files) and `chunkCount`.
 
 ### `GET /v1/admin/jobs/:jobId/events`
@@ -1412,7 +1471,11 @@ Rules:
 | `FORBIDDEN` | `403` | The current admin role cannot perform this action, or the action token is missing/invalid for a protected mutation |
 | `COLLECTION_FORBIDDEN` | `403` | Another tenant owns the collection |
 | `COLLECTION_NOT_FOUND` | `404` | Collection does not exist |
-| `COLLECTION_INDEX_ALREADY_RUNNING` | `409` | A reindex job is already active (also returned by document uploads and deletes while it runs) |
+| `COLLECTION_INDEX_ALREADY_RUNNING` | `409` | A reindex job is already active (also returned by document uploads and deletes, and by a `sourceFolder` change, while it runs) |
+| `COLLECTION_FILES_READ_ONLY` | `409` | Document upload or delete on a collection that reads a [server folder](#server-folders) (`details.sourceFolder`); nothing is written or deleted |
+| `COLLECTION_SOURCE_FIXED` | `400` | `PATCH` with `sourceFolder` on a collection that reads uploads: uploads or a folder is fixed when the collection is created |
+| `INVALID_SOURCE_FOLDER` | `400` | `sourceFolder` (create, update) or `path` (`GET /source-folders`) is absolute, has `.` / `..` or hidden parts, has forbidden characters, does not exist, is not a folder, is outside the server folders root (symlinks resolved), or is the root itself |
+| `SOURCE_FOLDERS_NOT_CONFIGURED` | `422` | A `sourceFolder` was sent (create, update) but `RAG_SOURCE_FOLDERS_DIR` is not set or its folder does not exist |
 | `FILE_TOO_LARGE` | `413` | An uploaded file is larger than the Settings value *Largest file* (`maxUploadFileSizeMb`) |
 | `TOO_MANY_FILES` | `400` | More than 20 files in one upload request |
 | `UNSUPPORTED_FILE` | `400` | None of the uploaded files has a supported type and a valid name; see `details.rejected` |

@@ -39,3 +39,6 @@ config/*.bak
 # Uploaded documents and private test documents
 data/collections/
 data/local/
+
+# Server folders that collections can read (see RAG_SOURCE_FOLDERS_DIR)
+source-folders/

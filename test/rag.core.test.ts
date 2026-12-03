@@ -98,9 +98,10 @@ describe("stripNoAnswerSignal", () => {
 });
 
 describe("retrieveSources", () => {
-  it("returns source paths relative to the project root", async (t) => {
+  it("returns source paths relative to the project root or the server folders root, never absolute", async (t) => {
     const projectRoot = path.resolve("project-root");
-    const runtimeConfig = { ...config, projectRoot, retrievalDistanceThreshold: 1 };
+    const sourceFoldersDir = path.resolve("server-folders");
+    const runtimeConfig = { ...config, projectRoot, sourceFoldersDir, retrievalDistanceThreshold: 1 };
 
     t.mock.method(ChromaClient.prototype, "getCollection", async () => ({
       count: async () => 2,
@@ -108,13 +109,15 @@ describe("retrieveSources", () => {
     t.mock.method(Chroma.prototype, "similaritySearchVectorWithScore", async () => [
       [{ metadata: { documentId: "a", sourcePath: path.join(projectRoot, "data", "docs", "a.txt") }, pageContent: "a" }, 0.1],
       [{ metadata: { documentId: "b", sourcePath: path.resolve("elsewhere", "b.txt") }, pageContent: "b" }, 0.2],
+      [{ metadata: { documentId: "c", sourcePath: path.join(sourceFoldersDir, "hr", "c.txt") }, pageContent: "c" }, 0.3],
     ] as any);
 
     const result = await retrieveSources("question", { collectionName: "test-core-collection", ...EMBEDDING, runtimeConfig });
 
     assert.deepEqual(result.sources.map((source) => source.sourcePath), [
       "data/docs/a.txt",
-      path.resolve("elsewhere", "b.txt"),
+      "b.txt",
+      "hr/c.txt",
     ]);
   });
 

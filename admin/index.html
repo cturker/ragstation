@@ -876,7 +876,35 @@
 
                     <section class="space-y-3 border-t border-slate-100 pt-4">
                         <h4 class="text-xs font-bold text-indigo-600 uppercase tracking-wider">Documents</h4>
-                        <p class="text-xs text-slate-500">Documents are uploaded and managed in the Documents tab; each collection keeps its own.</p>
+                        <p id="sourceNote" class="text-xs text-slate-500">Documents are uploaded and managed in the Documents tab; each collection keeps its own.</p>
+                        <div id="documentsSourceChoice" class="hidden space-y-2" role="radiogroup" aria-label="Where the documents come from">
+                            <label class="flex items-start gap-2 text-sm text-slate-700 cursor-pointer">
+                                <input type="radio" name="documentsSource" value="uploads" class="mt-1" checked>
+                                <span><span class="font-semibold">Upload documents</span> (recommended)<span class="block text-xs text-slate-500">Add documents in the Documents tab after saving.</span></span>
+                            </label>
+                            <label class="flex items-start gap-2 text-sm text-slate-700 cursor-pointer">
+                                <input type="radio" name="documentsSource" value="folder" class="mt-1">
+                                <span><span class="font-semibold">A folder on the server</span><span class="block text-xs text-slate-500">Read the documents from a folder the server owner shared. Files there are read-only here.</span></span>
+                            </label>
+                        </div>
+                        <div id="sourceFolderField" class="hidden space-y-2">
+                            <input type="hidden" id="editSourceFolder">
+                            <div class="block text-xs font-medium text-slate-500">Folder on the server</div>
+                            <div class="flex flex-wrap items-center gap-3">
+                                <span id="sourceFolderChosen" class="break-all font-mono text-sm text-slate-800"></span>
+                                <button id="btnSourceFolderChoose" type="button" class="text-xs font-bold text-indigo-600 hover:text-indigo-800">Choose folder</button>
+                            </div>
+                            <div id="sourceFolderPicker" class="hidden space-y-2 rounded-lg border border-slate-200 bg-slate-50 p-3">
+                                <nav id="sourceFolderCrumbs" class="flex flex-wrap items-center gap-1 text-xs text-slate-600" aria-label="Folder path"></nav>
+                                <p id="sourceFolderError" class="hidden text-xs text-red-600" role="alert"></p>
+                                <div id="sourceFolderList" class="max-h-48 space-y-1 overflow-auto"></div>
+                                <p class="text-xs text-slate-500">Only folders inside the folder the server owner shared are listed; new folders created there appear here without a restart.</p>
+                                <div class="flex flex-wrap gap-2 pt-1">
+                                    <button id="btnSourceFolderUse" type="button" class="rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-50">Use this folder</button>
+                                    <button id="btnSourceFolderCancel" type="button" class="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-600 hover:bg-slate-50">Cancel</button>
+                                </div>
+                            </div>
+                        </div>
                     </section>
 
                     <section class="space-y-3 border-t border-slate-100 pt-4">

@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { Document } from "@langchain/core/documents";
+import fs from "node:fs/promises";
 import path from "node:path";
+import { inProcessParser } from "../src/ingestion/parsingWorkerHost.js";
+import { NO_FOLDER_DOCUMENTS_MESSAGE } from "../src/indexing/buildPhysicalCollection.js";
+import { makeTestRuntimeConfig } from "./helpers/collections.js";
 import { buildPhysicalCollection, NO_DOCUMENTS_MESSAGE } from "../src/indexing/buildPhysicalCollection.js";
 import { summarizeJobProgress } from "../src/indexing/jobProgress.js";
 import { config } from "../src/config.js";
@@ -26,7 +30,7 @@ describe("buildPhysicalCollection", () => {
         tenantId: "default",
         displayName: "Test",
         status: "indexing",
-        documentsChanged: false,
+        documentsChanged: false, sourceFolder: null,
         embeddingProvider: "builtin" as const,
         embeddingModel: "embed-build-specific",
         distanceMetric: "cosine",
@@ -128,7 +132,7 @@ describe("buildPhysicalCollection", () => {
         tenantId: "default",
         displayName: "Files",
         status: "indexing",
-        documentsChanged: false,
+        documentsChanged: false, sourceFolder: null,
         embeddingProvider: "builtin" as const,
         embeddingModel: "m",
         distanceMetric: "l2",
@@ -199,7 +203,7 @@ describe("buildPhysicalCollection", () => {
     }));
     await buildPhysicalCollection({
       collection: {
-        id: "collection-cap", tenantId: "default", displayName: "Cap", status: "indexing", documentsChanged: false,
+        id: "collection-cap", tenantId: "default", displayName: "Cap", status: "indexing", documentsChanged: false, sourceFolder: null,
         embeddingProvider: "builtin" as const, embeddingModel: "m", distanceMetric: "l2", chromaCollectionConfiguration: {},
         chunkSize: 100, chunkOverlap: 0, retrievalK: 5, retrievalDistanceThreshold: 0.5, createdBy: "system",
         createdAt: "2026-06-04T00:00:00.000Z", updatedAt: "2026-06-04T00:00:00.000Z",
@@ -254,7 +258,7 @@ describe("buildPhysicalCollection", () => {
         tenantId: "t1",
         displayName: "Test",
         status: "indexing",
-        documentsChanged: false,
+        documentsChanged: false, sourceFolder: null,
         embeddingProvider: "builtin" as const,
         embeddingModel: "m1",
         distanceMetric: "l2",
@@ -315,7 +319,7 @@ describe("buildPhysicalCollection", () => {
           tenantId: "default",
           displayName: "Test",
           status: "indexing",
-          documentsChanged: false,
+          documentsChanged: false, sourceFolder: null,
           embeddingProvider: "builtin" as const,
           embeddingModel: "embed-build-specific",
           distanceMetric: "l2",
@@ -361,7 +365,7 @@ describe("buildPhysicalCollection", () => {
       tenantId: "t1",
       displayName: "Empty Docs",
       status: "indexing" as const,
-      documentsChanged: false,
+      documentsChanged: false, sourceFolder: null,
       embeddingProvider: "builtin" as const,
       embeddingModel: "m1",
       distanceMetric: "l2" as const,
@@ -446,7 +450,7 @@ describe("buildPhysicalCollection", () => {
       tenantId: "t1",
       displayName: "Empty Chunks",
       status: "indexing" as const,
-      documentsChanged: false,
+      documentsChanged: false, sourceFolder: null,
       embeddingProvider: "builtin" as const,
       embeddingModel: "m1",
       distanceMetric: "l2" as const,
@@ -524,7 +528,7 @@ describe("buildPhysicalCollection", () => {
           tenantId: "default",
           displayName: "Slices",
           status: "indexing" as const,
-          documentsChanged: false,
+          documentsChanged: false, sourceFolder: null,
           embeddingProvider: options.provider ?? "builtin",
           embeddingModel: "m",
           distanceMetric: "l2" as const,
@@ -791,6 +795,147 @@ describe("buildPhysicalCollection", () => {
         assert.ok(percent >= previous, `percent went from ${previous} to ${percent} at event ${upTo} (${stored[upTo - 1]?.code})`);
         previous = percent;
       }
+    });
+  });
+});
+
+describe("buildPhysicalCollection: server folder collections", () => {
+  const folderCollection = {
+    id: "col-folder",
+    tenantId: "default",
+    displayName: "Folder",
+    status: "indexing" as const,
+    documentsChanged: false,
+    sourceFolder: "hr/policies" as string | null,
+    embeddingProvider: "builtin" as const,
+    embeddingModel: "m",
+    distanceMetric: "l2" as const,
+    chromaCollectionConfiguration: {},
+    chunkSize: 100,
+    chunkOverlap: 0,
+    retrievalK: 5,
+    retrievalDistanceThreshold: 0.5,
+    createdBy: "system",
+    createdAt: "2026-06-04T00:00:00.000Z",
+    updatedAt: "2026-06-04T00:00:00.000Z",
+  };
+
+  async function withRoot(files: Record<string, string>, run: (runtimeConfig: typeof config, root: string) => Promise<void>) {
+    const made = await makeTestRuntimeConfig();
+    try {
+      const root = await fs.realpath(await fs.mkdtemp(path.join(made.projectRoot, "folders-")));
+      await fs.mkdir(path.join(root, "hr", "policies"), { recursive: true });
+      for (const [name, content] of Object.entries(files)) {
+        await fs.mkdir(path.dirname(path.join(root, name)), { recursive: true });
+        await fs.writeFile(path.join(root, name), content);
+      }
+      await run({ ...made.runtimeConfig, sourceFoldersDir: root }, root);
+    } finally {
+      await made.cleanup();
+    }
+  }
+
+  const fakeChroma = (indexed: string[]) => ({
+    createPhysicalChromaCollection: async () => {},
+    createVectorStore: () => ({
+      addVectors: async (_vectors: number[][], chunks: Document[]) => {
+        for (const chunk of chunks) indexed.push(String(chunk.metadata.sourcePath));
+        return [];
+      },
+    }) as any,
+    getEmbeddings: () => fakeEmbeddings,
+    assertChromaCollectionReadable: async () => ({ count: 3 }),
+    deletePhysicalChromaCollection: async () => {},
+    parser: inProcessParser,
+  });
+
+  it("indexes files from nested subfolders, reports the fingerprint once before reading and the folder in the event", async () => {
+    await withRoot({
+      "hr/policies/leave.txt": "Annual leave is twenty days.",
+      "hr/policies/remote/home.md": "# Remote work\n\nTwo days a week.",
+      "hr/other/ignored.txt": "outside the collection folder",
+    }, async (runtimeConfig, root) => {
+      const indexed: string[] = [];
+      const order: string[] = [];
+      const fingerprints: string[] = [];
+      const snapshotFiles: string[] = [];
+      const events: Array<{ code: string; details?: Record<string, unknown> }> = [];
+      const chroma = fakeChroma(indexed);
+      const result = await buildPhysicalCollection({
+        collection: folderCollection,
+        targetPhysicalCollection: "rag_default_col-folder_v1",
+        targetVersion: "v1",
+        runtimeConfig,
+        log: () => {},
+        onSourceSnapshot: ({ fingerprint, files }) => {
+          fingerprints.push(fingerprint);
+          snapshotFiles.push(...files.map((file) => file.name));
+          order.push("fingerprint");
+        },
+        onEvent: (event) => {
+          events.push({ code: event.code, details: event.details });
+          order.push(event.code);
+        },
+        deps: { ...chroma, parser: { ...inProcessParser, loadFile: async (file) => { order.push("read"); return inProcessParser.loadFile(file); } } },
+      });
+
+      assert.equal(result.indexedFileCount, 2);
+      assert.deepEqual([...new Set(indexed.map((file) => path.relative(root, file).split(path.sep).join("/")))].sort(), [
+        "hr/policies/leave.txt",
+        "hr/policies/remote/home.md",
+      ]);
+
+      assert.equal(fingerprints.length, 1);
+      assert.match(fingerprints[0]!, /^[0-9a-f]{64}$/);
+      assert.deepEqual(snapshotFiles, ["leave.txt", "remote/home.md"]);
+      assert.ok(order.indexOf("fingerprint") < order.indexOf("read"), "fingerprint is taken before any file is read");
+      assert.ok(order.indexOf("fingerprint") < order.indexOf("SOURCE_ANALYSIS_STARTED"));
+
+      assert.deepEqual(events.find((event) => event.code === "SOURCE_ANALYSIS_STARTED")?.details, { sourceFolder: "hr/policies" });
+    });
+  });
+
+  it("reports the snapshot for an uploads collection too", async () => {
+    await withRoot({}, async (runtimeConfig) => {
+      const uploads = path.join(runtimeConfig.uploadsDir, "col-uploads");
+      await fs.mkdir(uploads, { recursive: true });
+      await fs.writeFile(path.join(uploads, "a.txt"), "uploaded text");
+      const fingerprints: string[] = [];
+      const events: Array<{ code: string; details?: Record<string, unknown> }> = [];
+      await buildPhysicalCollection({
+        collection: { ...folderCollection, id: "col-uploads", sourceFolder: null },
+        targetPhysicalCollection: "rag_default_col-uploads_v1",
+        targetVersion: "v1",
+        runtimeConfig,
+        log: () => {},
+        onSourceSnapshot: ({ fingerprint, files }) => void fingerprints.push(`${fingerprint.length}:${files.map((file) => file.name).join(",")}`),
+        onEvent: (event) => void events.push({ code: event.code, details: event.details }),
+        deps: fakeChroma([]),
+      });
+      assert.deepEqual(fingerprints, ["64:a.txt"]);
+      assert.deepEqual(events.find((event) => event.code === "SOURCE_ANALYSIS_STARTED")?.details, { sourcePath: uploads });
+    });
+  });
+
+  it("fails with the server folder message when the folder has no indexable documents, and cleans up", async () => {
+    await withRoot({ "hr/policies/readme.unknownext": "not supported" }, async (runtimeConfig) => {
+      const deleted: string[] = [];
+      await assert.rejects(
+        () => buildPhysicalCollection({
+          collection: folderCollection,
+          targetPhysicalCollection: "rag_default_col-folder_v2",
+          targetVersion: "v2",
+          runtimeConfig,
+          log: () => {},
+          deps: { ...fakeChroma([]), deletePhysicalChromaCollection: async ({ name }) => void deleted.push(name) },
+        }),
+        (error: Error) => {
+          assert.equal(error.message, NO_FOLDER_DOCUMENTS_MESSAGE);
+          assert.match(error.message, /server folder of this collection has no indexable documents/);
+          return true;
+        },
+      );
+      assert.deepEqual(deleted, ["rag_default_col-folder_v2"]);
     });
   });
 });

@@ -1,5 +1,7 @@
+import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { HttpError } from "../http/errors.js";
 import {
   SUPPORTED_EXTENSIONS,
   listSourceFilePaths,
@@ -47,6 +49,142 @@ export function collectionFolder(runtimeConfig: { uploadsDir: string }, collecti
     throw new Error(`Collection id ${JSON.stringify(collectionId)} does not name a folder inside ${runtimeConfig.uploadsDir}.`);
   }
   return folder;
+}
+
+/*
+ * Server folders. The machine owner sets one root (RAG_SOURCE_FOLDERS_DIR, a read-only bind mount in Docker); an
+ * admin points a collection at a subfolder of it. The collection stores only the relative path. Every use checks
+ * it again: no absolute paths, no "..", no hidden segments, and the real path (symlinks resolved) must stay
+ * inside the real root. Nothing is ever written to or deleted from these folders.
+ */
+
+export type SourceFoldersConfig = { sourceFoldersDir: string | null };
+
+export type CollectionSource =
+  | { kind: "uploads"; folder: string; writable: true }
+  | { kind: "folder"; folder: string; writable: false; sourceFolder: string };
+
+/** Normalises a client-given subfolder path ("hr/policies", "hr\\policies", "hr/policies/") or explains why not. */
+export function normalizeSourceFolder(input: string):
+  | { ok: true; relative: string }
+  | { ok: false; reason: string } {
+  const value = input.normalize("NFC").trim().replace(/\\/g, "/");
+  if (!value || value === "/") return { ok: false, reason: "Choose a subfolder of the server folders root." };
+  if (value.startsWith("/") || /^[a-zA-Z]:/.test(value)) {
+    return { ok: false, reason: "Give the folder relative to the server folders root, not as an absolute path." };
+  }
+  const segments = value.replace(/\/+$/, "").split("/");
+  for (const segment of segments) {
+    if (!segment || segment === "." || segment === "..") {
+      return { ok: false, reason: "The folder path may not contain empty, \".\" or \"..\" parts." };
+    }
+    if (segment.startsWith(".")) {
+      return { ok: false, reason: "Hidden folders (names starting with a dot) cannot be used." };
+    }
+    if (FORBIDDEN_NAME_CHARACTERS.test(segment) || Buffer.byteLength(segment, "utf8") > MAX_NAME_BYTES) {
+      return { ok: false, reason: `The folder name ${JSON.stringify(segment)} is not allowed.` };
+    }
+  }
+  return { ok: true, relative: segments.join("/") };
+}
+
+async function realRoot(config: SourceFoldersConfig): Promise<{ root: string; real: string }> {
+  if (!config.sourceFoldersDir) {
+    throw new HttpError(422, "SOURCE_FOLDERS_NOT_CONFIGURED", "Server folders are not set up: set RAG_SOURCE_FOLDERS_DIR in the server's .env.");
+  }
+  const root = path.resolve(config.sourceFoldersDir);
+  try {
+    return { root, real: await fs.realpath(root) };
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+      throw new HttpError(422, "SOURCE_FOLDERS_NOT_CONFIGURED", "The server folders root (RAG_SOURCE_FOLDERS_DIR) does not exist.");
+    }
+    throw error;
+  }
+}
+
+/**
+ * The absolute folder of a subfolder of the root, after every check; throws HttpError 400 INVALID_SOURCE_FOLDER
+ * or 422 SOURCE_FOLDERS_NOT_CONFIGURED. `allowRoot` is only for listing the root's subfolders.
+ */
+export async function resolveSourceFolder(
+  config: SourceFoldersConfig,
+  input: string,
+  options: { allowRoot?: boolean } = {},
+): Promise<{ relative: string; folder: string }> {
+  const { root, real } = await realRoot(config);
+  let relative = "";
+  if (!(options.allowRoot && input.trim().replace(/[\\/]+/g, "") === "")) {
+    const normalized = normalizeSourceFolder(input);
+    if (!normalized.ok) throw new HttpError(400, "INVALID_SOURCE_FOLDER", normalized.reason);
+    relative = normalized.relative;
+  }
+  const folder = relative ? path.join(root, ...relative.split("/")) : root;
+  let realFolder: string;
+  try {
+    realFolder = await fs.realpath(folder);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ENOENT" || code === "ENOTDIR") {
+      throw new HttpError(400, "INVALID_SOURCE_FOLDER", `The folder ${JSON.stringify(relative)} does not exist in the server folders root.`);
+    }
+    throw error;
+  }
+  if (relative && !isInsideFolder(real, realFolder)) {
+    throw new HttpError(400, "INVALID_SOURCE_FOLDER", `The folder ${JSON.stringify(relative)} leads outside the server folders root.`);
+  }
+  if (!(await fs.stat(realFolder)).isDirectory()) {
+    throw new HttpError(400, "INVALID_SOURCE_FOLDER", `${JSON.stringify(relative)} is not a folder.`);
+  }
+  return { relative, folder };
+}
+
+/** Direct subfolders of a folder under the root (hidden ones and symlinks left out), for the panel's picker. */
+export async function listSourceSubfolders(
+  config: SourceFoldersConfig,
+  input: string,
+): Promise<{ path: string; folders: Array<{ name: string; path: string }> }> {
+  const { relative, folder } = await resolveSourceFolder(config, input, { allowRoot: true });
+  const entries = await fs.readdir(folder, { withFileTypes: true });
+  const folders = entries
+    .filter((entry) => entry.isDirectory() && !entry.name.startsWith(".") && normalizeSourceFolder(entry.name).ok)
+    .map((entry) => ({ name: entry.name, path: relative ? `${relative}/${entry.name}` : entry.name }))
+    .sort((left, right) => left.name.localeCompare(right.name));
+  return { path: relative, folders };
+}
+
+/** Where a collection's documents are: its own uploads folder, or the server folder it reads (checked again). */
+export async function resolveCollectionSource(
+  runtimeConfig: { uploadsDir: string } & SourceFoldersConfig,
+  collection: { id: string; sourceFolder?: string | null },
+): Promise<CollectionSource> {
+  if (!collection.sourceFolder) {
+    return { kind: "uploads", folder: collectionFolder(runtimeConfig, collection.id), writable: true };
+  }
+  const { relative, folder } = await resolveSourceFolder(runtimeConfig, collection.sourceFolder);
+  return { kind: "folder", folder, writable: false, sourceFolder: relative };
+}
+
+/** One indexable file as the file system shows it (no content read). */
+export type SourceFileStamp = { name: string; sizeBytes: number; modifiedAt: string };
+
+/**
+ * A cheap snapshot of a folder's indexable files (relative name, size, modification time; no file is read): the
+ * supported files sorted by name, and a fingerprint of them. Equal fingerprints mean nothing was added, changed
+ * or removed as far as the file system tells.
+ */
+export async function sourceSnapshot(folder: string): Promise<{ fingerprint: string; files: SourceFileStamp[] }> {
+  const files: SourceFileStamp[] = (await listCollectionFiles(folder))
+    .filter((file) => file.supported)
+    .map(({ name, sizeBytes, modifiedAt }) => ({ name, sizeBytes, modifiedAt }))
+    .sort((left, right) => (left.name < right.name ? -1 : left.name > right.name ? 1 : 0));
+  const hash = createHash("sha256");
+  for (const file of files) hash.update(`${file.name}\u0000${file.sizeBytes}\u0000${file.modifiedAt}\n`);
+  return { fingerprint: hash.digest("hex"), files };
+}
+
+export async function sourceFingerprint(folder: string): Promise<string> {
+  return (await sourceSnapshot(folder)).fingerprint;
 }
 
 /**

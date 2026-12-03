@@ -9,6 +9,7 @@ import { applyAuditLogFilters, auditOperationOptions, clearAuditLogFilters, clos
 import { chatSettingsModelOptions } from "./views/chatSettings.js";
 import { loadCollections } from "./views/collections.js";
 import { bindDocumentsTabEvents } from "./views/documents.js";
+import { bindSourceFolderEvents } from "./views/sourceFolder.js";
 import { setupChatbotTab } from "./views/chatbot.js";
 import { setupUseInAppTab } from "./views/useInApp.js";
 import { embeddingModelHint, embeddingModelOptions, loadModelDiscovery, reconcileEmbeddingModelField, saveCollection, syncEmbeddingReindexNote, syncModelDiscoveryPanel } from "./views/editor.js";
@@ -232,6 +233,7 @@ export function bindEvents() {
     bindRouter();
 
     bindDocumentsTabEvents();
+    bindSourceFolderEvents();
     setupUseInAppTab();
     setupChatbotTab();
     bindEmbeddingServicesEvents();

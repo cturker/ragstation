@@ -196,6 +196,7 @@ const baseCollection = (folder: string): RagCollection => {
   tenantId: "default",
   displayName: "Incremental",
   status: "ready",
+  sourceFolder: null,
   documentsChanged: true,
   embeddingProvider: "builtin",
   embeddingModel: "model-a",

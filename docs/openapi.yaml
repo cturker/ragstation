@@ -857,9 +857,22 @@ paths:
         "401":
           $ref: "#/components/responses/ApiError"
         "403":
-          $ref: "#/components/responses/ApiError"
+          description: >-
+            The role lacks the createCollection capability, or sourceFolder was sent without the manageSourceFolders
+            capability (admins only); FORBIDDEN. Nothing is created.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiErrorResponse"
         "400":
-          $ref: "#/components/responses/ApiError"
+          description: >-
+            INVALID_REQUEST_BODY, or INVALID_SOURCE_FOLDER (sourceFolder is absolute, has "." / ".." parts or
+            hidden (dot) parts, has forbidden characters, does not exist, is not a folder, is outside the server folders
+            root once symlinks are resolved, or is the root itself). Nothing is created.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiErrorResponse"
         "404":
           description: EMBEDDING_SERVICE_NOT_FOUND (embeddingServiceId names no embedding service of the tenant); nothing is created.
           content:
@@ -870,7 +883,8 @@ paths:
           $ref: "#/components/responses/ApiError"
         "422":
           description: >-
-            UNAVAILABLE_MODEL or EMBEDDING_PROVIDER_NOT_CONFIGURED; nothing is created. The embedding preflight
+            UNAVAILABLE_MODEL, EMBEDDING_PROVIDER_NOT_CONFIGURED or SOURCE_FOLDERS_NOT_CONFIGURED (sourceFolder was sent
+            but RAG_SOURCE_FOLDERS_DIR is unset or its folder does not exist); nothing is created. The embedding preflight
             never downloads a model or runs an embedding, and the optional chat LLM is not checked.
             UNAVAILABLE_MODEL: no embedding model for the openai-compatible provider, a built-in model outside the
             built-in catalog (details.availableModels is the catalog), or a model the embedding service does not
@@ -974,6 +988,55 @@ paths:
                 $ref: "#/components/schemas/AdminServerInfoResponse"
         "401":
           $ref: "#/components/responses/ApiError"
+  /v1/admin/source-folders:
+    get:
+      tags: [Admin Collections]
+      operationId: listSourceFolders
+      summary: Browse the server folders a collection can read (manageSourceFolders; admins only)
+      description: >-
+        Lists the direct subfolders of path inside the server folders root (RAG_SOURCE_FOLDERS_DIR); an empty path is
+        the root itself. Hidden (dot) folders and symbolic links are left out; folders are sorted by name. A
+        read-only call: no action token. When RAG_SOURCE_FOLDERS_DIR is not set the response is
+        configured=false, path "" and no folders.
+      security:
+        - AdminSessionCookie: []
+      parameters:
+        - $ref: "#/components/parameters/XTenantId"
+        - $ref: "#/components/parameters/XUserId"
+        - $ref: "#/components/parameters/XRequestId"
+        - name: path
+          in: query
+          required: false
+          description: A folder path relative to the server folders root, with "/" separators. Empty or left out = the root.
+          schema:
+            type: string
+      responses:
+        "200":
+          description: The subfolders of path
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SourceFoldersResponse"
+        "401":
+          $ref: "#/components/responses/ApiError"
+        "403":
+          description: The role lacks the manageSourceFolders capability (FORBIDDEN).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiErrorResponse"
+        "400":
+          description: INVALID_SOURCE_FOLDER (path is absolute, has "." / ".." or hidden parts, has forbidden characters, does not exist, is not a folder, or is outside the root once symlinks are resolved).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiErrorResponse"
+        "422":
+          description: SOURCE_FOLDERS_NOT_CONFIGURED (RAG_SOURCE_FOLDERS_DIR is set but its folder does not exist).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiErrorResponse"
   /v1/admin/runtime:
     get:
       tags: [Admin Collections]
@@ -1071,19 +1134,42 @@ paths:
         "401":
           $ref: "#/components/responses/ApiError"
         "400":
-          $ref: "#/components/responses/ApiError"
+          description: >-
+            INVALID_REQUEST_BODY; INVALID_SOURCE_FOLDER (the new sourceFolder is absolute, has "." / ".." or hidden
+            parts, has forbidden characters, does not exist, is not a folder, is outside the server folders root once
+            symlinks are resolved, or is the root itself); or COLLECTION_SOURCE_FIXED (sourceFolder was sent for a
+            collection that reads uploaded documents: uploads or a server folder is fixed when the collection is created).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiErrorResponse"
         "413":
           $ref: "#/components/responses/ApiError"
         "403":
-          $ref: "#/components/responses/ApiError"
+          description: >-
+            The role lacks the updateCollection capability, or sourceFolder was sent without the manageSourceFolders
+            capability (admins only); FORBIDDEN.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiErrorResponse"
         "404":
           description: COLLECTION_NOT_FOUND or EMBEDDING_SERVICE_NOT_FOUND (embeddingServiceId names no embedding service of the tenant)
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/ApiErrorResponse"
+        "409":
+          description: COLLECTION_INDEX_ALREADY_RUNNING (a new sourceFolder while an index job of the collection is queued or running; details.jobId, details.status)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiErrorResponse"
         "422":
-          description: EMBEDDING_PROVIDER_NOT_CONFIGURED (switching to openai-compatible without a service while the tenant has no embedding service yet)
+          description: >-
+            EMBEDDING_PROVIDER_NOT_CONFIGURED (switching to openai-compatible without a service while the tenant has no
+            embedding service yet) or SOURCE_FOLDERS_NOT_CONFIGURED (sourceFolder was sent but RAG_SOURCE_FOLDERS_DIR is
+            unset or its folder does not exist)
           content:
             application/json:
               schema:
@@ -1094,6 +1180,9 @@ paths:
       tags: [Admin Collections]
       operationId: deleteCollection
       summary: Soft-delete a collection
+      description: >-
+        Never touches a server folder a collection reads (sourceFolder); only the collection's own
+        data/collections/{id} folder is cleaned up.
       security:
         - AdminSessionCookie: []
       parameters:
@@ -1316,6 +1405,10 @@ paths:
       tags: [Admin Collections]
       operationId: validateUpdateCollection
       summary: Validate an update draft against a persisted collection
+      description: >-
+        A changed sourceFolder counts as a re-index field (impact.reindexFields). The documents check looks at the
+        collection's current folder (its server folder, or its uploads); an empty server folder is the blocker
+        NO_INDEXABLE_DOCUMENTS.
       security:
         - AdminSessionCookie: []
       parameters:
@@ -1450,6 +1543,9 @@ paths:
       tags: [Admin Collections]
       operationId: listCollectionFiles
       summary: List the documents of a collection
+      description: >-
+        For a collection that reads a server folder (sourceFolder is set, writable is false) the file names are paths
+        relative to that folder, with "/" separators, and may include subfolders.
       security:
         - AdminSessionCookie: []
       parameters:
@@ -1479,7 +1575,8 @@ paths:
       description: >-
         multipart/form-data with one part named files per document (at most 20, each at most the Settings value maxUploadFileSizeMb).
         A file with an existing name replaces it. Afterwards indexState.documentsChanged is true until the next
-        successful reindex. Refused while a reindex job is queued or running (409 COLLECTION_INDEX_ALREADY_RUNNING).
+        successful reindex. Refused while a reindex job is queued or running (409 COLLECTION_INDEX_ALREADY_RUNNING),
+        and for a collection that reads a server folder (409 COLLECTION_FILES_READ_ONLY).
       security:
         - AdminSessionCookie: []
       parameters:
@@ -1521,7 +1618,13 @@ paths:
         "404":
           $ref: "#/components/responses/ApiError"
         "409":
-          $ref: "#/components/responses/ApiError"
+          description: >-
+            COLLECTION_INDEX_ALREADY_RUNNING (a reindex job is queued or running), or COLLECTION_FILES_READ_ONLY (the
+            collection reads a server folder: its documents are read-only here; details.sourceFolder); nothing is written.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiErrorResponse"
         "413":
           description: FILE_TOO_LARGE
           content:
@@ -1538,7 +1641,8 @@ paths:
       description: >-
         Removes the document's chunks from the active index first (so it leaves search results at once and no
         reindex is needed), then deletes the file. If Chroma cannot be reached, 503 COLLECTION_STORAGE_INCONSISTENT
-        is returned and nothing is deleted.
+        is returned and nothing is deleted. A collection that reads a server folder is read-only here:
+        409 COLLECTION_FILES_READ_ONLY.
       security:
         - AdminSessionCookie: []
       parameters:
@@ -1567,7 +1671,13 @@ paths:
               schema:
                 $ref: "#/components/schemas/ApiErrorResponse"
         "409":
-          $ref: "#/components/responses/ApiError"
+          description: >-
+            COLLECTION_INDEX_ALREADY_RUNNING (a reindex job is queued or running), or COLLECTION_FILES_READ_ONLY (the
+            collection reads a server folder: its documents are read-only here; details.sourceFolder); nothing is deleted.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiErrorResponse"
         "500":
           $ref: "#/components/responses/ApiError"
         "503":
@@ -2745,6 +2855,10 @@ components:
             - COLLECTION_NOT_FOUND
             - COLLECTION_NOT_READY
             - COLLECTION_INDEX_ALREADY_RUNNING
+            - COLLECTION_FILES_READ_ONLY
+            - COLLECTION_SOURCE_FIXED
+            - INVALID_SOURCE_FOLDER
+            - SOURCE_FOLDERS_NOT_CONFIGURED
             - NO_RELEVANT_CONTEXT
             - ANSWER_NOT_IN_RETRIEVED_CONTEXT
             - COLLECTION_INDEXING
@@ -2799,10 +2913,10 @@ components:
       description: What the session may do. For display; the server checks each request.
       items:
         type: string
-        enum: [read, createCollection, validateCollection, updateCollection, reindexCollection, cancelJob, deleteCollection, deleteJob, bulkDeleteJobs, manageDocuments, manageEmbeddingServices, manageRetrievalModels, manageChatServices, manageAccessKeys, manageUsers, manageSettings]
+        enum: [read, createCollection, validateCollection, updateCollection, reindexCollection, cancelJob, deleteCollection, deleteJob, bulkDeleteJobs, manageDocuments, manageEmbeddingServices, manageRetrievalModels, manageChatServices, manageAccessKeys, manageUsers, manageSettings, manageSourceFolders]
     AdminServerInfoResponse:
       type: object
-      required: [version, release, uploads, jobStatuses, embeddingProviders, distanceMetrics, servicePresets, generation, builtinThreads]
+      required: [version, release, uploads, jobStatuses, embeddingProviders, distanceMetrics, servicePresets, generation, builtinThreads, sourceFolders]
       properties:
         release:
           type: object
@@ -2875,6 +2989,16 @@ components:
             RAG_EMBEDDING_BUILTIN_THREADS, 0 = automatic). The server-wide limits are in GET /v1/admin/settings.
         version:
           type: string
+        sourceFolders:
+          type: object
+          description: >-
+            Whether collections can read server folders. configured is true when the machine setting
+            RAG_SOURCE_FOLDERS_DIR is set; forms hide the server folder choice when it is false. Browse the folders
+            with GET /v1/admin/source-folders.
+          required: [configured]
+          properties:
+            configured:
+              type: boolean
         uploads:
           type: object
           required: [extensions, formats, maxFileSizeBytes, maxFilesPerRequest]
@@ -3521,7 +3645,7 @@ components:
       enum: [building, failed_build, active, retired, delete_pending, deleted, cleanup_failed]
     CollectionIndexSnapshot:
       type: object
-      required: [distanceMetric, chunkSize, chunkOverlap, embeddingProvider, embeddingModel, embeddingServiceId]
+      required: [distanceMetric, chunkSize, chunkOverlap, embeddingProvider, embeddingModel, embeddingServiceId, sourceFolder]
       properties:
         distanceMetric:
           $ref: "#/components/schemas/DistanceMetric"
@@ -3538,6 +3662,12 @@ components:
           description: >-
             The embedding service (connection) of an openai-compatible index; null for builtin. Always present.
             A change of it (like provider, model, chunking or metric) makes indexState reindex_required.
+        sourceFolder:
+          type: [string, "null"]
+          description: >-
+            The server folder the index was built from (relative to the server folders root); null = uploaded
+            documents. Always present. A change of it makes indexState reindex_required (changedFields contains
+            sourceFolder) and the next re-index rebuilds everything.
         formatVersion:
           type: integer
           description: >-
@@ -3576,13 +3706,13 @@ components:
             type: string
         documentsChanged:
           type: boolean
-          description: Documents were uploaded (added or replaced) through the files API since the last successful reindex, or the collection read a server folder before collections only held uploaded documents. Deletes are applied to the index at once and do not set it.
+          description: Documents were uploaded (added or replaced) through the files API since the last successful reindex, or the folder check found added, changed or removed files in the collection's server folder. Deletes are applied to the index at once and do not set it.
         reasons:
           type: array
           description: >-
             Why a re-index is required (empty when it is not). settings_changed: a saved setting differs from the
-            one the active index was built with (see changedFields). documents_changed: documents were uploaded
-            since the last index. reading_improved: this server version reads or splits documents better than the
+            one the active index was built with (see changedFields). documents were uploaded, or the folder
+            check found added, changed or removed files in the collection's server folder, since the last index. reading_improved: this server version reads or splits documents better than the
             version that built the active index; re-index to use it (searches keep using the active index until then).
             no_active_index: nothing is indexed yet.
           items:
@@ -3813,6 +3943,10 @@ components:
           type: string
         sourcePath:
           type: string
+          description: >-
+            Where the passage comes from. For a collection that reads a server folder it is relative to the server
+            folders root (for example hr/policies/leave.pdf) and never an absolute server path; for uploaded documents it
+            is the path under data/collections/{id}.
         sourceType:
           type: string
         chunkIndex:
@@ -4268,6 +4402,21 @@ components:
             With the builtin provider (the default) and no model, the default built-in model is used;
             openai-compatible without a model is rejected with 422 UNAVAILABLE_MODEL (an explicit model is
             required).
+        sourceFolder:
+          type: [string, "null"]
+          minLength: 1
+          maxLength: 1024
+          description: >-
+            Admins only (manageSourceFolders, else 403 FORBIDDEN). A folder inside the server folders root
+            (RAG_SOURCE_FOLDERS_DIR) to read the documents from, instead of uploads; a path relative to the root with
+            "/" separators (a backslash or a trailing slash is normalised, hr\policies/ becomes hr/policies). null or
+            omitted = uploaded documents. The folder is read-only for the collection (uploads and deletes return
+            409 COLLECTION_FILES_READ_ONLY) and is fixed at creation: uploads or a folder cannot be switched later
+            (400 COLLECTION_SOURCE_FIXED), only the folder can be changed. Refused with 400 INVALID_SOURCE_FOLDER (absolute,
+            "." / ".." or hidden (dot) parts, forbidden characters, does not exist, not a folder, real path
+            outside the root once symlinks are resolved, or the root itself) and 422 SOURCE_FOLDERS_NOT_CONFIGURED
+            (the root is unset or does not exist). The folder is read by the server, not copied; changes are picked
+            up by the periodic folder check (Settings: folderScanIntervalMinutes) and by a manual re-index.
         systemPrompt:
           type: string
           minLength: 1
@@ -4331,6 +4480,18 @@ components:
           type: string
           minLength: 1
           description: Reindex-bound; live reads keep the active embedding until a reindex succeeds.
+        sourceFolder:
+          type: string
+          minLength: 1
+          maxLength: 1024
+          description: >-
+            Admins only (manageSourceFolders, else 403 FORBIDDEN). Only for a collection that already reads a server
+            folder: it changes the folder (a path relative to the server folders root, "/" separators; a backslash
+            or a trailing slash is normalised). Uploads or a server folder is fixed when the collection is created
+            (400 COLLECTION_SOURCE_FIXED), and a folder cannot be removed. The path is checked like on create
+            (400 INVALID_SOURCE_FOLDER, 422 SOURCE_FOLDERS_NOT_CONFIGURED). 409 COLLECTION_INDEX_ALREADY_RUNNING while an index job is queued
+            or running. A changed folder is reindex-bound: indexState becomes reindex_required (reason settings_changed,
+            changedFields contains sourceFolder) and the next re-index rebuilds everything.
         systemPrompt:
           type: [string, "null"]
           minLength: 1
@@ -4405,6 +4566,12 @@ components:
         activeEmbeddingServiceId:
           type: string
           description: Embedding service the active index was built with.
+        sourceFolder:
+          type: [string, "null"]
+          description: >-
+            The server folder the collection reads its documents from, relative to the server folders root with "/"
+            separators (hr/policies); null = uploaded documents. Admin routes only; the public API never returns it.
+            Read-only for the collection's documents; a change needs a re-index (see the update request).
         distanceMetric:
           $ref: "#/components/schemas/DistanceMetric"
         chromaCollectionConfiguration:
@@ -5399,6 +5566,7 @@ components:
             - maxContextTokens
             - retiredIndexRetentionMinutes
             - logRetentionDays
+            - folderScanIntervalMinutes
             - checkForUpdates
         label:
           type: string
@@ -5680,7 +5848,7 @@ components:
           description: Whether the indexer reads this file type
     CollectionFilesResponse:
       type: object
-      required: [collectionId, files, fileCount, totalBytes]
+      required: [collectionId, sourceFolder, writable, files, fileCount, totalBytes]
       properties:
         collectionId:
           type: string
@@ -5692,6 +5860,20 @@ components:
           type: integer
         totalBytes:
           type: integer
+        sourceFolder:
+          type: [string, "null"]
+          description: >-
+            The server folder the collection reads (relative to the server folders root); null = uploaded documents.
+            For a folder collection the file names are relative to it, with "/" separators, and may include subfolders.
+        writable:
+          type: boolean
+          description: >-
+            False for a collection that reads a server folder: its documents cannot be uploaded or deleted here
+            (409 COLLECTION_FILES_READ_ONLY). True for uploaded documents.
+        folderIndex:
+          allOf:
+            - $ref: "#/components/schemas/CollectionFolderIndex"
+          description: Only present for a collection that reads a server folder: whether the index matches the folder.
         indexState:
           $ref: "#/components/schemas/CollectionIndexState"
     CollectionFilesUploadResponse:
@@ -5861,6 +6043,20 @@ components:
         reusedChunkCount:
           type: [integer, "null"]
           description: Chunks copied with their vectors from the active index (0 for full jobs); null until the source was read.
+        requestedBy:
+          type: [string, "null"]
+          description: >-
+            Who started the job: the request's user name, "system:folder-scan" for the server's folder check, "system"
+            for other automatic starts. null for jobs from before this field existed.
+        changes:
+          description: >-
+            Which files differ from the last succeeded job that recorded its files. null until the source was read,
+            and when it is unknown (the collection has an active index but no earlier job recorded its files).
+            The first index of a collection counts every file as added. Compared by name, size and modification
+            time, not content, so a file saved without changes may show as changed.
+          oneOf:
+            - $ref: "#/components/schemas/IndexJobChanges"
+            - type: "null"
         progress:
           allOf:
             - $ref: "#/components/schemas/IndexJobProgress"
@@ -5871,6 +6067,94 @@ components:
         updatedAt:
           type: string
           format: date-time
+    IndexJobChanges:
+      type: object
+      description: >-
+        The files a job found changed against the last succeeded job that recorded its files (supported files only).
+        The counts are complete; each file list has at most 20 names.
+      required: [added, changed, removed, unchanged, addedFiles, changedFiles, removedFiles]
+      properties:
+        added:
+          type: integer
+        changed:
+          type: integer
+        removed:
+          type: integer
+        unchanged:
+          type: integer
+        addedFiles:
+          type: array
+          maxItems: 20
+          items:
+            type: string
+          description: File names relative to the collection's folder ("/" separators), sorted.
+        changedFiles:
+          type: array
+          maxItems: 20
+          items:
+            type: string
+        removedFiles:
+          type: array
+          maxItems: 20
+          items:
+            type: string
+    CollectionFolderIndex:
+      type: object
+      description: >-
+        Whether the index matches the server folder. Only in the files response of a collection that reads a server
+        folder. Computed from the listing and the stored file lists; no file is read.
+      required: [status, lastIndexedAt, checkIntervalMinutes, activeJob, lastFinishedJob, pending]
+      properties:
+        status:
+          type: string
+          enum: [never_indexed, indexing, in_sync, changes_pending, unknown]
+          description: >-
+            never_indexed: no active index. indexing: a job is queued or running. in_sync: the folder equals the
+            indexed files. changes_pending: it differs. unknown: no earlier job recorded its files (re-index once).
+        lastIndexedAt:
+          type: [string, "null"]
+          format: date-time
+        checkIntervalMinutes:
+          type: integer
+          description: The setting folderScanIntervalMinutes; 0 = no automatic check.
+        activeJob:
+          type: [object, "null"]
+          required: [id, status]
+          properties:
+            id:
+              type: string
+            status:
+              type: string
+              enum: [queued, running]
+        lastFinishedJob:
+          type: [object, "null"]
+          required: [id, status, finishedAt]
+          properties:
+            id:
+              type: string
+            status:
+              type: string
+              enum: [succeeded, failed, cancelled]
+            finishedAt:
+              type: [string, "null"]
+              format: date-time
+        pending:
+          type: object
+          description: The current folder against the indexed files; full lists (supported files only, relative names).
+          required: [added, changed, removed]
+          properties:
+            added:
+              type: array
+              items:
+                type: string
+            changed:
+              type: array
+              items:
+                type: string
+            removed:
+              type: array
+              items:
+                type: string
     IndexJobProgress:
       type: object
       description: Progress of a queued or running job, summarized by the server from the job's events. Clients show it as is.
