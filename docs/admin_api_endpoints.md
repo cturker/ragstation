@@ -352,7 +352,7 @@ Groups (`id`): `apps` (Apps & websites), `load`, `uploads`, `collections` (New c
 
 Capability: `manageSettings` (admins), action token. Send only what changed: `{ "values": { "rateLimitPerMinute": 120, "maxTokens": null } }`. `null` sets a setting back to its default (for an `optional` setting: empty). The values are validated as a whole: every key must exist, every value must be in range, and the chunk overlap must stay smaller than the chunk size. Either every change is saved or none.
 
-Response `200`: the same body as `GET`, plus `changed: ["rateLimitPerMinute", "maxTokens"]`. A saved value applies at once; waiting index jobs start when *Index jobs at once* was raised. The audit log records `settings_update` with `details.changedSettings` (the keys, not the values).
+Response `200`: the same body as `GET`, plus `changed: ["rateLimitPerMinute", "maxTokens"]`. A saved value applies at once; waiting index jobs start when *Index jobs at once* was raised. The audit log records `settings_update` with `details.changedSettings` (the keys) and `details.changes` (from and to).
 
 Errors: `400 INVALID_REQUEST_BODY` with `details.issues: [{ key, message }]` (the message names the settings as the panel labels them); `403 FORBIDDEN` for other roles.
 
@@ -659,9 +659,10 @@ Supported query params:
 
 - `collectionId`
 - `operation`
+- `accessKeyId`
+- `status` (`started`, `succeeded`, `failed`, `rejected`, `skipped` or `cancelled`; anything else is `400 INVALID_REQUEST_BODY`)
 - `limit`
 - `cursor`
-
 
 Example response:
 
@@ -674,13 +675,26 @@ Example response:
       "operation": "query",
       "status": "succeeded",
       "requestId": "audit-query-ok",
-      "userId": "local-dev",
       "physicalCollection": "rag_default_col-123_20260701t112000_000z",
-      "message": "Query completed.",
+      "latencyMs": 1840,
+      "accessKeyId": "key_abc",
       "details": {
         "method": "POST",
         "path": "/v1/rag/collections/col_123/query",
-        "statusCode": 200
+        "statusCode": 200,
+        "accessKeyName": "Help site",
+        "origin": "https://help.example.com",
+        "timings": { "totalMs": 1840 },
+        "k": 5,
+        "retrievedCount": 5,
+        "sourceCount": 3,
+        "topDistance": 0.41,
+        "rerank": { "model": "Horizon-Labs/multilingual-reranker-small", "applied": true, "candidates": 10 },
+        "answered": true,
+        "chatServiceId": "chat_1",
+        "chatModel": "llama3.1",
+        "tokens": { "input": 812, "output": 96, "total": 908 },
+        "stream": false
       }
     }
   ],
@@ -690,17 +704,51 @@ Example response:
 
 Notes:
 
-- `collectionId` and `operation` are optional filters; both can be supplied multiple times for an OR filter over exact matches.
-- Recorded operations include `collection_create`, `collection_update` (with `details.changedFields`: the names of the settings that changed, never their values), `delete` (collection), `document_upload`, `document_delete`, `reindex`, `job_cancel`, `job_delete`, `job_delete_batch`, `access_key_create`, `access_key_update`, `access_key_delete`, `user_create`, `user_update`, `user_delete`, `password_change`, `admin_setup`, `settings_update` (with `details.changedSettings`: the keys, never the values), `embedding_service_create`, `embedding_service_update`, `embedding_service_delete`, `chat_service_create`, `chat_service_update`, `chat_service_delete`, `chat_settings_update`, `chat_settings_reset`, `chat_system_prompt_update`, `chat_system_prompt_reset`, `query` and `retrieve`, plus index job events (`index_job`). Reading a job (`GET /v1/admin/jobs/:jobId` and `/events`) is not recorded. `GET /v1/admin/audit-log/operations` lists the ones in the tenant's log.
+- `collectionId`, `operation`, `accessKeyId` and `status` are optional filters; each can be supplied multiple times for an OR filter over exact matches. An `accessKeyId` of another tenant matches nothing (no error).
+- Recorded operations include `collection_create`, `collection_update`, `delete` (collection), `document_upload`, `document_delete`, `reindex`, `job_cancel`, `job_delete`, `job_delete_batch`, `access_key_create`, `access_key_update`, `access_key_delete`, `user_create`, `user_update`, `user_delete`, `password_change`, `admin_setup`, `settings_update`, `embedding_service_create`, `embedding_service_update`, `embedding_service_delete`, `chat_service_create`, `chat_service_update`, `chat_service_delete`, `chat_settings_update`, `chat_settings_reset`, `chat_system_prompt_update`, `chat_system_prompt_reset`, `query` and `retrieve`, plus index job events (`index_job`) and the security events below. Reading a job (`GET /v1/admin/jobs/:jobId` and `/events`) is not recorded. `GET /v1/admin/audit-log/operations` lists the ones in the tenant's log.
 - When `collectionId` is provided, the route applies the same tenant visibility checks as other collection-scoped admin endpoints, one collection at a time.
 - Another tenant's collection returns `403 COLLECTION_FORBIDDEN`; an unknown collection returns `404 COLLECTION_NOT_FOUND`.
 - `limit` is capped by the backend, and `nextCursor` is opaque.
 - The endpoint is tenant-scoped and returns `Cache-Control: no-store`.
-- `details` is safe JSON metadata for operator troubleshooting; render it with escaped text, not raw HTML.
+- `details` is safe JSON metadata for operator troubleshooting; render it with escaped text, not raw HTML. `details.path` is the full request path.
+
+**Who and from where.** Every row can carry:
+
+- `accessKeyId`: the collection access key a public request used. Such rows have no `userId` (it is absent, not `"access-key"`); `details.accessKeyName` and `details.origin` (the website, when the browser sent one) say which key and site. With the setting `auditClientDetails` on, `details.userAgent` (cut to 200 characters) is added.
+- `clientIp`: the client's address, which follows [`RAG_TRUST_PROXY`](./configuration.md#the-machine-env). Always written for `/v1/admin` requests, refusals (`access_denied`) and sign-ins; for public `/v1/rag` requests only with the setting `auditClientDetails` (off by default: personal data). Neither is ever taken from a header the client controls.
+
+**One row per query or retrieve.** The HTTP request writes the only row (the retrieval code writes none of its own), with the outcome in `details`:
+
+- `timings`, `k`, `retrievedCount`, `sourceCount`, `topDistance`, `topRerankScore`, `stream`.
+- `rerank`: `{ model, applied, reason, candidates, error? }`.
+- `answered`: `true`, or `false` when the answer was `NO_RELEVANT_CONTEXT` or `ANSWER_NOT_IN_RETRIEVED_CONTEXT`.
+- `chatServiceId`, `chatModel`, and `tokens` (`{ input, output, total }`) when the model's usage report gives them.
+- On a failure: `cause`, `stage` and `waitedMs`. The row's `message` is the error the client got (left out for `INTERNAL_ERROR`).
+- A client that disconnects before the end gives a row with status `failed`, `499`, `errorCode: CLIENT_CLOSED_REQUEST` and `cause: client_closed`.
+- `question`: only with the setting `auditQuestionText` (off by default: personal data), the first 500 characters. Answers are never kept.
+
+**Rate-limit rows.** A `429` is one row with status `rejected` and `errorCode: RATE_LIMIT_EXCEEDED`, with `details.rateLimitKey`, `limit`, `resetAt` and `retryAfterMs`. At most one row a minute per rate-limit bucket (20 per address and 300 overall per minute); `details.suppressed` says how many were left out since the last row.
+
+**Security events.**
+
+- `access_denied` (status `rejected`): a public request that was refused: `ACCESS_KEY_INVALID` (wrong or deleted key), `ACCESS_KEY_ORIGIN_NOT_ALLOWED` (website not allowed), `ACCESS_KEY_REQUIRED`, or `COLLECTION_NOT_FOUND` for a key asking for another collection. `accessKeyId` is the key's id when the key is valid, otherwise an 8-hex SHA-256 fingerprint of the token sent (never the token). `details` carries `origin`, and `requestedCollection` when the caller is unknown (`collectionId` is set only for a valid key). The tenant is the key's, or the server's organisation; `x-tenant-id` is never used. CORS preflights are not logged.
+- `login_succeeded`, `login_failed`, `login_locked` (`rejected`, 429) and `logout`: with the user name tried (lower case, at most 64 characters, control characters replaced), `clientIp` and `details.userAgent`. The password is never recorded. Admin `401`/`403` rows without a session name no user and use the default tenant.
+- Flood guard: `access_denied` is written once a minute per caller (key fingerprint, or address when there is none), and a failed or locked sign-in once a minute per user name and address; on top of that at most 20 rows per address and 300 overall per minute. The next row carries `details.suppressed`.
+
+**Changes record values, never secrets.** Update rows say what changed and from what to what; lists, objects and secrets are never written as values:
+
+- `settings_update`: `details.changedSettings` (the keys) and `details.changes` (`{ key: { from, to } }`, effective values; a reset records the default; a value saved unchanged is not listed).
+- `collection_update`: `details.changedFields` and `details.changes` with from/to for the short fields (`displayName`, embedding provider, model and service, `distanceMetric`, `chunkSize`, `chunkOverlap`, `retrievalK`, `retrievalDistanceThreshold`, the rerank fields). `description` and `systemPrompt` are only listed as changed; no `sourceFolder` values.
+- `embedding_service_update` and `chat_service_update`: `changedFields` and `changes` for `displayName`, `baseUrl` (without user, password, query or fragment) and `maxParallelRequests`. The API key is only listed as `changed` or `removed`.
+- `chat_settings_update`: `changedFields` and from/to of `{ serviceId, model }`. `chat_system_prompt_update`: only that it changed.
 
 ### `GET /v1/admin/audit-log/operations`
 
 The distinct operation names in the tenant's audit log, sorted, for an operation filter: `{ "operations": ["document_upload", "query", "reindex"] }`. Capability: `read`. Returns `Cache-Control: no-store`.
+
+### `GET /v1/admin/audit-log/access-keys`
+
+The access keys that appear in the tenant's audit log, for an access key filter: `{ "accessKeys": [{ "id": "key_abc", "name": "Help site", "collectionId": "col_123", "deleted": false }] }`. `name` is the key's current name, or for a deleted key (`deleted: true`, `collectionId: null`) the last name the log recorded. Capability: `read`. Returns `Cache-Control: no-store`.
 
 ### `POST /v1/admin/collections/validate`
 
