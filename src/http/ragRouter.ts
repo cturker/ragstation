@@ -7,6 +7,7 @@ import { config, MAX_RETRIEVAL_K, type ResolvedConfig } from "../config.js";
 import type { RequestContext } from "./requestContext.js";
 import { requireVisibleRagCollection, resolveReadableCollection } from "../collections/resolveReadableCollection.js";
 import { retrieveSources, answerQuestion, type RagAuditDetails, type RerankSettings } from "../rag.js";
+import { auditSafeText } from "../observability/auditThrottle.js";
 import { activeEmbeddingTarget } from "../embeddings/index.js";
 import { resolveEmbeddingTarget } from "../embeddings/services.js";
 import { chatNotConfiguredMessage, isChatTargetReady } from "../chat.js";
@@ -71,6 +72,9 @@ export function createRagRouter(deps: AppDependencies, runtimeConfig: ResolvedCo
   const retrieve = deps.ragHandlers?.retrieveSources ?? retrieveSources;
   const answer = deps.ragHandlers?.answerQuestion ?? answerQuestion;
   const resolveCollection = deps.ragHandlers?.resolveReadableCollection ?? resolveReadableCollection;
+  /** A request's audit details; the question only with the setting auditQuestionText (personal data). */
+  const auditBag = (question: string): RagAuditDetails =>
+    runtimeConfig.auditQuestionText === true ? { question: auditSafeText(question, 500) } : {};
 
   const requireRegistry = (req: Request, _res: Response, next: NextFunction) => {
     if (!deps.registry) {
@@ -176,7 +180,7 @@ export function createRagRouter(deps: AppDependencies, runtimeConfig: ResolvedCo
       if (wantsStageStream(req)) stream = openStageStream(res);
 
       // What the search learns goes into this request's one audit row (written by the request log, also on failure).
-      const audit: RagAuditDetails = {};
+      const audit = auditBag(parsed.data.question);
       res.locals.auditDetails = audit;
       const result = await retrieve(parsed.data.question, {
         collectionId: collection.id,
@@ -257,7 +261,7 @@ export function createRagRouter(deps: AppDependencies, runtimeConfig: ResolvedCo
       const systemPrompt = await loadCollectionSystemPrompt(deps.registry, context, collection);
       if (wantsStageStream(req)) stream = openStageStream(res);
 
-      const audit: RagAuditDetails = {};
+      const audit = auditBag(parsed.data.question);
       res.locals.auditDetails = audit;
       const result = await answer(parsed.data.question, {
         collectionId: collection.id,

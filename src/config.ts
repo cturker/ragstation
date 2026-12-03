@@ -135,6 +135,8 @@ export const SETTING_DEFAULTS = {
   logRetentionDays: null as number | null,
   folderScanIntervalMinutes: 5,
   checkForUpdates: true,
+  auditQuestionText: false,
+  auditClientDetails: false,
 };
 
 export type SettingValues = typeof SETTING_DEFAULTS;
@@ -214,6 +216,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, cwd = process.c
     folderScanIntervalMinutes: defaults.folderScanIntervalMinutes,
     /** Whether admins see a notice in the panel when a newer release exists (the admin's browser asks GitHub). */
     checkForUpdates: defaults.checkForUpdates,
+    /** Whether public query/retrieve audit rows keep the question (personal data; off by default). */
+    auditQuestionText: defaults.auditQuestionText,
+    /** Whether public audit rows keep the end user's address and user agent (personal data; off by default). */
+    auditClientDetails: defaults.auditClientDetails,
     uploadMaxFileSizeBytes: defaults.maxUploadFileSizeMb * 1024 * 1024,
   };
 }

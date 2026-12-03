@@ -290,7 +290,8 @@ function configureApp(app: Express): void {
   // Access keys and CORS of the public RAG API: before the request log, the body parser and the rate limiter.
   app.use("/v1/rag", createRagAccessMiddleware({ registry: deps.registry, runtimeConfig, adminAuth, logEvent }));
 
-  app.use(createOperationalHttpLogger(logEvent));
+  // Read on every row: the setting applies at once.
+  app.use(createOperationalHttpLogger(logEvent, { recordPublicClientDetails: () => runtimeConfig.auditClientDetails === true }));
   app.use(express.json({ limit: "1mb" }));
   app.use(createRateLimitMiddleware({
     limiter: deps.rateLimiter ?? createInMemoryRequestRateLimiter(rateLimitSettingsOf(runtimeConfig)),

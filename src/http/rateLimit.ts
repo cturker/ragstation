@@ -200,7 +200,9 @@ export function createRateLimitMiddleware(input: {
       else res.locals.skipAudit = true;
     } else if (emit) {
       // A key's list or readiness request: the request log has no row for it, so this is the row.
-      const source = requestSourceFields(context, req.path);
+      const source = requestSourceFields(context, req.path, {
+        recordPublicClientDetails: () => input.runtimeConfig.auditClientDetails === true,
+      });
       emitOperationalLog(input.logEvent, {
         requestId: context?.requestId,
         tenantId: context?.tenantId,

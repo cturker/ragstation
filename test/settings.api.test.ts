@@ -123,7 +123,7 @@ describe("settings API (GET/PUT /v1/admin/settings)", () => {
 
     const read = await call("GET", "/v1/admin/settings", undefined, { cookie: viewer });
     assert.equal(read.status, 200);
-    assert.deepEqual(read.body.groups.map((group: any) => group.title), ["Apps & websites", "Load", "Uploads", "New collections", "Answers", "Housekeeping"]);
+    assert.deepEqual(read.body.groups.map((group: any) => group.title), ["Apps & websites", "Load", "Uploads", "New collections", "Answers", "Housekeeping", "Audit log"]);
     const limit = setting(read.body, "rateLimitPerMinute");
     assert.deepEqual([limit.value, limit.default, limit.isDefault, limit.updatedBy], [60, 60, true, null]);
     assert.equal(setting(read.body, "requireAccessKey").value, true);
@@ -210,6 +210,15 @@ describe("settings API (GET/PUT /v1/admin/settings)", () => {
     assert.equal((await call("GET", "/v1/rag/collections")).status, 401, "a key is needed by default");
     await put(admin, { requireAccessKey: false });
     assert.equal((await call("GET", "/v1/rag/collections")).status, 200);
+  });
+
+  it("the audit settings are off by default, in their own group", async () => {
+    assert.equal(SETTING_DEFAULTS.auditQuestionText, false);
+    assert.equal(SETTING_DEFAULTS.auditClientDetails, false);
+    for (const key of ["auditQuestionText", "auditClientDetails"]) {
+      const definition = SETTING_DEFINITIONS.find((entry) => entry.key === key);
+      assert.deepEqual([definition?.group, definition?.type], ["audit", "boolean"], key);
+    }
   });
 
   it("checkForUpdates is on by default, in Housekeeping, and server-info.release follows it at once", async () => {

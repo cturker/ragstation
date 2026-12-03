@@ -5568,6 +5568,8 @@ components:
             - logRetentionDays
             - folderScanIntervalMinutes
             - checkForUpdates
+            - auditQuestionText
+            - auditClientDetails
         label:
           type: string
         description:
@@ -5606,7 +5608,7 @@ components:
       properties:
         id:
           type: string
-          enum: [apps, load, uploads, collections, answers, housekeeping]
+          enum: [apps, load, uploads, collections, answers, housekeeping, audit]
         title:
           type: string
         description:

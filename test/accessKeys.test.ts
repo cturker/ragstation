@@ -322,6 +322,25 @@ describe("the public RAG API with access keys", () => {
     assert.equal(badStatus.body.code, "INVALID_REQUEST_BODY");
   });
 
+  it("the audit settings add the question and the end user's address and agent, applied at once", async () => {
+    const { registry: reg, runtimeConfig } = await start();
+    const { own, bearer } = await seed(reg);
+    const ask = (question: string) => call("POST", `/v1/rag/collections/${own.id}/retrieve`, {
+      body: { question },
+      headers: { ...bearer, "user-agent": "ShopBot/1.0" },
+    });
+    await ask("first question");
+    runtimeConfig.auditQuestionText = true;
+    runtimeConfig.auditClientDetails = true;
+    await ask(`second ${"x".repeat(600)}`);
+    const rows = logs.filter((event) => event.operation === "retrieve");
+    assert.deepEqual([rows[0]!.details?.question, rows[0]!.clientIp, rows[0]!.details?.userAgent], [undefined, undefined, undefined]);
+    assert.equal(String(rows[1]!.details?.question).length, 500);
+    assert.ok(String(rows[1]!.details?.question).startsWith("second "));
+    assert.ok(rows[1]!.clientIp);
+    assert.equal(rows[1]!.details?.userAgent, "ShopBot/1.0");
+  });
+
   it("without RAG_TRUST_PROXY a forwarded address is ignored", async () => {
     const { registry: reg } = await start();
     const { own } = await seed(reg);
