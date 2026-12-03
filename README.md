@@ -83,7 +83,7 @@ docker compose logs -f backend   # wait for the setup code, then press Ctrl+C
 
 In Windows PowerShell, `curl` (without `.exe`) is a different command and `&&` does not work, so use the PowerShell block as written.
 
-The `.env` file holds the machine settings (ports, a folder to search, CPU threads). Every value in it is empty, which means the default, so the stack runs unchanged; fill in only what you need. Everything else is set in the admin panel.
+The second line downloads the machine settings as `.env` (the release file `env.example`). It holds the ports, a folder to search and CPU threads; every value in it is empty, which means the default, so the stack runs unchanged. Fill in only what you need; everything else is set in the admin panel.
 
 1. A new server has no user yet, so it prints a one-time **setup code** under "No admin user yet" (the last command above shows it; the first start takes a few seconds). Later, `docker compose logs backend` shows it again until the first admin exists.
 2. Open `http://localhost:3010/admin`. The sign-in page shows **Create the first admin**: enter the setup code, a username and a password (at least 12 characters), and you are in. A collection called **Sample documents** is created and indexed on the first start. The first indexing downloads the built-in embedding model (about 350 MB, once), so it can take a few minutes; **Jobs** shows the progress.
