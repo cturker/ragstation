@@ -128,6 +128,7 @@ function createHealthyRegistryStub(): CollectionRegistry {
     markPhysicalCollectionDeleted: async () => {},
     markPhysicalCollectionCleanupFailed: async () => {},
     listDuePhysicalCollectionsForCleanup: async () => [],
+    listLivePhysicalCollectionNames: async () => [],
     collectionExists: async () => false,
     cancelIndexJob: async (_jobId: string) => ({} as any),
     deleteCollection: async (_context: RequestContext, _collectionId: string) => [],

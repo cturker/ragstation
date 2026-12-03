@@ -2,6 +2,7 @@ import type { CollectionRegistry } from "../collections/types.js";
 import type { ResolvedConfig } from "../config.js";
 import { deletePhysicalChromaCollection, isChromaNotFoundError } from "../collections/chromaCollections.js";
 import { emitOperationalLog, type OperationalLogSink } from "../observability/logger.js";
+import type { KeywordIndex } from "../keywordIndex/index.js";
 
 export type DeletePhysicalCollectionFn = (input: {
   name: string;
@@ -16,12 +17,23 @@ export async function cleanupRetiredPhysicalCollections(input: {
   log?: (message: string) => void;
   logEvent?: OperationalLogSink;
   deletePhysicalCollection?: DeletePhysicalCollectionFn;
+  /** Its table of a retired collection is dropped with the Chroma collection (hybrid search). */
+  keywordIndex?: KeywordIndex;
 }): Promise<number> {
   const { registry, runtimeConfig } = input;
   const nowIso = (input.now ?? new Date()).toISOString();
   const limit = input.limit ?? 10;
   const log = input.log ?? console.log;
   const deletePhysicalCollection = input.deletePhysicalCollection ?? deletePhysicalChromaCollection;
+
+  // Never throws: a keyword index problem must not block the Chroma cleanup bookkeeping.
+  const dropKeywordTable = (name: string) => {
+    try {
+      input.keywordIndex?.dropTable(name);
+    } catch (error) {
+      log(`Dropping the keyword index of ${name} failed: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  };
 
   const dueCollections = await registry.listDuePhysicalCollectionsForCleanup(nowIso, limit);
   if (dueCollections.length === 0) {
@@ -38,6 +50,7 @@ export async function cleanupRetiredPhysicalCollections(input: {
         name: record.name,
         runtimeConfig,
       });
+      dropKeywordTable(record.name);
       await registry.markPhysicalCollectionDeleted(record.name);
       log(`Successfully cleaned up: ${record.name}`);
       emitOperationalLog(input.logEvent, {
@@ -56,6 +69,7 @@ export async function cleanupRetiredPhysicalCollections(input: {
     } catch (error) {
       if (isPhysicalCollectionMissingError(error)) {
         log(`Physical collection ${record.name} was already missing in storage. Marking as deleted.`);
+        dropKeywordTable(record.name);
         await registry.markPhysicalCollectionDeleted(record.name);
         emitOperationalLog(input.logEvent, {
           tenantId: record.tenantId,
@@ -93,6 +107,37 @@ export async function cleanupRetiredPhysicalCollections(input: {
   }
 
   return cleanedCount;
+}
+
+/**
+ * Drops the keyword index tables that belong to no live physical collection (a crash between steps, a registry
+ * restored from a backup, a deleted collection whose cleanup record is gone). Live = still has or will soon have
+ * data (see listLivePhysicalCollectionNames), so a collection that is building is never touched. Never throws.
+ * Returns how many tables were dropped.
+ */
+export async function sweepOrphanKeywordTables(input: {
+  registry: Pick<CollectionRegistry, "listLivePhysicalCollectionNames">;
+  keywordIndex: KeywordIndex | undefined;
+  log?: (message: string) => void;
+}): Promise<number> {
+  const { registry, keywordIndex } = input;
+  if (!keywordIndex) return 0;
+  const log = input.log ?? console.log;
+  let dropped = 0;
+  try {
+    const live = new Set(await registry.listLivePhysicalCollectionNames());
+    for (const name of keywordIndex.listTables()) {
+      if (live.has(name)) continue;
+      keywordIndex.dropTable(name);
+      dropped += 1;
+    }
+    if (dropped > 0) {
+      log(`Dropped ${dropped} orphaned keyword index table(s).`);
+    }
+  } catch (error) {
+    log(`Sweeping orphaned keyword index tables failed: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  return dropped;
 }
 
 /** First retry 10 minutes after a failed cleanup; the wait grows with the record's age (about doubling), up to 6 h. */

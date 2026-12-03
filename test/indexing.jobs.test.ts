@@ -339,6 +339,7 @@ describe("indexing jobs", () => {
       markPhysicalCollectionDeleted: async () => {},
       markPhysicalCollectionCleanupFailed: async () => {},
       listDuePhysicalCollectionsForCleanup: async () => [],
+      listLivePhysicalCollectionNames: async () => [],
       listPhysicalCollectionsForCollection: async () => [],
       collectionExists: async () => true,
     };

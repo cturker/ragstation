@@ -13,6 +13,7 @@ import { buildPhysicalCollection } from "./buildPhysicalCollection.js";
 import { resolveCollectionSource, sourceSnapshot, type SourceFileStamp } from "../documents/collectionFiles.js";
 import { diffSourceFiles } from "./sourceChanges.js";
 import type { EmbeddingTarget } from "../embeddings/index.js";
+import type { KeywordIndex } from "../keywordIndex/index.js";
 import { resolveEmbeddingTarget, targetApiKey } from "../embeddings/services.js";
 import { redactSecret } from "../providers/openaiCompatible.js";
 
@@ -76,6 +77,8 @@ export async function runIndexJob(input: {
   signal?: AbortSignal;
   log?: (message: string) => void;
   logEvent?: OperationalLogSink;
+  /** The keyword index (hybrid search) the build writes every chunk to; none = no keyword index is written. */
+  keywordIndex?: KeywordIndex;
   deps?: {
     /** Replaces the physical build (tests); the incremental fields of its result may be left out. */
     buildPhysicalCollection?: (input: Parameters<typeof buildPhysicalCollection>[0]) => Promise<
@@ -237,6 +240,7 @@ export async function runIndexJob(input: {
         },
         // The folder check compares this with the folder later (also after a failed job, so it does not retry in a loop).
         onSourceSnapshot: recordSource,
+        ...(input.keywordIndex ? { deps: { keywordIndex: input.keywordIndex } } : {}),
       });
 
       job = await registry.completeIndexJob(jobId, {

@@ -54,6 +54,7 @@ RAGStation serves many collections, tenants and users from one backend process, 
 - **Built-in model threads** (`RAG_EMBEDDING_BUILTIN_THREADS`, rules in [configuration.md](./configuration.md#the-machine-env)): onnxruntime otherwise uses every core and competes with the HTTP thread, the parsing worker and Chroma. In a one-off micro-benchmark on a 12-thread development machine, 6 threads were the fastest for a search (about 240 ms; 10-12 threads gave 230-440 ms and were noisier) and for a document batch. Searches got markedly slower when other programs loaded the CPU; that was observed during the load test, not measured on its own.
 - **Adding a retrieval model.** A model added under **Retrieval models** ([API](./admin_api_endpoints.md#retrieval-models)) is downloaded and tested in the background in its own worker thread (an embedding model is loaded up to three times to compare poolings, one load at a time, and closed afterwards). It costs CPU and memory while it runs but never blocks searches. Each load is bounded (30 minutes) and a download can be cancelled.
 - One Chroma readability check per retrieve/query (not two).
+- **Hybrid search adds no queue.** Keyword writes (indexing) and keyword searches are synchronous SQLite calls on the main thread (milliseconds per slice of 64 chunks); a hybrid search costs one extra Chroma query for the passages only the keyword search found.
 
 ## Reranking
 

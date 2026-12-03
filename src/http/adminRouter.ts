@@ -1470,6 +1470,19 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
         }
       }
 
+      // The keyword index (hybrid search) loses the file's chunks too; same sourcePath string as the Chroma delete.
+      // Best effort: the vector chunks are already gone, and rows left behind are harmless (a keyword hit whose chunk
+      // is not in Chroma is skipped) and disappear with the next re-index, so the delete goes on.
+      if (collection.activePhysicalCollection) {
+        try {
+          deps.keywordIndex?.deleteBySourcePath(collection.activePhysicalCollection, filePath);
+        } catch (error) {
+          console.warn(
+            `Removing ${fileName} from the keyword index of ${collection.activePhysicalCollection} failed; its rows stay until the next re-index: ${error instanceof Error ? error.message : String(error)}`,
+          );
+        }
+      }
+
       await fs.rm(filePath);
       if (removed.chunkCount > 0) {
         await deps.registry!.updateCollection(context, collectionId, {

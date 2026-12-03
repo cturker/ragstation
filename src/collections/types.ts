@@ -672,6 +672,11 @@ export interface CollectionRegistry extends Partial<LocalModelStore> {
   /** Records a failed cleanup; `retryAfter` (ISO) postpones the next attempt (backoff), else it stays due. */
   markPhysicalCollectionCleanupFailed(name: string, error: string, retryAfter?: string): Promise<void>;
   listDuePhysicalCollectionsForCleanup(nowIso: string, limit: number): Promise<PhysicalCollectionRecord[]>;
+  /**
+   * Names of the physical collections that still have (or are about to have) data: every status except `deleted` and
+   * `failed_build`, across all tenants (maintenance). The keyword index sweep keeps exactly these tables.
+   */
+  listLivePhysicalCollectionNames(): Promise<string[]>;
   deleteCollection(context: RequestContext, collectionId: string): Promise<string[]>;
   collectionExists(collectionId: string): Promise<boolean>;
   /** Distinct rerank models of all tenants' live collections (to start them at server start). */

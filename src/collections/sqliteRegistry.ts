@@ -2621,6 +2621,14 @@ class SqliteCollectionRegistry implements CollectionRegistry, AdminUserStore, Se
     return rows.map(mapPhysicalCollectionRow);
   }
 
+  async listLivePhysicalCollectionNames(): Promise<string[]> {
+    const rows = this.db.prepare(`
+      SELECT name FROM physical_collections
+      WHERE status NOT IN ('deleted', 'failed_build')
+    `).all() as Array<{ name: string }>;
+    return rows.map((row) => row.name);
+  }
+
   async deleteCollection(context: RequestContext, collectionId: string): Promise<string[]> {
     const transaction = this.db.transaction(() => {
       const collection = this.getCollectionRow(context.tenantId, collectionId);
