@@ -1103,6 +1103,21 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
     }
   });
 
+  router.get("/audit-log/access-keys", requireRegistry, async (_req, res, next) => {
+    try {
+      const context = res.locals.requestContext as RequestContext;
+      const listAuditAccessKeys = deps.registry!.listAuditAccessKeys;
+      if (!listAuditAccessKeys) {
+        throw new HttpError(500, "INTERNAL_ERROR", "Audit log persistence is not available");
+      }
+      const accessKeys = await listAuditAccessKeys.call(deps.registry, context);
+      res.setHeader("Cache-Control", "no-store");
+      res.json({ accessKeys });
+    } catch (error) {
+      next(error);
+    }
+  });
+
   router.get("/audit-log", requireRegistry, async (req, res, next) => {
     try {
       const context = res.locals.requestContext as RequestContext;

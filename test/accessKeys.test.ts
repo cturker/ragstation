@@ -317,6 +317,16 @@ describe("the public RAG API with access keys", () => {
       ["retrieve", key.id, "succeeded"],
     ]);
     assert.equal(filtered.body.auditLog[1].details.accessKeyName, "Shop");
+    // The keys seen in the log, for the panel's filter: current names, and the logged name of a deleted key.
+    await reg.appendOperationalLog!({ tenantId: "tenant-a", operation: "query", status: "succeeded", accessKeyId: "ak_gone", details: { accessKeyName: "Old bot" } });
+    await reg.appendOperationalLog!({ tenantId: "tenant-b", operation: "query", status: "succeeded", accessKeyId: "ak_foreign" });
+    const keys = await call("GET", "/v1/admin/audit-log/access-keys", { headers: admin });
+    assert.equal(keys.status, 200);
+    assert.deepEqual(keys.body.accessKeys.map((entry: any) => [entry.id, entry.name, entry.deleted]), [
+      ["ak_other", null, true],
+      ["ak_gone", "Old bot", true],
+      [key.id, "Shop", false],
+    ]);
     const badStatus = await call("GET", "/v1/admin/audit-log?status=ok", { headers: admin });
     assert.equal(badStatus.status, 400);
     assert.equal(badStatus.body.code, "INVALID_REQUEST_BODY");

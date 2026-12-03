@@ -167,6 +167,7 @@ const ADMIN_ROUTE_PATTERNS: Array<{
   { method: "DELETE", pattern: /^\/v1\/admin\/chat-settings\/system-prompt\/?$/, capability: "manageChatServices", actionTokenRequired: true },
   { method: "GET", pattern: /^\/v1\/admin\/audit-log\/?$/, capability: "read", actionTokenRequired: false },
   { method: "GET", pattern: /^\/v1\/admin\/audit-log\/operations\/?$/, capability: "read", actionTokenRequired: false },
+  { method: "GET", pattern: /^\/v1\/admin\/audit-log\/access-keys\/?$/, capability: "read", actionTokenRequired: false },
   { method: "GET", pattern: /^\/v1\/admin\/jobs\/?$/, capability: "read", actionTokenRequired: false },
   { method: "GET", pattern: /^\/v1\/admin\/jobs\/[^/]+\/?$/, capability: "read", actionTokenRequired: false },
   { method: "GET", pattern: /^\/v1\/admin\/jobs\/[^/]+\/events\/?$/, capability: "read", actionTokenRequired: false },

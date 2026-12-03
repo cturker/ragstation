@@ -26,6 +26,7 @@ import type {
 } from "../localModels/types.js";
 import type {
   AccessKey,
+  AuditAccessKey,
   AuditLogRecord,
   CreateAccessKeyInput,
   UpdateAccessKeyPatch,
@@ -1486,6 +1487,27 @@ class SqliteCollectionRegistry implements CollectionRegistry, AdminUserStore, Se
       .prepare("SELECT DISTINCT operation FROM operational_logs WHERE tenant_id = @tenantId ORDER BY operation")
       .all({ tenantId: context.tenantId }) as Array<{ operation: string }>;
     return rows.map((row) => row.operation);
+  }
+
+  async listAuditAccessKeys(context: RequestContext): Promise<AuditAccessKey[]> {
+    const rows = this.db.prepare(`
+      SELECT used.access_key_id AS id, keys.name AS currentName, keys.collection_id AS collectionId,
+        (SELECT json_extract(named.details_json, '$.accessKeyName') FROM operational_logs named
+          WHERE named.tenant_id = @tenantId AND named.access_key_id = used.access_key_id
+            AND json_extract(named.details_json, '$.accessKeyName') IS NOT NULL
+          ORDER BY named.id DESC LIMIT 1) AS loggedName
+      FROM (SELECT DISTINCT access_key_id FROM operational_logs
+        WHERE tenant_id = @tenantId AND access_key_id IS NOT NULL) AS used
+      LEFT JOIN access_keys AS keys ON keys.id = used.access_key_id AND keys.tenant_id = @tenantId
+    `).all({ tenantId: context.tenantId }) as Array<{ id: string; currentName: string | null; collectionId: string | null; loggedName: unknown }>;
+    return rows
+      .map((row) => ({
+        id: row.id,
+        name: row.currentName ?? (typeof row.loggedName === "string" ? row.loggedName : null),
+        collectionId: row.collectionId,
+        deleted: row.currentName === null,
+      }))
+      .sort((left, right) => (left.name ?? left.id).localeCompare(right.name ?? right.id));
   }
 
   async listAuditLog(context: RequestContext, filters: ListAuditLogInput = {}): Promise<ListAuditLogResult> {

@@ -2463,6 +2463,45 @@ paths:
                       type: string
         "401":
           $ref: "#/components/responses/ApiError"
+  /v1/admin/audit-log/access-keys:
+    get:
+      tags: [Admin Audit]
+      operationId: listAuditLogAccessKeys
+      summary: List the access keys that appear in the tenant's audit log (for filters), deleted ones included
+      security:
+        - AdminSessionCookie: []
+      parameters:
+        - $ref: "#/components/parameters/XTenantId"
+      responses:
+        "200":
+          description: Access keys seen in the audit log, sorted by name
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/CacheControlNoStore"
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [accessKeys]
+                properties:
+                  accessKeys:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, name, collectionId, deleted]
+                      properties:
+                        id:
+                          type: string
+                        name:
+                          type: [string, "null"]
+                          description: The key's name now; for a deleted key the last name the log recorded.
+                        collectionId:
+                          type: [string, "null"]
+                          description: Null once the key is deleted.
+                        deleted:
+                          type: boolean
+        "401":
+          $ref: "#/components/responses/ApiError"
   /v1/admin/audit-log:
     get:
       tags: [Admin Audit]
