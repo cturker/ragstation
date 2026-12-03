@@ -1,7 +1,7 @@
 import { normalizeAdminActionPath } from "./auth.js";
 import { isRecord } from "./dom.js";
 import { API, AUDIT_LOG_LIMIT, JOB_LIST_LIMIT, state } from "./state.js";
-import { normalizeAuditCollectionValues, normalizeAuditOperationValues } from "./views/audit.js";
+import { normalizeAuditAccessKeyValues, normalizeAuditCollectionValues, normalizeAuditOperationValues, normalizeAuditStatusValues } from "./views/audit.js";
 
 export function collectionReadyUrl(collection) {
     return collection?.readyUrl || `${API.rag}/collections/${collection?.id}/ready`;
@@ -141,6 +141,12 @@ export function adminAuditLogUrl(options = {}) {
     });
     normalizeAuditOperationValues(operationValues).forEach((operation) => {
         params.append("operation", operation);
+    });
+    normalizeAuditAccessKeyValues(Array.isArray(options.accessKeyIds) ? options.accessKeyIds : []).forEach((accessKeyId) => {
+        params.append("accessKeyId", accessKeyId);
+    });
+    normalizeAuditStatusValues(Array.isArray(options.statuses) ? options.statuses : []).forEach((status) => {
+        params.append("status", status);
     });
     const query = params.toString();
     return query ? `${API.admin}/audit-log?${query}` : `${API.admin}/audit-log`;

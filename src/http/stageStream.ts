@@ -1,6 +1,6 @@
 import type { Request, Response } from "express";
 import type { StageEvent } from "../rag.js";
-import { buildErrorReply } from "./errors.js";
+import { auditErrorMessage, buildErrorReply } from "./errors.js";
 import type { RequestContext } from "./requestContext.js";
 
 /** Comment line sent while a request waits, so proxies and clients do not drop a quiet connection. */
@@ -59,6 +59,7 @@ export function openStageStream(res: Response): StageStream {
       const reply = buildErrorReply(error, res.locals.requestContext as RequestContext | undefined);
       // For the operational log: the request failed although the response status is 200.
       res.locals.errorCode = reply.body.code;
+      res.locals.errorMessage = auditErrorMessage(reply.body.code, reply.body.message);
       res.locals.streamStatusCode = reply.statusCode;
       send("error", reply.body);
       end();

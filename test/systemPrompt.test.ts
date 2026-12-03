@@ -8,7 +8,7 @@ import { createSqliteCollectionRegistry } from "../src/collections/sqliteRegistr
 import type { CollectionRegistry, CreateCollectionInput } from "../src/collections/types.js";
 import { config, type ResolvedConfig } from "../src/config.js";
 import { createAdminAuthService } from "../src/http/adminAuth.js";
-import { getHttpOperationTarget } from "../src/observability/logger.js";
+import { getHttpOperationTarget, type OperationalLogEvent } from "../src/observability/logger.js";
 import {
   BUILTIN_SYSTEM_PROMPT,
   MAX_SYSTEM_PROMPT_CHARS,
@@ -124,8 +124,10 @@ describe("system prompt registry", () => {
 describe("system prompt API", () => {
   let server: Server | undefined;
   let baseUrl = "";
+  let logs: OperationalLogEvent[] = [];
 
   afterEach(async () => {
+    logs = [];
     if (server) {
       server.closeAllConnections?.();
       await new Promise<void>((resolve) => server!.close(() => resolve()));
@@ -147,6 +149,7 @@ describe("system prompt API", () => {
       registry,
       adminAuth: createAdminAuthService({ users: registry }),
       jobRunner: { start: () => {}, abort: () => false, drain: async () => {}, shutdown: async () => {} } as any,
+      logEvent: (event) => { logs.push(event); },
       ragHandlers: {
         resolveReadableCollection: async (req: any) => registry.getVisibleCollection(defaultContext, req.params.collectionId),
         answerQuestion: async (_question: string, opts: any) => {
@@ -246,6 +249,29 @@ describe("system prompt API", () => {
     assert.equal(cleared.status, 200);
     assert.equal(cleared.body.collection.systemPrompt, undefined);
     assert.equal(cleared.body.collection.systemPromptSource, "builtin");
+  });
+
+  it("audit rows say a system prompt changed, never what it says", async () => {
+    const { operator, admin } = await start();
+    const COLLECTION_TEXT = "Collection prompt: speak like a pirate, secret-phrase-one.";
+    const TENANT_TEXT = "Tenant prompt: be terse, secret-phrase-two.";
+    const created = await write(operator, "POST", "/v1/admin/collections", { displayName: "Docs", embeddingModel: "m" });
+    const id = created.body.collection.id as string;
+
+    assert.equal((await write(operator, "PATCH", `/v1/admin/collections/${id}`, { systemPrompt: COLLECTION_TEXT, retrievalK: 7 })).status, 200);
+    assert.equal((await write(admin, "PUT", "/v1/admin/chat-settings/system-prompt", { systemPrompt: TENANT_TEXT })).status, 200);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    const collectionRow = logs.find((event) => event.operation === "collection_update" && event.status === "succeeded");
+    assert.deepEqual(collectionRow?.details?.changedFields, ["retrievalK", "systemPrompt"]);
+    assert.deepEqual(collectionRow?.details?.changes, { systemPrompt: "changed", retrievalK: { from: 5, to: 7 } });
+    const tenantRow = logs.find((event) => event.operation === "chat_system_prompt_update" && event.status === "succeeded");
+    assert.deepEqual(tenantRow?.details?.changedFields, ["systemPrompt"]);
+    assert.deepEqual(tenantRow?.details?.changes, { systemPrompt: "changed" });
+
+    const written = JSON.stringify(logs);
+    assert.equal(written.includes("secret-phrase-one"), false);
+    assert.equal(written.includes("secret-phrase-two"), false);
   });
 
   it("tenant prompt: admin only, source tenant after PUT, builtin after DELETE, kept by DELETE /chat-settings", async () => {

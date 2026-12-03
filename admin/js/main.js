@@ -5,7 +5,7 @@ import { initializeDashboard, runHeaderAction, switchView } from "./dashboard.js
 import { onWatchedJobFinished } from "./jobWatch.js";
 import { bindRouter } from "./router.js";
 import { elements, state } from "./state.js";
-import { applyAuditLogFilters, auditOperationOptions, clearAuditLogFilters, closeAuditPickers, getAuditVisibleCollections, goToNextAuditLogPage, goToPreviousAuditLogPage, openAuditLogForCollection, refreshAuditLog, renderAuditCollectionPickerList, renderAuditFilterControls, renderAuditOperationPickerList, setAuditCollectionFilterValues, setAuditOperationFilterValues, toggleAuditPicker } from "./views/audit.js";
+import { applyAuditLogFilters, auditOperationOptions, auditStatusOptions, clearAuditLogFilters, closeAuditPickers, getAuditVisibleCollections, goToNextAuditLogPage, goToPreviousAuditLogPage, openAuditLogForCollection, refreshAuditLog, renderAuditAccessKeyPickerList, renderAuditCollectionPickerList, renderAuditFilterControls, renderAuditOperationPickerList, setAuditAccessKeyFilterValues, setAuditCollectionFilterValues, setAuditOperationFilterValues, setAuditStatusFilterValues, toggleAuditPicker } from "./views/audit.js";
 import { chatSettingsModelOptions } from "./views/chatSettings.js";
 import { loadCollections } from "./views/collections.js";
 import { bindDocumentsTabEvents } from "./views/documents.js";
@@ -19,6 +19,33 @@ import { changeJobsStatusFilter, closeJobDetail, getVisibleSelectableJobIds, goT
 import { runPlayground, setPlaygroundMode } from "./views/playground.js";
 import { bindLocalModelsEvents } from "./views/localModels.js";
 import { bindEmbeddingServicesEvents } from "./views/services.js";
+
+/** Wires one audit checkbox picker (open, search, All, Clear, each checkbox); every change reloads the log from the first page. */
+function bindAuditFilterPicker({ toggle, panel, search, all, clear, list, datasetKey, attribute, allValues, setValues, renderList }) {
+    const apply = () => {
+        renderAuditFilterControls();
+        if (state.currentView === "audit") void applyAuditLogFilters();
+    };
+    toggle?.addEventListener("click", () => toggleAuditPicker(panel, toggle));
+    search?.addEventListener("input", () => renderList?.());
+    all?.addEventListener("click", () => {
+        setValues(allValues());
+        apply();
+    });
+    clear?.addEventListener("click", () => {
+        setValues([]);
+        apply();
+    });
+    list?.addEventListener("change", (event) => {
+        const target = event.target;
+        if (!(target instanceof HTMLInputElement) || target.type !== "checkbox" || !target.dataset[datasetKey]) return;
+        setValues([...list.querySelectorAll(`input[type="checkbox"][${attribute}]`)]
+            .filter((checkbox) => checkbox.checked)
+            .map((checkbox) => checkbox.dataset[datasetKey] || "")
+            .filter(Boolean));
+        apply();
+    });
+}
 
 export function bindEvents() {
     elements.authLoginForm?.addEventListener("submit", (event) => {
@@ -162,6 +189,31 @@ export function bindEvents() {
             if (state.currentView === "audit") void applyAuditLogFilters();
         });
     }
+    bindAuditFilterPicker({
+        toggle: elements.auditAccessKeyToggle,
+        panel: elements.auditAccessKeyPanel,
+        search: elements.auditAccessKeySearch,
+        all: elements.auditAccessKeyAll,
+        clear: elements.auditAccessKeyClear,
+        list: elements.auditAccessKeyList,
+        datasetKey: "auditAccessKey",
+        attribute: "data-audit-access-key",
+        // "All" means no filter: ticking every key would hide the rows that have no key.
+        allValues: () => [],
+        setValues: setAuditAccessKeyFilterValues,
+        renderList: renderAuditAccessKeyPickerList,
+    });
+    bindAuditFilterPicker({
+        toggle: elements.auditStatusToggle,
+        panel: elements.auditStatusPanel,
+        all: elements.auditStatusAll,
+        clear: elements.auditStatusClear,
+        list: elements.auditStatusList,
+        datasetKey: "auditStatus",
+        attribute: "data-audit-status",
+        allValues: () => auditStatusOptions().map((option) => option.value),
+        setValues: setAuditStatusFilterValues,
+    });
     if (elements.auditClearFilters) {
         elements.auditClearFilters.addEventListener("click", () => {
             clearAuditLogFilters();
@@ -272,9 +324,9 @@ export function bindEvents() {
     });
     document.addEventListener("click", (event) => {
         if (!(event.target instanceof Element)) return;
-        const insideCollection = Boolean(elements.auditCollectionPicker?.contains(event.target));
-        const insideOperation = Boolean(elements.auditOperationPicker?.contains(event.target));
-        if (!insideCollection && !insideOperation) {
+        const insidePicker = [elements.auditCollectionPicker, elements.auditOperationPicker, elements.auditAccessKeyPicker, elements.auditStatusPicker]
+            .some((picker) => picker?.contains(event.target));
+        if (!insidePicker) {
             closeAuditPickers();
         }
     });

@@ -801,7 +801,7 @@ paths:
         Send only what changed. null sets a setting back to its default (an optional setting: empty). The
         values are validated as a whole (every key known, every value in range, chunkOverlap smaller than
         chunkSize); either every change is saved or none. The audit log records settings_update with
-        details.changedSettings.
+        details.changedSettings and details.changes (from and to; secrets are never written).
       security:
         - AdminSessionCookie: []
       parameters:
@@ -2463,6 +2463,45 @@ paths:
                       type: string
         "401":
           $ref: "#/components/responses/ApiError"
+  /v1/admin/audit-log/access-keys:
+    get:
+      tags: [Admin Audit]
+      operationId: listAuditLogAccessKeys
+      summary: List the access keys that appear in the tenant's audit log (for filters), deleted ones included
+      security:
+        - AdminSessionCookie: []
+      parameters:
+        - $ref: "#/components/parameters/XTenantId"
+      responses:
+        "200":
+          description: Access keys seen in the audit log, sorted by name
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/CacheControlNoStore"
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [accessKeys]
+                properties:
+                  accessKeys:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, name, collectionId, deleted]
+                      properties:
+                        id:
+                          type: string
+                        name:
+                          type: [string, "null"]
+                          description: The key's name now; for a deleted key the last name the log recorded.
+                        collectionId:
+                          type: [string, "null"]
+                          description: Null once the key is deleted.
+                        deleted:
+                          type: boolean
+        "401":
+          $ref: "#/components/responses/ApiError"
   /v1/admin/audit-log:
     get:
       tags: [Admin Audit]
@@ -2492,6 +2531,27 @@ paths:
             type: array
             items:
               type: string
+          style: form
+          explode: true
+        - name: accessKeyId
+          in: query
+          required: false
+          description: Exact access key filter (the key a public request used). Repeat the parameter to match any selected key. A key of another tenant matches nothing (no error). `GET /v1/admin/audit-log/access-keys` lists the keys to choose from.
+          schema:
+            type: array
+            items:
+              type: string
+          style: form
+          explode: true
+        - name: status
+          in: query
+          required: false
+          description: Exact status filter. Repeat the parameter to match any selected status. An unknown status is 400 `INVALID_REQUEST_BODY`.
+          schema:
+            type: array
+            items:
+              type: string
+              enum: [started, succeeded, failed, rejected, skipped, cancelled]
           style: form
           explode: true
         - name: limit
@@ -5568,6 +5628,8 @@ components:
             - logRetentionDays
             - folderScanIntervalMinutes
             - checkForUpdates
+            - auditQuestionText
+            - auditClientDetails
         label:
           type: string
         description:
@@ -5606,7 +5668,7 @@ components:
       properties:
         id:
           type: string
-          enum: [apps, load, uploads, collections, answers, housekeeping]
+          enum: [apps, load, uploads, collections, answers, housekeeping, audit]
         title:
           type: string
         description:
@@ -6393,6 +6455,12 @@ components:
           type: [string, "null"]
         latencyMs:
           type: [integer, "null"]
+        accessKeyId:
+          type: [string, "null"]
+          description: The collection access key a public request used (absent for panel requests). Such rows have no userId; details.accessKeyName and details.origin say more. Set only for a valid key; an unknown token's 8-hex SHA-256 fingerprint is in details.keyFingerprint (never the token). details.userFromHeader is true when a public row's userId was only claimed by the caller's x-user-id header (no key, no session).
+        clientIp:
+          type: [string, "null"]
+          description: The client's address (follows RAG_TRUST_PROXY). Always written for admin requests, refusals (access_denied) and sign-ins; for public /v1/rag requests only with the setting auditClientDetails.
         details:
           type: [object, "null"]
           additionalProperties: true

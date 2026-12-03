@@ -278,6 +278,8 @@ function configureApp(app: Express): void {
   // createApp always sets it.
   const adminAuth = deps.adminAuth!;
   const adminShellPath = path.join(ADMIN_DIR, "index.html");
+  // Which proxies' X-Forwarded-For names the client (RAG_TRUST_PROXY; off by default): audit log and login lockout.
+  app.set("trust proxy", runtimeConfig.trustProxy ?? false);
 
   app.use((req, res, next) => {
     res.locals.requestContext = createRequestContext(req);
@@ -286,9 +288,10 @@ function configureApp(app: Express): void {
     next();
   });
   // Access keys and CORS of the public RAG API: before the request log, the body parser and the rate limiter.
-  app.use("/v1/rag", createRagAccessMiddleware({ registry: deps.registry, runtimeConfig, adminAuth }));
+  app.use("/v1/rag", createRagAccessMiddleware({ registry: deps.registry, runtimeConfig, adminAuth, logEvent }));
 
-  app.use(createOperationalHttpLogger(logEvent));
+  // Read on every row: the setting applies at once.
+  app.use(createOperationalHttpLogger(logEvent, { recordPublicClientDetails: () => runtimeConfig.auditClientDetails === true }));
   app.use(express.json({ limit: "1mb" }));
   app.use(createRateLimitMiddleware({
     limiter: deps.rateLimiter ?? createInMemoryRequestRateLimiter(rateLimitSettingsOf(runtimeConfig)),

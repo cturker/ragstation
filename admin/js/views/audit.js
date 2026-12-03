@@ -45,13 +45,73 @@ const AUDIT_OPERATION_LABELS = {
     delete: "Delete collection",
     job: "Job detail",
     job_cancel: "Cancel index job",
+    access_denied: "Refused request",
+    login_succeeded: "Sign-in",
+    login_failed: "Failed sign-in",
+    login_locked: "Sign-in locked",
+    logout: "Sign-out",
 };
+
+/** A readable name for an operation; the same in the filter and in the table. */
+function auditOperationLabel(value) {
+    return AUDIT_OPERATION_LABELS[value] ?? capitalizeWord(String(value).replace(/_/g, " "));
+}
+
+/** The statuses a log row can have (OPERATIONAL_LOG_STATUSES on the server). */
+const AUDIT_STATUSES = ["started", "succeeded", "failed", "rejected", "skipped", "cancelled"];
+
+export function auditStatusOptions() {
+    return AUDIT_STATUSES.map((value) => ({ value, label: capitalizeWord(value) }));
+}
+
+export function normalizeAuditStatusValues(values = []) {
+    return normalizeAuditSelectionValues(values, AUDIT_STATUSES);
+}
+
+/** The access keys seen in this tenant's log (GET /v1/admin/audit-log/access-keys); deleted ones are marked. */
+export function auditAccessKeyOptions() {
+    const options = state.auditAccessKeys.map((key) => {
+        const name = key.name || key.id;
+        const collection = key.collectionId ? (collectionNameById(key.collectionId) || key.collectionId) : null;
+        return {
+            value: key.id,
+            label: key.deleted ? `${name} (deleted)` : name,
+            detail: [key.name ? key.id : null, collection].filter(Boolean).join(" · "),
+        };
+    });
+    // A selected key that the list no longer has stays selected, shown by its id.
+    const listed = new Set(options.map((option) => option.value));
+    (Array.isArray(state.auditLogAccessKeyFilter) ? state.auditLogAccessKeyFilter : []).forEach((id) => {
+        if (id && !listed.has(id)) {
+            listed.add(id);
+            options.push({ value: id, label: `${id} (unknown)`, detail: "" });
+        }
+    });
+    return options;
+}
+
+export function normalizeAuditAccessKeyValues(values = []) {
+    // Ids are kept even when the list does not have them (yet, or any more).
+    const list = Array.isArray(values) ? values : values ? [values] : [];
+    return [...new Set(list.flatMap((value) => String(value).split(",")).map((value) => value.trim()).filter(Boolean))];
+}
+
+export async function loadAuditAccessKeys() {
+    try {
+        const data = await apiRequest(`${API.admin}/audit-log/access-keys`);
+        state.auditAccessKeys = Array.isArray(data?.accessKeys) ? data.accessKeys : [];
+        state.auditAccessKeysError = null;
+    } catch (error) {
+        state.auditAccessKeysError = normalizeError(error);
+    }
+    renderAuditFilterControls();
+}
 
 /** The operations in this tenant's log (GET /v1/admin/audit-log/operations), with readable labels. */
 export function auditOperationOptions() {
     return state.auditOperations.map((value) => ({
         value,
-        label: AUDIT_OPERATION_LABELS[value] ?? capitalizeWord(String(value).replace(/_/g, " ")),
+        label: auditOperationLabel(value),
     }));
 }
 
@@ -85,6 +145,58 @@ export function setAuditCollectionFilterValues(values) {
 
 export function setAuditOperationFilterValues(values) {
     state.auditLogOperationFilter = normalizeAuditOperationValues(values);
+}
+
+export function getAuditAccessKeyFilterValues() {
+    return normalizeAuditAccessKeyValues(state.auditLogAccessKeyFilter);
+}
+
+export function getAuditStatusFilterValues() {
+    return normalizeAuditStatusValues(state.auditLogStatusFilter);
+}
+
+export function setAuditAccessKeyFilterValues(values) {
+    state.auditLogAccessKeyFilter = normalizeAuditAccessKeyValues(values);
+}
+
+export function setAuditStatusFilterValues(values) {
+    state.auditLogStatusFilter = normalizeAuditStatusValues(values);
+}
+
+function hasAuditFilters() {
+    return getAuditCollectionFilterValues().length > 0
+        || getAuditOperationFilterValues().length > 0
+        || getAuditAccessKeyFilterValues().length > 0
+        || getAuditStatusFilterValues().length > 0;
+}
+
+export function getAuditAccessKeySummaryText() {
+    // No selection means no filter: every row, also those without a key (panel, refused requests).
+    const selectedCount = getAuditAccessKeyFilterValues().length;
+    if (selectedCount === 0) return "All access keys";
+    return `${selectedCount} access key${selectedCount === 1 ? "" : "s"} selected`;
+}
+
+export function getAuditAccessKeyDetailText() {
+    const selectedCount = getAuditAccessKeyFilterValues().length;
+    const total = auditAccessKeyOptions().length;
+    if (state.auditAccessKeysError && total === 0) return "Could not load access keys";
+    if (selectedCount === 0) {
+        return `No filter · ${total} access key${total === 1 ? "" : "s"} in the log`;
+    }
+    return `${selectedCount} of ${total} selected`;
+}
+
+export function getAuditStatusSummaryText() {
+    const selectedCount = getAuditStatusFilterValues().length;
+    if (selectedCount === 0 || selectedCount === AUDIT_STATUSES.length) return "All statuses";
+    return `${selectedCount} status${selectedCount === 1 ? "" : "es"} selected`;
+}
+
+export function getAuditStatusDetailText() {
+    const selectedCount = getAuditStatusFilterValues().length;
+    if (selectedCount === 0 || selectedCount === AUDIT_STATUSES.length) return "Select one or more statuses";
+    return `${selectedCount} of ${AUDIT_STATUSES.length} selected`;
 }
 
 export function getAuditCollectionSummaryText() {
@@ -213,7 +325,90 @@ export function renderAuditOperationPickerList() {
     });
 }
 
+export function renderAuditAccessKeyPickerList() {
+    if (!elements.auditAccessKeyList) return;
+    clearNode(elements.auditAccessKeyList);
+
+    const search = (elements.auditAccessKeySearch?.value || "").trim().toLowerCase();
+    const selectedValues = new Set(getAuditAccessKeyFilterValues());
+    const keys = auditAccessKeyOptions().filter((option) => {
+        if (!search) return true;
+        return [option.label, option.value, option.detail]
+            .filter(Boolean)
+            .some((value) => String(value).toLowerCase().includes(search));
+    });
+
+    if (elements.auditAccessKeyMeta) {
+        elements.auditAccessKeyMeta.textContent = `${keys.length} access key${keys.length === 1 ? "" : "s"} match this search.`;
+    }
+
+    if (keys.length === 0) {
+        elements.auditAccessKeyList.appendChild(createEl(
+            "div",
+            "rounded-xl border border-dashed border-slate-200 bg-slate-50 px-3 py-4 text-sm text-slate-500",
+            state.auditAccessKeysError && state.auditAccessKeys.length === 0
+                ? "Could not load access keys"
+                : state.auditAccessKeys.length === 0 ? "No access key appears in the log yet." : "No access keys match this search.",
+        ));
+        return;
+    }
+
+    keys.forEach((option) => {
+        const row = createEl("label", "flex cursor-pointer items-center gap-3 rounded-xl border border-slate-200 bg-white px-3 py-3 shadow-sm transition-colors hover:bg-slate-50");
+        const checkbox = createEl("input", "h-4 w-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500");
+        checkbox.type = "checkbox";
+        checkbox.value = option.value;
+        checkbox.checked = selectedValues.has(option.value);
+        checkbox.dataset.auditAccessKey = option.value;
+        const content = createEl("div", "min-w-0 flex-1");
+        content.appendChild(createEl("div", "break-all-words text-sm font-semibold text-slate-800", option.label));
+        if (option.detail) {
+            content.appendChild(createEl("div", "mt-1 break-all font-mono text-xs text-slate-500", option.detail));
+        }
+        row.appendChild(checkbox);
+        row.appendChild(content);
+        elements.auditAccessKeyList.appendChild(row);
+    });
+}
+
+export function renderAuditStatusPickerList() {
+    if (!elements.auditStatusList) return;
+    clearNode(elements.auditStatusList);
+
+    const selectedValues = new Set(getAuditStatusFilterValues());
+    const statuses = auditStatusOptions();
+    if (elements.auditStatusMeta) {
+        elements.auditStatusMeta.textContent = `${statuses.length} statuses.`;
+    }
+
+    statuses.forEach((option) => {
+        const row = createEl("label", "flex cursor-pointer items-center gap-3 rounded-xl border border-slate-200 bg-white px-3 py-3 shadow-sm transition-colors hover:bg-slate-50");
+        const checkbox = createEl("input", "h-4 w-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500");
+        checkbox.type = "checkbox";
+        checkbox.value = option.value;
+        checkbox.checked = selectedValues.has(option.value);
+        checkbox.dataset.auditStatus = option.value;
+        const content = createEl("div", "min-w-0 flex-1");
+        content.appendChild(createBadge(option.value, getStatusColor(getAuditStatusTone(option.value))));
+        row.appendChild(checkbox);
+        row.appendChild(content);
+        elements.auditStatusList.appendChild(row);
+    });
+}
+
 export function renderAuditFilterControls() {
+    if (elements.auditAccessKeySummary) {
+        elements.auditAccessKeySummary.textContent = getAuditAccessKeySummaryText();
+    }
+    if (elements.auditAccessKeyDetail) {
+        elements.auditAccessKeyDetail.textContent = getAuditAccessKeyDetailText();
+    }
+    if (elements.auditStatusSummary) {
+        elements.auditStatusSummary.textContent = getAuditStatusSummaryText();
+    }
+    if (elements.auditStatusDetail) {
+        elements.auditStatusDetail.textContent = getAuditStatusDetailText();
+    }
     if (elements.auditCollectionSummary) {
         elements.auditCollectionSummary.textContent = getAuditCollectionSummaryText();
     }
@@ -229,6 +424,8 @@ export function renderAuditFilterControls() {
 
     renderAuditCollectionPickerList();
     renderAuditOperationPickerList();
+    renderAuditAccessKeyPickerList();
+    renderAuditStatusPickerList();
     updateAuditLogControls();
 }
 
@@ -244,14 +441,23 @@ export function closeAuditPicker(panelElement, triggerElement) {
     triggerElement.setAttribute("aria-expanded", "false");
 }
 
+/** Every filter picker: its panel and the button that opens it. */
+function auditPickerPairs() {
+    return [
+        [elements.auditCollectionPanel, elements.auditCollectionToggle],
+        [elements.auditOperationPanel, elements.auditOperationToggle],
+        [elements.auditAccessKeyPanel, elements.auditAccessKeyToggle],
+        [elements.auditStatusPanel, elements.auditStatusToggle],
+    ];
+}
+
 export function toggleAuditPicker(panelElement, triggerElement) {
     if (!panelElement || !triggerElement) return;
     if (panelElement.classList.contains("hidden")) {
-        if (panelElement === elements.auditCollectionPanel) {
-            closeAuditPicker(elements.auditOperationPanel, elements.auditOperationToggle);
-        } else if (panelElement === elements.auditOperationPanel) {
-            closeAuditPicker(elements.auditCollectionPanel, elements.auditCollectionToggle);
-        }
+        // One picker open at a time.
+        auditPickerPairs().forEach(([panel, toggle]) => {
+            if (panel !== panelElement) closeAuditPicker(panel, toggle);
+        });
         openAuditPicker(panelElement, triggerElement);
     } else {
         closeAuditPicker(panelElement, triggerElement);
@@ -259,8 +465,7 @@ export function toggleAuditPicker(panelElement, triggerElement) {
 }
 
 export function closeAuditPickers() {
-    closeAuditPicker(elements.auditCollectionPanel, elements.auditCollectionToggle);
-    closeAuditPicker(elements.auditOperationPanel, elements.auditOperationToggle);
+    auditPickerPairs().forEach(([panel, toggle]) => closeAuditPicker(panel, toggle));
 }
 
 export function syncAuditLogFilterInputs() {
@@ -291,6 +496,68 @@ export function formatAuditCorrelation(record) {
     if (record?.jobId) parts.push(`Job ${shortId(record.jobId)}`);
     if (record?.physicalCollection) parts.push(`Index ${shortId(record.physicalCollection)}`);
     return parts.length > 0 ? parts.join(", ") : "-";
+}
+
+function auditText(value) {
+    return typeof value === "string" && value.trim() ? value : null;
+}
+
+function auditNumber(value) {
+    return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
+/** Who sent the request: the access key, the signed-in user, or an unknown caller. Values come from clients, so only text is set. */
+export function formatAuditSource(record) {
+    const details = isRecord(record?.details) ? record.details : {};
+    const origin = auditText(details.origin);
+    const clientIp = auditText(record?.clientIp);
+    if (record?.accessKeyId) {
+        return {
+            title: auditText(details.accessKeyName) || record.accessKeyId,
+            lines: [origin, clientIp].filter(Boolean),
+        };
+    }
+    if (record?.userId) {
+        // On public rows the name may come from the caller's x-user-id header: nobody checked it.
+        return { title: record.userId, lines: [clientIp].filter(Boolean), unverified: details.userFromHeader === true };
+    }
+    if (record?.operation === "access_denied") {
+        const fingerprint = auditText(details.keyFingerprint);
+        return {
+            title: "Unknown caller",
+            lines: [fingerprint ? `key …${fingerprint}` : null, origin, clientIp].filter(Boolean),
+        };
+    }
+    return { title: null, lines: [] };
+}
+
+function formatAuditDuration(ms) {
+    return ms >= 1000 ? `${(ms / 1000).toFixed(1)} s` : `${Math.round(ms)} ms`;
+}
+
+/** One line for a query/retrieve row: the sources, whether it was answered, the time and the tokens. */
+export function createAuditSummary(record) {
+    const details = isRecord(record?.details) ? record.details : {};
+    const items = [];
+    if (record?.operation === "query" && typeof details.answered === "boolean") {
+        items.push(details.answered
+            ? createBadge("Answered", getStatusColor("succeeded"))
+            : createBadge("No answer", getStatusColor("warn")));
+    }
+    if (record?.operation === "query" || record?.operation === "retrieve") {
+        const sources = auditNumber(details.sourceCount);
+        if (sources !== null) items.push(createEl("span", "", `${sources} source${sources === 1 ? "" : "s"}`));
+        const totalMs = auditNumber(isRecord(details.timings) ? details.timings.totalMs : null);
+        if (totalMs !== null) items.push(createEl("span", "", formatAuditDuration(totalMs)));
+        const tokens = auditNumber(isRecord(details.tokens) ? details.tokens.total : null);
+        if (tokens !== null) items.push(createEl("span", "", `${tokens} tokens`));
+    }
+    const suppressed = auditNumber(details.suppressed);
+    if (suppressed !== null && suppressed > 0) items.push(createEl("span", "italic", `+${suppressed} similar left out`));
+    if (items.length === 0) return null;
+    const line = createEl("div", "mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-500");
+    items.forEach((item) => line.appendChild(item));
+    return line;
 }
 
 export function createAuditDetailsBlock(details) {
@@ -324,8 +591,24 @@ export function createAuditLogRow(record) {
     cells.push(collectionCell);
 
     const operationCell = createEl("td", "px-4 py-4 align-top");
-    operationCell.appendChild(createBadge(record?.operation || "unknown", "bg-slate-100 text-slate-700"));
+    const operationName = record?.operation || "unknown";
+    const operationBadge = createBadge(auditOperationLabel(operationName), "bg-slate-100 text-slate-700");
+    operationBadge.title = operationName;
+    operationCell.appendChild(operationBadge);
     cells.push(operationCell);
+
+    const source = formatAuditSource(record);
+    const sourceCell = createEl("td", "px-4 py-4 align-top");
+    if (source.title) {
+        const titleLine = createEl("div", "flex flex-wrap items-center gap-2");
+        titleLine.appendChild(createEl("span", "break-all-words font-medium text-slate-700", source.title));
+        if (source.unverified) titleLine.appendChild(createBadge("unverified", getStatusColor("warn")));
+        sourceCell.appendChild(titleLine);
+        source.lines.forEach((line) => sourceCell.appendChild(createEl("div", "mt-1 break-all-words text-xs text-slate-500", line)));
+    } else {
+        sourceCell.appendChild(createEl("span", "text-xs text-slate-500", "-"));
+    }
+    cells.push(sourceCell);
 
     const statusCell = createEl("td", "px-4 py-4 align-top");
     statusCell.appendChild(createBadge(record?.status || "unknown", getStatusColor(getAuditStatusTone(record?.status))));
@@ -341,6 +624,8 @@ export function createAuditLogRow(record) {
 
     const messageCell = createEl("td", "px-4 py-4 align-top text-xs text-slate-700");
     messageCell.appendChild(createEl("div", `break-all-words ${isError ? "font-semibold text-rose-700" : "text-slate-700"}`, record?.message || "-"));
+    const summary = createAuditSummary(record);
+    if (summary) messageCell.appendChild(summary);
     cells.push(messageCell);
 
     const detailsCell = createEl("td", "px-4 py-4 align-top");
@@ -371,8 +656,7 @@ export function updateAuditLogControls() {
     }
 
     if (elements.auditClearFilters) {
-        const hasFilters = getAuditCollectionFilterValues().length > 0 || getAuditOperationFilterValues().length > 0;
-        elements.auditClearFilters.disabled = state.isLoading.auditLog || !hasFilters;
+        elements.auditClearFilters.disabled = state.isLoading.auditLog || !hasAuditFilters();
     }
 
     if (elements.auditRefreshList) {
@@ -381,7 +665,7 @@ export function updateAuditLogControls() {
 }
 
 export function getAuditLogEmptyMessage() {
-    if (getAuditCollectionFilterValues().length > 0 || getAuditOperationFilterValues().length > 0) {
+    if (hasAuditFilters()) {
         return "No audit log entries found for the current filters.";
     }
     return "No audit log entries have been recorded since this deployment.";
@@ -397,7 +681,7 @@ export function renderAuditLogTable() {
     if (state.isLoading.auditLog) {
         const row = createEl("tr");
         const cell = createEl("td", "px-4 py-8 text-center text-sm text-slate-500", "Loading audit log...");
-        cell.colSpan = 8;
+        cell.colSpan = 9;
         row.appendChild(cell);
         elements.auditLogTableBody.appendChild(row);
         return;
@@ -406,7 +690,7 @@ export function renderAuditLogTable() {
     if (state.auditLogError && state.auditLog.length === 0) {
         const row = createEl("tr");
         const cell = createEl("td", "px-4 py-4");
-        cell.colSpan = 8;
+        cell.colSpan = 9;
         renderApiErrorContent(cell, state.auditLogError, "Could not load the audit log", { onRetry: () => refreshAuditLog() });
         row.appendChild(cell);
         elements.auditLogTableBody.appendChild(row);
@@ -416,7 +700,7 @@ export function renderAuditLogTable() {
     if (state.auditLogError) {
         const row = createEl("tr");
         const cell = createEl("td", "px-4 py-4");
-        cell.colSpan = 8;
+        cell.colSpan = 9;
         renderApiErrorContent(cell, state.auditLogError, "Could not refresh the audit log", { onRetry: () => refreshAuditLog() });
         row.appendChild(cell);
         elements.auditLogTableBody.appendChild(row);
@@ -425,7 +709,7 @@ export function renderAuditLogTable() {
     if (!state.auditLog || state.auditLog.length === 0) {
         const row = createEl("tr");
         const cell = createEl("td", "px-4 py-8 text-center text-sm text-slate-500 italic", getAuditLogEmptyMessage());
-        cell.colSpan = 8;
+        cell.colSpan = 9;
         row.appendChild(cell);
         elements.auditLogTableBody.appendChild(row);
         return;
@@ -458,6 +742,8 @@ export async function loadAuditLog(options = {}) {
             cursor: state.auditLogCursor || undefined,
             collectionIds: getAuditCollectionFilterValues(),
             operations: getAuditOperationFilterValues(),
+            accessKeyIds: getAuditAccessKeyFilterValues(),
+            statuses: getAuditStatusFilterValues(),
         }));
 
         if (token !== loadTokens.auditLog) return;
@@ -484,6 +770,8 @@ export async function applyAuditLogFilters() {
 export async function clearAuditLogFilters() {
     setAuditCollectionFilterValues([]);
     setAuditOperationFilterValues([]);
+    setAuditAccessKeyFilterValues([]);
+    setAuditStatusFilterValues([]);
     syncAuditLogFilterInputs();
     await loadAuditLog({ cursor: null, resetHistory: true });
 }
@@ -505,6 +793,8 @@ export async function openAuditLogForCollection(collectionId) {
     if (!(await requestCloseInspector())) return;
     setAuditCollectionFilterValues([collectionId]);
     setAuditOperationFilterValues([]);
+    setAuditAccessKeyFilterValues([]);
+    setAuditStatusFilterValues([]);
     state.auditLogCursor = null;
     state.auditLogCursorStack = [];
     syncAuditLogFilterInputs();

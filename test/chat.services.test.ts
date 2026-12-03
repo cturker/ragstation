@@ -19,7 +19,7 @@ import { createAdminAuthService } from "../src/http/adminAuth.js";
 import { openTestAdminAuth } from "./helpers/testAdminAuth.js";
 import { seedAdminUsers, TEST_PASSWORD } from "./helpers/authSession.js";
 import type { AdminRole } from "../src/admin/users.js";
-import { getHttpOperationTarget } from "../src/observability/logger.js";
+import { getHttpOperationTarget, type OperationalLogEvent } from "../src/observability/logger.js";
 import { RagQueryError, toChatGenerationError } from "../src/rag.js";
 
 const tenantA = { tenantId: "tenant-a", userId: "alice", requestId: "r1" };
@@ -246,9 +246,11 @@ describe("chat services API", () => {
   let server: Server | undefined;
   let baseUrl = "";
   let bodies: string[] = [];
+  let logs: OperationalLogEvent[] = [];
 
   afterEach(async () => {
     bodies = [];
+    logs = [];
     if (server) {
       server.closeAllConnections?.();
       await new Promise<void>((resolve) => server!.close(() => resolve()));
@@ -298,6 +300,7 @@ describe("chat services API", () => {
       registry,
       adminAuth: options.users ? createAdminAuthService({ users: registry }) : openTestAdminAuth(),
       jobRunner: { start: () => {}, abort: () => false, drain: async () => {}, shutdown: async () => {} } as any,
+      logEvent: (event) => { logs.push(event); },
       ragHandlers: {
         resolveReadableCollection: async (req: any) =>
           registry.getVisibleCollection({ tenantId: "default", userId: "u", requestId: "r" }, req.params.collectionId),
@@ -477,6 +480,42 @@ describe("chat services API", () => {
     assert.equal(reset.body.settings.source, "none");
     assert.equal((await call("DELETE", `/v1/admin/chat-services/${id}`)).status, 204);
     assert.equal(bodies.some((text) => text.includes(SECRET)), false);
+  });
+
+  it("audit rows carry the old and new values of a service update and of the chat choice, never a key", async () => {
+    await start();
+    const id = (await call("POST", "/v1/admin/chat-services", { name: "Ollama", baseUrl: "http://ollama.test/v1", apiKey: SECRET })).body.service.id;
+    const other = (await call("POST", "/v1/admin/chat-services", { name: "Other", baseUrl: "http://other.test/v1" })).body.service.id;
+    const NEW_SECRET = "sk-chat-new-secret-789";
+
+    await call("PATCH", `/v1/admin/chat-services/${id}`, { name: "Ollama 2", baseUrl: "http://ollama2.test/v1", maxParallelRequests: 3, apiKey: NEW_SECRET });
+    await call("PATCH", `/v1/admin/chat-services/${id}`, { apiKey: null });
+    await call("PATCH", `/v1/admin/chat-services/${id}`, { name: "Ollama 2" });
+    await call("PUT", "/v1/admin/chat-settings", { serviceId: id, model: "llama3" });
+    await call("PUT", "/v1/admin/chat-settings", { serviceId: other, model: "gemma3:4b" });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    const updates = logs.filter((event) => event.operation === "chat_service_update" && event.status === "succeeded");
+    assert.equal(updates.length, 3);
+    assert.deepEqual(updates[0]!.details?.changedFields, ["displayName", "baseUrl", "maxParallelRequests", "apiKey"]);
+    assert.deepEqual(updates[0]!.details?.changes, {
+      displayName: { from: "Ollama", to: "Ollama 2" },
+      baseUrl: { from: "http://ollama.test/v1", to: "http://ollama2.test/v1" },
+      maxParallelRequests: { from: 1, to: 3 },
+      apiKey: "changed",
+    });
+    assert.deepEqual(updates[1]!.details?.changes, { apiKey: "removed" });
+    assert.deepEqual(updates[2]!.details?.changedFields, [], "an unchanged name is not a change");
+
+    const choices = logs.filter((event) => event.operation === "chat_settings_update" && event.status === "succeeded");
+    assert.deepEqual(choices.map((event) => [event.details?.from, event.details?.to]), [
+      [null, { serviceId: id, model: "llama3" }],
+      [{ serviceId: id, model: "llama3" }, { serviceId: other, model: "gemma3:4b" }],
+    ]);
+
+    const written = JSON.stringify(logs);
+    assert.equal(written.includes(SECRET), false);
+    assert.equal(written.includes(NEW_SECRET), false);
   });
 
   it("saves a choice while the service is down, with a warning", async () => {

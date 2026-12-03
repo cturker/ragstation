@@ -10,6 +10,7 @@ import { chatServiceConnection, resolveChatTarget } from "../chatServices.js";
 import type { CollectionRegistry } from "../collections/types.js";
 import type { ResolvedConfig } from "../config.js";
 import { describeChatReadiness } from "../readiness.js";
+import { auditValue } from "../observability/auditChanges.js";
 import { HttpError } from "./errors.js";
 import type { RequestContext } from "./requestContext.js";
 import { registerServiceConnectionRoutes, type ServiceKind } from "./serviceRoutes.js";
@@ -190,7 +191,17 @@ export function registerChatRoutes(
         warnings.push(`Saved, but ${name} does not list its models, so ${parsed.data.model} could not be verified.`);
       }
 
+      const before = await registry.getChatSettings(context);
       await registry.setChatSettings(context, { serviceId: parsed.data.serviceId, model: parsed.data.model });
+      // null: answers were off before.
+      res.locals.auditDetails = {
+        changedFields: [
+          ...(before?.serviceId !== parsed.data.serviceId ? ["serviceId"] : []),
+          ...(before?.model !== parsed.data.model ? ["model"] : []),
+        ],
+        from: before ? { serviceId: before.serviceId, model: auditValue(before.model) } : null,
+        to: { serviceId: parsed.data.serviceId, model: auditValue(parsed.data.model) },
+      };
       res.json({
         settings: (await describeSettings(context)).settings,
         warnings,
@@ -252,6 +263,8 @@ export function registerChatRoutes(
       } else {
         await registry.setChatSystemPrompt(context, text);
       }
+      // That it changed, never the text.
+      res.locals.auditDetails = { changedFields: ["systemPrompt"], changes: { systemPrompt: "changed" } };
       res.json(await describeSystemPrompt(context));
     } catch (error) {
       next(error);

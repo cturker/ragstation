@@ -18,6 +18,7 @@ There is no config file. Every setting has a default, so a fresh server runs wit
 | `RAG_EMBEDDING_BUILTIN_THREADS` | `0` | CPU threads of the built-in model; `0` = automatic |
 | `RAG_SAMPLE_COLLECTION` | `true` | `false` skips the "Sample documents" collection on the very first start |
 | `RAG_SOURCE_FOLDERS_DIR` | empty | Root of the server folders a collection can read instead of uploads (folder sources). Empty = the feature is off. Only admins choose a subfolder, and only inside this root; it is read, never written |
+| `RAG_TRUST_PROXY` | empty | Behind a reverse proxy: which proxies' `X-Forwarded-For` names the client. Empty = off (the address is the one that connects). A number = that many proxies in front (`1`); otherwise a comma-separated list of `loopback`, `linklocal`, `uniquelocal`, addresses or CIDR ranges. `true` and `/0` ranges are refused, and a wrong value stops the server. See [Behind a reverse proxy](#behind-a-reverse-proxy) |
 
 Docker-only variables, read by `docker-compose.yml`: `BACKEND_HOST_PORT` (default `3010`), `CHROMA_HOST_PORT` (default `8000`) and `RAG_SOURCE_FOLDERS_HOST_DIR` (default `./source-folders`, the host folder mounted as the root of the server folders).
 
@@ -29,6 +30,10 @@ Where `.env` is read:
 - **Without Docker**: `npm run dev`, `npm start`, `npm run index` and `npm run admin:reset-password` read a `.env` in the project folder (`--env-file-if-exists=.env`, Node 22.9 or newer). Without a `.env` file the defaults are used.
 
 `RAG_EMBEDDING_BUILTIN_THREADS` sets how many CPU threads the built-in model uses for one inference call (onnxruntime intra-op threads). `0` means automatic (values up to 256 are accepted, a higher one stops the server): half of the available CPUs, at least 1 and at most 8 (6 on a 12-thread machine). In a container the CPU limit counts (cgroup v2 `cpu.max` or cgroup v1 `cpu.cfs_quota_us`/`cpu.cfs_period_us`, so `--cpus 2` gives 1 thread); without a limit, or on Windows and macOS, it is the machine's CPU count. Without a limit onnxruntime uses every core, which competes with the HTTP thread, the document parsing worker and Chroma. A number above 0 is used as given; it is read when the model starts, so a change needs a restart. The effective value is shown as `threads` in `GET /v1/admin/runtime` and as `builtinThreads` in `GET /v1/admin/server-info`. It has no effect on external (`openai-compatible`) embedding services.
+
+### Behind a reverse proxy
+
+Behind a proxy (nginx, Caddy, Cloudflare, HTTPS with a domain) every request comes from the proxy's address. Set `RAG_TRUST_PROXY` so the server reads the real client address from `X-Forwarded-For`; it is used for the audit log's `clientIp` and for the [sign-in lockout](./admin_auth.md#sign-in-throttling). Without it, the audit log shows the proxy's address, and the lockout counts every user as the same client. Set it only when a proxy really is in front: otherwise a client could claim any address. Name the proxies as exactly as you can (their number, or their addresses); `true` and ranges that match everything (`/0`) are refused. `docker-compose.yml` passes it on from `.env`.
 
 ### Server folders (folder sources)
 
@@ -61,6 +66,8 @@ API: `GET /v1/admin/settings` and `PUT /v1/admin/settings`, see [admin_api_endpo
 | Housekeeping | Keep log entries (`logRetentionDays`) | empty | 1 to 3650; older operational and audit log entries are deleted daily. Empty = keep all |
 | Housekeeping | Folder check interval (`folderScanIntervalMinutes`) | 5 minutes | 0 to 1440; 0 = never (re-index by hand). How often collections that read a server folder are checked for changed files and re-indexed ([how](./operations.md#index-lifecycle-and-cleanup)); has no effect while `RAG_SOURCE_FOLDERS_DIR` is not set |
 | Housekeeping | Check for new versions (`checkForUpdates`) | **on** | Admins see in the panel when a newer RAGStation release is available. The admin's browser asks GitHub's public releases API (once per page load); the server sends nothing. Off: the panel does not ask |
+| Audit log | Keep questions (`auditQuestionText`) | **off** | On: the audit log keeps the question of each query and retrieve (apps, websites and the Playground), the first 500 characters. Questions can contain personal data (GDPR / KVKK). Answers are never kept |
+| Audit log | Keep users' addresses and browsers (`auditClientDetails`) | **off** | On: the audit log keeps the IP address and the user agent (first 200 characters) of each request from apps and websites. Personal data. Refused requests, sign-ins and admin actions always keep the address (see [Behind a reverse proxy](#behind-a-reverse-proxy)) |
 
 The "New collections" values are only what a new collection starts with; each collection keeps its own (change it in the collection's settings). The "Answers" values apply to every chat service. A stored value that is no longer valid (for example after an upgrade changed a range) is ignored with a log line and its default is used.
 

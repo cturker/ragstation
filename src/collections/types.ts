@@ -440,11 +440,26 @@ export type AuditLogRecord = {
   message?: string;
   details?: Record<string, unknown>;
   latencyMs?: number;
+  /** The collection access key a public request used. */
+  accessKeyId?: string;
+  /** The client's address: admin requests always; public ones only with the setting auditClientDetails. */
+  clientIp?: string;
+};
+
+/** An access key that appears in the audit log (it may have been deleted since). */
+export type AuditAccessKey = {
+  id: string;
+  /** The key's name now, or the last name the log recorded for a deleted key; null if neither is known. */
+  name: string | null;
+  collectionId: string | null;
+  deleted: boolean;
 };
 
 export type ListAuditLogInput = {
   collectionId?: string[];
   operation?: string[];
+  accessKeyId?: string[];
+  status?: string[];
   limit?: number;
   cursor?: string | null;
 };
@@ -557,6 +572,8 @@ export interface CollectionRegistry extends Partial<LocalModelStore> {
   listAuditLog?(context: RequestContext, filters?: ListAuditLogInput): Promise<ListAuditLogResult>;
   /** The distinct operation names in the tenant's audit log, for filters. */
   listAuditOperations?(context: RequestContext): Promise<string[]>;
+  /** The access keys in the tenant's audit log, for filters: the current name, else the last logged one (deleted keys). */
+  listAuditAccessKeys?(context: RequestContext): Promise<AuditAccessKey[]>;
   deleteJob(context: RequestContext, jobId: string): Promise<void>;
   deleteJobs(context: RequestContext, jobIds: string[]): Promise<void>;
   getActiveJobForCollection(context: RequestContext, collectionId: string): Promise<IndexJob | null>;

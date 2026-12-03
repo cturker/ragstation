@@ -59,7 +59,9 @@ It prints a new random password once and signs that user out. Change it after si
 
 10 failed sign-ins for one client and username block that pair for 15 minutes: `429 RATE_LIMIT_EXCEEDED` with `Retry-After`. Parallel attempts count too.
 
-Known limit: the client is told apart by its IP address. Behind a reverse proxy (HTTPS, a domain) every request comes from the proxy's address, so 10 wrong passwords for a name from anywhere block that name for everyone for 15 minutes. Until this is handled, keep admin names that are hard to guess (not `admin`), and limit who can reach `/admin` at the proxy if you can. An unknown username takes as long to answer as a wrong password (so names cannot be probed by timing), and password hashing is asynchronous, so a sign-in does not block other requests.
+Known limit: the client is told apart by its IP address. Behind a reverse proxy (HTTPS, a domain) every request comes from the proxy's address, so 10 wrong passwords for a name from anywhere block that name for everyone for 15 minutes. Set [`RAG_TRUST_PROXY`](./configuration.md#behind-a-reverse-proxy) in `.env` so the server reads each client's own address from `X-Forwarded-For`; the lockout then counts per real client. Without it (or if the proxy does not pass the header), keep admin names that are hard to guess (not `admin`), and limit who can reach `/admin` at the proxy if you can. An unknown username takes as long to answer as a wrong password (so names cannot be probed by timing), and password hashing is asynchronous, so a sign-in does not block other requests.
+
+Sign-ins are in the audit log: `login_succeeded`, `login_failed`, `login_locked` (status `rejected`, 429) and `logout`, each with the user name that was tried (lower case, at most 64 characters), the client address and the browser's user agent; the password is never recorded. A flood of failed sign-ins is written once a minute per name and address (the next row says how many were left out); details: [admin_api_endpoints.md](./admin_api_endpoints.md#get-v1adminaudit-log).
 
 ## Session flow (for API clients)
 

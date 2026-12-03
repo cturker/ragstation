@@ -2,9 +2,11 @@ import type { NextFunction, Request, Response } from "express";
 import type { ResolvedConfig } from "../config.js";
 import { sendErrorResponse } from "./errors.js";
 import type { RequestContext } from "./requestContext.js";
+import { createAuditThrottle, takeLayered } from "../observability/auditThrottle.js";
 import {
   emitOperationalLog,
   getHttpOperationTarget,
+  requestSourceFields,
   type OperationalLogSink,
 } from "../observability/logger.js";
 
@@ -144,6 +146,8 @@ export function createRateLimitMiddleware(input: {
   runtimeConfig: ResolvedConfig;
   logEvent?: OperationalLogSink;
 }): (req: Request, res: Response, next: NextFunction) => void {
+  // A client hammering past its limit: one audit row per bucket a minute (300 overall), the rest counted.
+  const auditThrottle = createAuditThrottle();
   return (req, res, next) => {
     const target = getRateLimitTarget(req, res);
     if (!target) {
@@ -177,21 +181,40 @@ export function createRateLimitMiddleware(input: {
     res.locals.collectionId = target.collectionId;
     res.locals.errorCode = "RATE_LIMIT_EXCEEDED";
 
-    emitOperationalLog(input.logEvent, {
-      requestId: context?.requestId,
-      tenantId: context?.tenantId,
-      userId: context?.userId,
-      collectionId: target.collectionId,
-      operation: target.operation,
-      status: "rejected",
-      errorCode: "RATE_LIMIT_EXCEEDED",
-      details: {
-        key: decision.key,
-        limit: decision.limit,
-        resetAt: decision.resetAt,
-        retryAfterMs: decision.retryAfterMs,
-      },
-    });
+    // The bucket once a minute, its address 20 times (a rotated x-user-id is a new bucket), everyone 300 times.
+    const { emit, suppressed } = takeLayered(auditThrottle, [
+      [decision.key, 1],
+      [`addr:${context?.client?.ip ?? ""}`, 20],
+      ["*", 300],
+    ]);
+    const rateLimitDetails = {
+      rateLimitKey: decision.key,
+      limit: decision.limit,
+      resetAt: decision.resetAt,
+      retryAfterMs: decision.retryAfterMs,
+      ...(suppressed > 0 ? { suppressed } : {}),
+    };
+    if (getHttpOperationTarget(req)) {
+      // The request log writes this request's one row (status rejected, RATE_LIMIT_EXCEEDED); it gets the details.
+      if (emit) res.locals.auditDetails = rateLimitDetails;
+      else res.locals.skipAudit = true;
+    } else if (emit) {
+      // A key's list or readiness request: the request log has no row for it, so this is the row.
+      const source = requestSourceFields(context, req.path, {
+        recordPublicClientDetails: () => input.runtimeConfig.auditClientDetails === true,
+      });
+      emitOperationalLog(input.logEvent, {
+        requestId: context?.requestId,
+        tenantId: context?.tenantId,
+        userId: source.userId,
+        accessKeyId: source.accessKeyId,
+        collectionId: target.collectionId,
+        operation: target.operation,
+        status: "rejected",
+        errorCode: "RATE_LIMIT_EXCEEDED",
+        details: { method: req.method, path: req.path, statusCode: 429, ...source.details, ...rateLimitDetails },
+      });
+    }
 
     sendErrorResponse(res, {
       statusCode: 429,

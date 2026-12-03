@@ -1,6 +1,10 @@
+import { createHash } from "node:crypto";
 import type { NextFunction, Request, Response } from "express";
+import { DEFAULT_TENANT_ID } from "../admin/users.js";
 import type { AccessKey, CollectionRegistry } from "../collections/types.js";
 import type { ResolvedConfig } from "../config.js";
+import { auditSafeText, createAuditThrottle, takeLayered } from "../observability/auditThrottle.js";
+import { emitOperationalLog, type OperationalLogSink } from "../observability/logger.js";
 import type { AdminAuthService } from "./adminAuth.js";
 import { HttpError } from "./errors.js";
 import type { RequestContext } from "./requestContext.js";
@@ -71,10 +75,59 @@ export function createRagAccessMiddleware(deps: {
   registry?: CollectionRegistry;
   runtimeConfig: ResolvedConfig;
   adminAuth?: AdminAuthService;
+  /** Refused requests become `access_denied` audit rows (at most one a minute per reason, website and caller). */
+  logEvent?: OperationalLogSink;
   now?: () => number;
 }): (req: Request, res: Response, next: NextFunction) => void {
   const now = deps.now ?? Date.now;
   const lastTouched = new Map<string, number>();
+  const deniedThrottle = createAuditThrottle({ now });
+
+  /**
+   * The audit row of a refused request. It names the caller by what is safe to keep: a valid key's id, else a short
+   * fingerprint of the token sent (never the token), else the address. The tenant is the key's, or the server's
+   * organisation, never the x-tenant-id header (which would let a caller hide its attempts in another tenant).
+   */
+  const logDenied = (req: Request, res: Response, error: HttpError, caller: { keyId?: string; tenantId?: string; token?: string }) => {
+    if (!deps.logEvent) return;
+    const context = res.locals.requestContext as RequestContext | undefined;
+    const origin = context?.client?.origin;
+    const clientIp = context?.client?.ip;
+    const keyFingerprint = caller.keyId || caller.token === undefined
+      ? undefined
+      : createHash("sha256").update(caller.token).digest("hex").slice(0, 8);
+    const callerKey = caller.keyId ?? (keyFingerprint ? `fp:${keyFingerprint}` : `ip:${clientIp ?? ""}`);
+    // This caller once a minute; its address 20 times and everyone 300 times a minute, whatever they rotate.
+    const { emit, suppressed } = takeLayered(deniedThrottle, [
+      [[error.code, origin ?? "", callerKey].join("|"), 1],
+      [`addr:${clientIp ?? ""}`, 20],
+      ["*", 300],
+    ]);
+    if (!emit) return;
+    // The collection asked for comes from the caller's path: a column only for a valid key's own tenant (so a
+    // stranger cannot put rows into a collection's log), otherwise just a detail.
+    const pathMatch = /^\/collections\/([^/]+)/.exec(req.path);
+    const requestedCollection = pathMatch ? auditSafeText(safeDecode(pathMatch[1]!), 200) : undefined;
+    emitOperationalLog(deps.logEvent, {
+      requestId: context?.requestId,
+      tenantId: caller.tenantId ?? DEFAULT_TENANT_ID,
+      collectionId: caller.keyId ? requestedCollection : undefined,
+      operation: "access_denied",
+      status: "rejected",
+      errorCode: error.code,
+      accessKeyId: caller.keyId,
+      clientIp,
+      details: {
+        method: req.method,
+        path: auditSafeText(req.originalUrl.split("?")[0]!, 300),
+        statusCode: error.statusCode,
+        ...(origin ? { origin: auditSafeText(origin, 200) } : {}),
+        ...(!caller.keyId && requestedCollection ? { requestedCollection } : {}),
+        ...(keyFingerprint ? { keyFingerprint } : {}),
+        ...(suppressed > 0 ? { suppressed } : {}),
+      },
+    });
+  };
 
   const touch = (keyId: string): void => {
     const nowMs = now();
@@ -84,6 +137,8 @@ export function createRagAccessMiddleware(deps: {
   };
 
   return async (req, res, next) => {
+    // Who the refused caller was, for the audit row (filled in as the checks learn it).
+    const caller: { keyId?: string; tenantId?: string; token?: string } = {};
     try {
       const origin = readHeader(req.headers.origin);
       const foreignOrigin = origin !== undefined
@@ -112,7 +167,12 @@ export function createRagAccessMiddleware(deps: {
         // An access key error is readable by the page that caused it: it says why, and reveals nothing.
         if (origin !== undefined && foreignOrigin) allowOrigin(res, origin);
         const match = /^Bearer\s+(\S+)\s*$/i.exec(authorization);
+        caller.token = match?.[1] ?? authorization;
         const key = match && deps.registry ? await deps.registry.findAccessKeyBySecret(match[1]!) : null;
+        if (key) {
+          caller.keyId = key.id;
+          caller.tenantId = key.tenantId;
+        }
         if (!key) {
           throw new HttpError(401, "ACCESS_KEY_INVALID", match
             ? "The access key is not valid (it may have been deleted)."
@@ -134,7 +194,7 @@ export function createRagAccessMiddleware(deps: {
           ...context,
           tenantId: key.tenantId,
           userId: "access-key",
-          accessKey: { id: key.id, collectionId: key.collectionId, maxRequestsPerMinute },
+          accessKey: { id: key.id, name: key.name, collectionId: key.collectionId, maxRequestsPerMinute },
         } satisfies RequestContext;
         touch(key.id);
 
@@ -163,10 +223,11 @@ export function createRagAccessMiddleware(deps: {
           throw new HttpError(401, "ACCESS_KEY_REQUIRED",
             "This server needs a collection access key: send 'Authorization: Bearer <access key>'.");
         }
-        res.locals.requestContext = { ...context, tenantId: session.tenantId, userId: session.username } satisfies RequestContext;
+        res.locals.requestContext = { ...context, tenantId: session.tenantId, userId: session.username, signedIn: true } satisfies RequestContext;
       }
       next();
     } catch (error) {
+      if (error instanceof HttpError) logDenied(req, res, error, caller);
       next(error);
     }
   };

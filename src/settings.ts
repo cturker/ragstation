@@ -39,16 +39,17 @@ export const SETTING_GROUPS = [
   { id: "collections", title: "New collections", description: "The values a new collection starts with; each collection can change its own." },
   { id: "answers", title: "Answers", description: "Model parameters of answer generation (query). Empty: the chat service's model decides." },
   { id: "housekeeping", title: "Housekeeping", description: "How long old indexes and log entries are kept, and whether the panel looks for new versions." },
+  { id: "audit", title: "Audit log", description: "What the audit log keeps about the people who use your apps. Both are personal data (GDPR / KVKK): turn them on only with a reason, and set how long log entries are kept (Housekeeping > Keep log entries)." },
 ] as const;
 
 export type SettingGroupId = (typeof SETTING_GROUPS)[number]["id"];
 
-/** A public address: empty, or http(s) without query, fragment or user (code samples call it). */
+/** A public address: empty, or http(s) without query, fragment, user or password (code samples call it). */
 function isEmptyOrHttpBaseUrl(value: string): boolean {
   if (value === "") return true;
   try {
     const url = new URL(value);
-    return (url.protocol === "http:" || url.protocol === "https:") && !url.search && !url.hash && !url.username;
+    return (url.protocol === "http:" || url.protocol === "https:") && !url.search && !url.hash && !url.username && !url.password;
   } catch {
     return false;
   }
@@ -170,6 +171,18 @@ export const SETTING_DEFINITIONS: readonly SettingDefinition[] = [
     key: "checkForUpdates", group: "housekeeping", type: "boolean",
     label: "Check for new versions",
     description: "Admins see in the panel when a newer RAGStation release is available. The admin's browser asks GitHub's public releases API; the server sends nothing.",
+    schema: z.boolean(),
+  },
+  {
+    key: "auditQuestionText", group: "audit", type: "boolean",
+    label: "Keep questions",
+    description: "The audit log keeps the question of each query and retrieve (apps, websites and the Playground; the first 500 characters). Shows what users ask; questions can contain personal data. Answers are never kept.",
+    schema: z.boolean(),
+  },
+  {
+    key: "auditClientDetails", group: "audit", type: "boolean",
+    label: "Keep users' addresses and browsers",
+    description: "The audit log keeps the IP address and user agent (the first 200 characters) of each request from apps and websites. Helps to find misuse; both are personal data. Refused requests and admin actions always keep the address.",
     schema: z.boolean(),
   },
 ];
@@ -301,6 +314,8 @@ export function applySettings(runtimeConfig: ResolvedConfig, values: SettingValu
   runtimeConfig.logRetentionDays = values.logRetentionDays;
   runtimeConfig.folderScanIntervalMinutes = values.folderScanIntervalMinutes;
   runtimeConfig.checkForUpdates = values.checkForUpdates;
+  runtimeConfig.auditQuestionText = values.auditQuestionText;
+  runtimeConfig.auditClientDetails = values.auditClientDetails;
 }
 
 /** Reads the stored settings and applies them (the server and the CLI at start). */

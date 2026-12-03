@@ -800,6 +800,9 @@ describe("v1 admin and rag api endpoints", () => {
       assert.equal(queryLog.physicalCollection, activePhysicalCollection);
       assert.equal(queryLog.status, "succeeded");
       assert.equal(typeof queryLog.latencyMs, "number");
+      for (const requestId of ["retrieve-log-test", "query-log-test"]) {
+        assert.equal(operationalLogs.filter((event) => event.requestId === requestId).length, 1, `one row per request: ${requestId}`);
+      }
     } finally {
       resolveReadableCollectionOverride = undefined;
     }
@@ -1038,7 +1041,7 @@ describe("v1 admin and rag api endpoints", () => {
         const patchResponse = await fetch(`${auditApp.baseUrl}/v1/admin/collections/${auditCollection.id}`, {
           method: "PATCH",
           headers: jsonHeaders,
-          body: JSON.stringify({ retrievalK: 6, displayName: "Audit Collection" }),
+          body: JSON.stringify({ retrievalK: 6, displayName: "Audit Collection", description: "d".repeat(300) }),
         });
         assert.equal(patchResponse.status, 200);
         await patchResponse.text();
@@ -1062,8 +1065,14 @@ describe("v1 admin and rag api endpoints", () => {
         const changeHistoryBody = await changeHistory.json() as any;
         assert.deepEqual(changeHistoryBody.auditLog.map((entry: any) => entry.operation), ["job_cancel", "collection_update"]);
         assert.equal(changeHistoryBody.auditLog[0].jobId, cancelJob.id);
-        // Only the settings that changed are named (displayName was sent unchanged), never their values.
-        assert.deepEqual(changeHistoryBody.auditLog[1].details.changedFields, ["retrievalK"]);
+        // Only the settings that changed are named (displayName was sent unchanged), with old and new values; free
+        // text (the description) is only "changed".
+        assert.deepEqual(changeHistoryBody.auditLog[1].details.changedFields, ["description", "retrievalK"]);
+        assert.deepEqual(changeHistoryBody.auditLog[1].details.changes, {
+          retrievalK: { from: 4, to: 6 },
+          description: "changed",
+        });
+        assert.equal(JSON.stringify(changeHistoryBody.auditLog[1]).includes("dddd"), false);
 
         const auditResponse =await fetch(`${auditApp.baseUrl}/v1/admin/audit-log?collectionId=${encodeURIComponent(auditCollection.id)}&limit=2`);
         const auditBody = await auditResponse.json() as any;
@@ -1273,7 +1282,9 @@ describe("v1 admin and rag api endpoints", () => {
         && event.status === "rejected"
         && event.errorCode === "RATE_LIMIT_EXCEEDED"
         && event.collectionId === "rate-limit-col"
+        && event.details?.rateLimitKey !== undefined
       )));
+      assert.equal(rateLimitLogs.filter((event) => event.operation === "query").length, 1, "one row per refused request");
     } finally {
       await stopServer(started.server);
     }

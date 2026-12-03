@@ -26,6 +26,7 @@ import { createAdminAuthService } from "../src/http/adminAuth.js";
 import { openTestAdminAuth } from "./helpers/testAdminAuth.js";
 import { seedAdminUsers, TEST_PASSWORD } from "./helpers/authSession.js";
 import type { AdminRole } from "../src/admin/users.js";
+import type { OperationalLogEvent } from "../src/observability/logger.js";
 
 const tenantA = { tenantId: "tenant-a", userId: "admin", requestId: "r1" };
 const tenantB = { tenantId: "tenant-b", userId: "admin", requestId: "r2" };
@@ -276,8 +277,10 @@ describe("embedding services API", () => {
   let server: Server | undefined;
   let baseUrl = "";
   const bodies: string[] = [];
+  let logs: OperationalLogEvent[] = [];
 
   afterEach(async () => {
+    logs = [];
     if (server) {
       server.closeAllConnections?.();
       await new Promise<void>((resolve) => server!.close(() => resolve()));
@@ -301,6 +304,7 @@ describe("embedding services API", () => {
       runtimeConfig,
       registry,
       adminAuth: options.users ? createAdminAuthService({ users: registry }) : openTestAdminAuth(),
+      logEvent: (event) => { logs.push(event); },
       ragHandlers: options.ragHandlers,
       jobRunner: { start: () => {}, abort: () => false, drain: async () => {}, shutdown: async () => {} } as any,
       healthChecks: {
@@ -397,6 +401,32 @@ describe("embedding services API", () => {
 
     assert.equal(bodies.some((text) => text.includes(SECRET)), false, "no response ever contains the key");
     assert.equal(bodies.some((text) => /"apiKey"\s*:/.test(text)), false, "no response has an apiKey field");
+  });
+
+  it("audit rows carry the old and new values of a service update, never a key", async () => {
+    await start();
+    const created = await call("POST", "/v1/admin/embedding-services", { name: "OpenAI", baseUrl: "https://api.openai.test/v1", apiKey: SECRET });
+    const id = created.body.service.id;
+    const NEW_SECRET = "sk-embedding-new-secret-789";
+
+    await call("PATCH", `/v1/admin/embedding-services/${id}`, { name: "OpenAI cloud", baseUrl: "https://api2.openai.test/v1", maxParallelRequests: 4, apiKey: NEW_SECRET });
+    await call("PATCH", `/v1/admin/embedding-services/${id}`, { apiKey: null });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    const updates = logs.filter((event) => event.operation === "embedding_service_update" && event.status === "succeeded");
+    assert.equal(updates.length, 2);
+    assert.deepEqual(updates[0]!.details?.changedFields, ["displayName", "baseUrl", "maxParallelRequests", "apiKey"]);
+    assert.deepEqual(updates[0]!.details?.changes, {
+      displayName: { from: "OpenAI", to: "OpenAI cloud" },
+      baseUrl: { from: "https://api.openai.test/v1", to: "https://api2.openai.test/v1" },
+      maxParallelRequests: { from: 1, to: 4 },
+      apiKey: "changed",
+    });
+    assert.deepEqual(updates[1]!.details?.changes, { apiKey: "removed" });
+
+    const written = JSON.stringify(logs);
+    assert.equal(written.includes(SECRET), false);
+    assert.equal(written.includes(NEW_SECRET), false);
   });
 
   it("validates and returns maxParallelRequests (1-64, default 1)", async () => {

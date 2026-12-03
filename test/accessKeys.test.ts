@@ -102,6 +102,8 @@ describe("the public RAG API with access keys", () => {
   let registry: SqliteRegistry | undefined;
   let baseUrl = "";
   let logs: OperationalLogEvent[] = [];
+  /** A test's own retrieve (the default answers at once). */
+  let retrieveOverride: ((options: any) => Promise<any>) | undefined;
 
   afterEach(async () => {
     if (server) {
@@ -112,6 +114,7 @@ describe("the public RAG API with access keys", () => {
     registry?.close?.();
     registry = undefined;
     logs = [];
+    retrieveOverride = undefined;
   });
 
   async function start(options: { overrides?: Partial<ResolvedConfig>; adminAuth?: boolean } = {}) {
@@ -134,7 +137,9 @@ describe("the public RAG API with access keys", () => {
       ragHandlers: {
         resolveReadableCollection: async (req) =>
           requireVisibleRagCollection(reg, req.res!.locals.requestContext as RequestContext, req.params.collectionId as string),
-        retrieveSources: async () => ({ distanceScoreThreshold: 1, sources: [{ content: "Answer text", sourcePath: "data/collections/x/a.md", distanceScore: 0.2 }] }),
+        retrieveSources: async (question, options) => retrieveOverride
+          ? retrieveOverride(options)
+          : ({ distanceScoreThreshold: 1, sources: [{ content: "Answer text", sourcePath: "data/collections/x/a.md", distanceScore: 0.2 }] }),
         answerQuestion: async () => ({
           answer: "Written answer",
           embeddingProvider: "builtin",
@@ -274,6 +279,228 @@ describe("the public RAG API with access keys", () => {
     assert.equal(own2.body.activeVersion, "v1");
   });
 
+  it("audit rows name the key and its website; admin rows the client address, which follows RAG_TRUST_PROXY", async () => {
+    const { registry: reg } = await start({ overrides: { trustProxy: 1 } });
+    const { own, bearer, key } = await seed(reg);
+    const forwarded = { "x-forwarded-for": "203.0.113.7" };
+    const retrieve = await call("POST", `/v1/rag/collections/${own.id}/retrieve`, {
+      body: { question: "q" },
+      headers: { ...bearer, origin: SITE, "user-agent": "ShopBot/1.0", ...forwarded },
+    });
+    assert.equal(retrieve.status, 200);
+    const row = logs.find((event) => event.operation === "retrieve" && event.details?.method === "POST");
+    assert.equal(row?.accessKeyId, key.id);
+    assert.equal(row?.userId, undefined, "a key request has no user: the key says who it was");
+    assert.equal(row?.details?.accessKeyName, "Shop");
+    assert.equal(row?.details?.origin, SITE);
+    assert.equal(row?.clientIp, undefined, "an end user's address is kept only with auditClientDetails");
+    assert.equal(row?.details?.userAgent, undefined);
+    assert.equal(JSON.stringify(row).includes(key.key), false, "never the secret");
+    assert.equal(row?.details?.path, `/v1/rag/collections/${own.id}/retrieve`, "the full path");
+
+    const created = await call("POST", `/v1/admin/collections/${own.id}/access-keys`, {
+      body: { name: "App" },
+      headers: { "x-tenant-id": "tenant-a", ...forwarded },
+    });
+    assert.equal(created.status, 201);
+    assert.equal(logs.find((event) => event.operation === "access_key_create")?.clientIp, "203.0.113.7");
+
+    // The audit log API filters by key and status; the retrieve row above was stored too.
+    await reg.appendOperationalLog!({ tenantId: "tenant-a", operation: "query", status: "succeeded", accessKeyId: key.id });
+    await reg.appendOperationalLog!({ tenantId: "tenant-a", operation: "query", status: "failed", accessKeyId: key.id });
+    await reg.appendOperationalLog!({ tenantId: "tenant-a", operation: "query", status: "succeeded", accessKeyId: "ak_other" });
+    const admin = { "x-tenant-id": "tenant-a" };
+    const filtered = await call("GET", `/v1/admin/audit-log?accessKeyId=${key.id}&status=succeeded`, { headers: admin });
+    assert.equal(filtered.status, 200);
+    assert.deepEqual(filtered.body.auditLog.map((entry: any) => [entry.operation, entry.accessKeyId, entry.status]), [
+      ["query", key.id, "succeeded"],
+      ["retrieve", key.id, "succeeded"],
+    ]);
+    assert.equal(filtered.body.auditLog[1].details.accessKeyName, "Shop");
+    // The keys seen in the log, for the panel's filter: current names, and the logged name of a deleted key.
+    await reg.appendOperationalLog!({ tenantId: "tenant-a", operation: "query", status: "succeeded", accessKeyId: "ak_gone", details: { accessKeyName: "Old bot" } });
+    await reg.appendOperationalLog!({ tenantId: "tenant-b", operation: "query", status: "succeeded", accessKeyId: "ak_foreign" });
+    const keys = await call("GET", "/v1/admin/audit-log/access-keys", { headers: admin });
+    assert.equal(keys.status, 200);
+    assert.deepEqual(keys.body.accessKeys.map((entry: any) => [entry.id, entry.name, entry.deleted]), [
+      ["ak_other", null, true],
+      ["ak_gone", "Old bot", true],
+      [key.id, "Shop", false],
+    ]);
+    const badStatus = await call("GET", "/v1/admin/audit-log?status=ok", { headers: admin });
+    assert.equal(badStatus.status, 400);
+    assert.equal(badStatus.body.code, "INVALID_REQUEST_BODY");
+  });
+
+  it("the audit settings add the question and the end user's address and agent, applied at once", async () => {
+    const { registry: reg, runtimeConfig } = await start();
+    const { own, bearer } = await seed(reg);
+    const ask = (question: string) => call("POST", `/v1/rag/collections/${own.id}/retrieve`, {
+      body: { question },
+      headers: { ...bearer, "user-agent": "ShopBot/1.0" },
+    });
+    await ask("first question");
+    runtimeConfig.auditQuestionText = true;
+    runtimeConfig.auditClientDetails = true;
+    await ask(`second ${"x".repeat(600)}`);
+    const rows = logs.filter((event) => event.operation === "retrieve");
+    assert.deepEqual([rows[0]!.details?.question, rows[0]!.clientIp, rows[0]!.details?.userAgent], [undefined, undefined, undefined]);
+    assert.equal(String(rows[1]!.details?.question).length, 500);
+    assert.ok(String(rows[1]!.details?.question).startsWith("second "));
+    assert.ok(rows[1]!.clientIp);
+    assert.equal(rows[1]!.details?.userAgent, "ShopBot/1.0");
+  });
+
+  it("without RAG_TRUST_PROXY a forwarded address is ignored", async () => {
+    const { registry: reg } = await start();
+    const { own } = await seed(reg);
+    await call("POST", `/v1/admin/collections/${own.id}/access-keys`, {
+      body: { name: "App" },
+      headers: { "x-tenant-id": "tenant-a", "x-forwarded-for": "203.0.113.7" },
+    });
+    const created = logs.find((event) => event.operation === "access_key_create");
+    const clientIp = created?.clientIp;
+    assert.ok(clientIp && clientIp !== "203.0.113.7" && clientIp.endsWith("127.0.0.1"), JSON.stringify(created));
+  });
+
+  it("refused requests leave one access_denied row per reason, website and caller a minute, never the token", async () => {
+    const { registry: reg } = await start();
+    const { own, other, bearer, key } = await seed(reg);
+    const denied = () => logs.filter((event) => event.operation === "access_denied");
+    const wrongToken = "rsk_wrong_token_value";
+
+    for (let i = 0; i < 100; i++) {
+      const response = await call("POST", `/v1/rag/collections/${own.id}/retrieve`, {
+        body: { question: "q" },
+        headers: { authorization: `Bearer ${wrongToken}`, "x-tenant-id": "tenant-b" },
+      });
+      assert.equal(response.status, 401);
+    }
+    assert.equal(denied().length, 1, "a flood is one row a minute");
+    const invalid = denied()[0]!;
+    assert.deepEqual([invalid.status, invalid.errorCode, invalid.tenantId], ["rejected", "ACCESS_KEY_INVALID", "default"],
+      "the tenant is never the caller's x-tenant-id");
+    assert.match(String(invalid.details?.keyFingerprint), /^[0-9a-f]{8}$/);
+    assert.equal(JSON.stringify(invalid).includes(wrongToken), false);
+    assert.ok(invalid.clientIp, "a refusal keeps the address");
+
+    await call("POST", `/v1/rag/collections/${own.id}/retrieve`, { body: { question: "q" }, headers: { ...bearer, origin: "https://evil.example.com" } });
+    await call("POST", `/v1/rag/collections/${other.id}/retrieve`, { body: { question: "q" }, headers: bearer });
+    await call("POST", `/v1/rag/collections/${own.id}/retrieve`, { body: { question: "q" }, headers: { origin: "https://evil.example.com" } });
+    await call("OPTIONS", `/v1/rag/collections/${own.id}/retrieve`, { headers: { origin: SITE, "access-control-request-headers": "authorization" } });
+    assert.deepEqual(denied().slice(1).map((event) => [event.errorCode, event.accessKeyId, event.tenantId, event.details?.origin]), [
+      ["ACCESS_KEY_ORIGIN_NOT_ALLOWED", key.id, "tenant-a", "https://evil.example.com"],
+      ["COLLECTION_NOT_FOUND", key.id, "tenant-a", undefined],
+      ["ACCESS_KEY_REQUIRED", undefined, "default", "https://evil.example.com"],
+    ], "a preflight is not a refusal");
+    for (const event of denied()) assert.equal(JSON.stringify(event).includes(key.key), false);
+  });
+
+  it("sign-ins, wrong passwords, lockouts and sign-outs are audit rows without passwords", async () => {
+    await start({ adminAuth: true });
+    const login = (password: string) => call("POST", "/v1/admin/auth/login", { body: { username: "Admin", password } });
+    const ok = await login(TEST_PASSWORD);
+    assert.equal(ok.status, 200);
+    const cookie = (ok.headers.get("set-cookie") ?? "").split(";")[0]!;
+    await call("POST", "/v1/admin/auth/logout", { headers: { cookie } });
+
+    for (let i = 0; i < 12; i++) await login("wrong password 123");
+    const rows = logs.filter((event) => event.operation.startsWith("login") || event.operation === "logout");
+    assert.deepEqual(rows.map((event) => [event.operation, event.status, event.userId, event.tenantId]), [
+      ["login_succeeded", "succeeded", "admin", "tenant-a"],
+      ["logout", "succeeded", "admin", "tenant-a"],
+      ["login_failed", "failed", "admin", "default"],
+      ["login_locked", "rejected", "admin", "default"],
+    ], "repeated failures and lockouts are one row a minute each");
+    assert.equal(rows[3]!.errorCode, "RATE_LIMIT_EXCEEDED");
+    for (const row of rows) {
+      assert.ok(row.clientIp);
+      assert.equal(JSON.stringify(row).includes("wrong password"), false);
+      assert.equal(JSON.stringify(row).includes(TEST_PASSWORD), false);
+    }
+  });
+
+  it("rotating tokens still hits the address limit: at most 20 refusal rows a minute from one address", async () => {
+    const { registry: reg } = await start();
+    const { own } = await seed(reg);
+    for (let i = 0; i < 50; i++) {
+      await call("POST", `/v1/rag/collections/${own.id}/retrieve`, { body: { question: "q" }, headers: { authorization: `Bearer rsk_rotating_${i}` } });
+    }
+    const denied = logs.filter((event) => event.operation === "access_denied");
+    assert.equal(denied.length, 20);
+    assert.equal(denied[0]!.collectionId, undefined, "an unknown caller's path is a detail, not the collection's log");
+    assert.equal(denied[0]!.details?.requestedCollection, own.id);
+  });
+
+  it("sign-out without a session leaves no row; names are kept without control characters", async () => {
+    await start({ adminAuth: true });
+    await call("POST", "/v1/admin/auth/logout");
+    await call("POST", "/v1/admin/auth/login", { body: { username: "Evil\nName\u0000", password: "wrong password 123" } });
+    const rows = logs.filter((event) => event.operation.startsWith("login") || event.operation === "logout");
+    assert.deepEqual(rows.map((event) => [event.operation, event.userId]), [["login_failed", "evil?name?"]]);
+  });
+
+  it("a client that goes away leaves one 499 row with what was known by then", async () => {
+    const { registry: reg } = await start();
+    const { own, bearer } = await seed(reg);
+    let started!: () => void;
+    const running = new Promise<void>((resolve) => { started = resolve; });
+    retrieveOverride = (options) => new Promise((_resolve, reject) => {
+      options.audit.k = 5;
+      started();
+      options.abortSignal.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
+    });
+    const client = new AbortController();
+    const pending = fetch(`${baseUrl}/v1/rag/collections/${own.id}/retrieve`, {
+      method: "POST",
+      headers: { ...bearer, "content-type": "application/json" },
+      body: JSON.stringify({ question: "q" }),
+      signal: client.signal,
+    }).catch(() => null);
+    await running;
+    client.abort();
+    await pending;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    const rows = logs.filter((event) => event.operation === "retrieve");
+    assert.equal(rows.length, 1);
+    assert.deepEqual([rows[0]!.status, rows[0]!.errorCode, rows[0]!.details?.statusCode, rows[0]!.details?.cause, rows[0]!.details?.k],
+      ["failed", "CLIENT_CLOSED_REQUEST", 499, "client_closed", 5]);
+  });
+
+  it("a client past its limit: one rejected row a minute, the next one counts the rest", async () => {
+    const { registry: reg } = await start();
+    const { own, bearer } = await seed(reg, { maxRequestsPerMinute: 1 });
+    for (let i = 0; i < 5; i++) {
+      await call("POST", `/v1/rag/collections/${own.id}/retrieve`, { body: { question: "q" }, headers: bearer });
+    }
+    const rows = logs.filter((event) => event.operation === "retrieve");
+    assert.deepEqual(rows.map((event) => [event.status, event.errorCode ?? null]), [
+      ["succeeded", null],
+      ["rejected", "RATE_LIMIT_EXCEEDED"],
+    ], "4 refusals, one row");
+    assert.equal(rows[1]!.message?.startsWith("Rate limit exceeded"), true);
+    assert.equal(rows[1]!.accessKeyId !== undefined, true);
+  });
+
+  it("an admin request refused for want of a session names no user and no claimed tenant", async () => {
+    await start({ adminAuth: true });
+    const response = await call("POST", "/v1/admin/collections", {
+      body: { displayName: "x" },
+      headers: { "x-tenant-id": "tenant-b", "x-user-id": "someone-else" },
+    });
+    assert.equal(response.status, 401);
+    const row = logs.find((event) => event.operation === "collection_create");
+    assert.deepEqual([row?.status, row?.userId, row?.tenantId], ["failed", undefined, "default"]);
+
+    // Anyone can send these: from one address at most 20 rows a minute.
+    for (let i = 0; i < 40; i++) {
+      await call("POST", "/v1/admin/collections", { body: { displayName: "x" }, headers: { "x-user-id": "u".repeat(5000) } });
+    }
+    const refused = logs.filter((event) => event.operation === "collection_create");
+    assert.equal(refused.length, 20);
+    assert.ok(refused.every((event) => event.userId === undefined));
+  });
+
   it("a deleted key stops working at once and lastUsedAt records use", async () => {
     const { registry: reg } = await start();
     const { own, key, bearer } = await seed(reg);
@@ -347,6 +574,8 @@ describe("the public RAG API with access keys", () => {
     const keyless = await call("GET", "/v1/rag/collections", { headers: { "x-tenant-id": "tenant-a" } });
     assert.equal(keyless.status, 401);
     assert.equal(keyless.body.code, "ACCESS_KEY_REQUIRED");
+    const deniedRow = logs.find((event) => event.operation === "access_denied");
+    assert.deepEqual([deniedRow?.errorCode, deniedRow?.tenantId], ["ACCESS_KEY_REQUIRED", "default"]);
     assert.equal((await call("GET", "/v1/rag/collections", { headers: bearer })).status, 200);
 
     const login = await call("POST", "/v1/admin/auth/login", { body: { username: "viewer", password: TEST_PASSWORD } });

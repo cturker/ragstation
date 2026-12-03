@@ -47,6 +47,8 @@ services:
       RAG_EMBEDDING_BUILTIN_THREADS: ${RAG_EMBEDDING_BUILTIN_THREADS:-}
       # Set to false to skip the sample collection on the first start.
       RAG_SAMPLE_COLLECTION: ${RAG_SAMPLE_COLLECTION:-}
+      # Behind a reverse proxy: the proxies to trust for the client address (see .env.example; empty = off).
+      RAG_TRUST_PROXY: ${RAG_TRUST_PROXY:-}
       # Where the server folders are inside the container (see the volume below).
       RAG_SOURCE_FOLDERS_DIR: /app/source-folders
     volumes:
