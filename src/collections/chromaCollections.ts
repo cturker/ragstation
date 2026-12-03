@@ -193,17 +193,33 @@ export async function queryChunksByIds(input: {
     label: `Chroma getCollection ${input.collectionName}`,
     abortSignal: input.signal,
   });
-  const result = await withTimeoutAndAbort({
+  const queryIds = (ids: string[]) => withTimeoutAndAbort({
     promise: collection.query({
       queryEmbeddings: [input.queryVector],
-      ids: input.ids,
-      nResults: input.ids.length,
+      ids,
+      nResults: ids.length,
       include: ["documents", "metadatas", "distances"] as any,
     }),
     timeoutMs,
     label: `Chroma query chunks by id in ${input.collectionName}`,
     abortSignal: input.signal,
   });
+  let result: Awaited<ReturnType<typeof queryIds>>;
+  try {
+    result = await queryIds(input.ids);
+  } catch (error) {
+    // Chroma (1.5) refuses the whole query when one id is not in the collection ("Error finding id"), for example a
+    // keyword row of a file deleted a moment ago. Then ask which ids exist and query those once more.
+    if (isTimeoutOrAbortError(error) || !/finding id/i.test(error instanceof Error ? error.message : String(error))) throw error;
+    const existing = await withTimeoutAndAbort({
+      promise: collection.get({ ids: input.ids, include: [] as any }),
+      timeoutMs,
+      label: `Chroma get chunk ids in ${input.collectionName}`,
+      abortSignal: input.signal,
+    });
+    if (existing.ids.length === 0) return [];
+    result = await queryIds(existing.ids);
+  }
   const ids = result.ids[0] ?? [];
   const documents = result.documents?.[0] ?? [];
   const metadatas = result.metadatas?.[0] ?? [];
