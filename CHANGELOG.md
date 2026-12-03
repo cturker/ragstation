@@ -4,6 +4,10 @@ What each release changed. The Docker image `ghcr.io/kmkarakaya/ragstation:lates
 
 Before 1.0, a release may change the API or settings in ways that need action; its notes then say what to do (for example re-index a collection).
 
+## [Unreleased]
+
+- **Responses say what the distance threshold removed.** `retrieve` and `query` now carry `thresholdLeftOut` (how many passages were farther than the threshold) and, when there were some, `nearestLeftOutDistance`; the `NO_RELEVANT_CONTEXT` error carries both in `details` and its message names the nearest distance, so a threshold that is too strict can be told from a topic the documents do not cover. The Playground shows them too. Details: [docs/user_api_endpoints.md](docs/user_api_endpoints.md).
+
 ## 0.7.0 (2026-12-04)
 
 Two fixes, one of which changes the admin API. **To do after updating:** a client of your own that reads the reranker choices from `GET /v1/admin/server-info` (`reranking.models`) must read them from `GET /v1/admin/models` (`rerankModels`) instead. The admin panel and the public `/v1/rag` API need nothing.

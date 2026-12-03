@@ -4065,6 +4065,7 @@ components:
         - k
         - sourceCount
         - distanceScoreThreshold
+        - thresholdLeftOut
         - sources
         - collectionId
         - collectionDisplayName
@@ -4078,6 +4079,18 @@ components:
           type: integer
         distanceScoreThreshold:
           type: number
+        thresholdLeftOut:
+          type: integer
+          minimum: 0
+          description: >-
+            Passages that would have been in the result (within the first `k`, or within the reranker's
+            candidate pool when the collection has a reranker) but were farther than the distance threshold.
+            Repeated texts are not counted. 0 means the threshold removed nothing.
+        nearestLeftOutDistance:
+          type: number
+          description: >-
+            Only present when `thresholdLeftOut` is above 0. The distance of the nearest passage the
+            threshold left out; a threshold of at least this value brings one more passage back.
         sources:
           type: array
           description: Threshold-filtered retrieval results for evidence browsing.
@@ -4349,6 +4362,7 @@ components:
       required:
         - answer
         - distanceScoreThreshold
+        - thresholdLeftOut
         - sources
         - collectionId
         - collectionDisplayName
@@ -4372,6 +4386,18 @@ components:
           description: The chat service that generated the answer.
         distanceScoreThreshold:
           type: number
+        thresholdLeftOut:
+          type: integer
+          minimum: 0
+          description: >-
+            Passages that would have been in the result (within the first `k`, or within the reranker's
+            candidate pool when the collection has a reranker) but were farther than the distance threshold.
+            Repeated texts are not counted. 0 means the threshold removed nothing.
+        nearestLeftOutDistance:
+          type: number
+          description: >-
+            Only present when `thresholdLeftOut` is above 0. The distance of the nearest passage the
+            threshold left out; a threshold of at least this value brings one more passage back.
         sources:
           type: array
           description: >

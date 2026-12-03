@@ -704,6 +704,13 @@
         sources.replaceChildren();
       }
 
+      function formatLeftOut(body) {
+        const count = body.thresholdLeftOut;
+        if (typeof count !== "number") return "-";
+        if (count === 0) return "0";
+        return body.nearestLeftOutDistance === undefined ? String(count) : `${count} (nearest ${body.nearestLeftOutDistance})`;
+      }
+
       function addMeta(label, value) {
         const row = document.createElement("div");
         row.className = "meta-row";
@@ -928,6 +935,8 @@
           addMeta("Response Type", "query");
           addMeta("Embedding", `${body.embeddingProvider || "-"} / ${body.embeddingModel || "-"}`);
           addMeta("Chat Model", body.chatModel || "-");
+          addMeta("Threshold", String(body.distanceScoreThreshold ?? "-"));
+          addMeta("Left out by threshold", formatLeftOut(body));
           addMeta("Generation Sources", String(Array.isArray(body.sources) ? body.sources.length : 0));
           addMeta("Source Note", "query.sources may be a trimmed generation-context subset.");
           renderSources(body.sources);
@@ -942,6 +951,7 @@
           addMeta("Embedding", `${body.embeddingProvider || "-"} / ${body.embeddingModel || "-"}`);
           addMeta("Retrieval K", String(body.k ?? "-"));
           addMeta("Threshold", String(body.distanceScoreThreshold ?? "-"));
+          addMeta("Left out by threshold", formatLeftOut(body));
           renderSources(body.sources);
           return;
         }

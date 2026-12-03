@@ -163,6 +163,14 @@ export type RerankSettings = { model: string; candidates?: number | null; minSco
 
 export type RetrievalResult = {
   distanceScoreThreshold: number;
+  /**
+   * Passages that would have been in the result (within the first k, or the reranker's candidates) but were farther
+   * than the threshold; repeated texts are not counted. Always set by retrieveSources (optional only so test doubles
+   * can leave it out).
+   */
+  thresholdLeftOut?: number;
+  /** The distance of the nearest passage the threshold left out; only when thresholdLeftOut is above 0. */
+  nearestLeftOutDistance?: number;
   sources: RagSource[];
   /** Only when the collection has a reranker. */
   rerank?: RerankInfo;
@@ -704,7 +712,8 @@ function failureCause(error: unknown): { cause?: unknown; stage?: unknown; waite
 /**
  * What a retrieve or query learned, for its one audit row: the HTTP request log (createOperationalHttpLogger) adds
  * it to the row's details, also when the request failed half way. No question or answer text: those are personal
- * data, kept only with the setting auditQuestionText (added by the router).
+ * data, kept only with the setting auditQuestionText (added by the router). Includes thresholdLeftOut: passages the
+ * distance threshold left out of the result (0 = it removed nothing).
  */
 export type RagAuditDetails = Record<string, unknown>;
 
@@ -876,7 +885,7 @@ export async function retrieveSources(
       wrapNetworkError(error, "retrieval");
     }
 
-    const candidates = docsWithScores
+    const ranked = docsWithScores
       .sort((left, right) => left[1] - right[1])
       .map(([doc, distanceScore]) => ({
         documentId: doc.metadata.documentId as string | undefined,
@@ -886,11 +895,16 @@ export async function retrieveSources(
         distanceScore,
         content: doc.pageContent,
         ...sourceLocation(doc.metadata),
-      }))
-      .filter((source) => (
-        source.distanceScore ?? Number.POSITIVE_INFINITY
-      ) <= settings.retrievalDistanceThreshold);
-    const distinct = removeOverlappingSources(candidates);
+      }));
+    // The threshold keeps a prefix of the ascending list, so distinct is a prefix of distinctAll.
+    const distinctAll = removeOverlappingSources(ranked);
+    const distinct = distinctAll.filter((source) => (
+      source.distanceScore ?? Number.POSITIVE_INFINITY
+    ) <= settings.retrievalDistanceThreshold);
+    // What the threshold cost: passages that would have made the result (first k, or the reranker's pool).
+    const leftOut = distinctAll.slice(distinct.length, rerankCount);
+    const thresholdLeftOut = leftOut.length;
+    const nearestLeftOutDistance = leftOut[0]?.distanceScore;
     const searchFinishedAt = Date.now();
 
     let sources = distinct.slice(0, k);
@@ -952,12 +966,15 @@ export async function retrieveSources(
         k,
         sourceCount: sources.length,
         ...topScores(sources),
+        thresholdLeftOut,
         timings,
       });
     }
 
     return {
       distanceScoreThreshold: settings.retrievalDistanceThreshold,
+      thresholdLeftOut,
+      ...(thresholdLeftOut > 0 && typeof nearestLeftOutDistance === "number" ? { nearestLeftOutDistance } : {}),
       sources,
       ...(rerank ? { rerank } : {}),
       timings,
@@ -1001,6 +1018,9 @@ export async function answerQuestion(question: string, options: {
   chatModel: string;
   chatServiceId: string;
   distanceScoreThreshold: number;
+  /** See RetrievalResult (optional only so test doubles can leave them out). */
+  thresholdLeftOut?: number;
+  nearestLeftOutDistance?: number;
   sources: RagSource[];
   /** Only when the collection has a reranker. */
   rerank?: RerankInfo;
@@ -1060,16 +1080,25 @@ export async function answerQuestion(question: string, options: {
   const retrievalElapsedMs = Date.now() - retrievalStartedAt;
   const retrievedSources = retrieval.sources;
 
+  // What the threshold left out (see RetrievalResult), passed on to the answer and to the no-answer details.
+  const leftOutFields = {
+    ...(retrieval.thresholdLeftOut !== undefined ? { thresholdLeftOut: retrieval.thresholdLeftOut } : {}),
+    ...(retrieval.nearestLeftOutDistance !== undefined ? { nearestLeftOutDistance: retrieval.nearestLeftOutDistance } : {}),
+  };
+  const nearestLeftOutDistance = retrieval.nearestLeftOutDistance;
+
   if (retrievedSources.length === 0) {
     if (options.audit) Object.assign(options.audit, { retrievedCount: 0, chatModel: settings.chatModel });
     const error = new RagQueryError(
       "NO_RELEVANT_CONTEXT",
-      `No retrieved chunks remained under the configured distance threshold (${retrieval.distanceScoreThreshold}).`,
+      `No retrieved chunks remained under the configured distance threshold (${retrieval.distanceScoreThreshold}).`
+        + (nearestLeftOutDistance !== undefined ? ` The nearest passage was ${Number(nearestLeftOutDistance.toFixed(4))} away.` : ""),
       422,
       {
         question,
         retrievalK: k,
         distanceScoreThreshold: retrieval.distanceScoreThreshold,
+        ...leftOutFields,
         embeddingModel: settings.embeddingModel,
         chatModel: settings.chatModel,
       },
@@ -1218,6 +1247,7 @@ export async function answerQuestion(question: string, options: {
           retrievedSourceCount: retrievedSources.length,
           generationSourceCount: sources.length,
           distanceScoreThreshold: retrieval.distanceScoreThreshold,
+          ...leftOutFields,
           retrievedSources: summarizeSourcesForError(retrievedSources),
           embeddingModel: settings.embeddingModel,
           chatModel: settings.chatModel,
@@ -1234,6 +1264,7 @@ export async function answerQuestion(question: string, options: {
       chatModel: settings.chatModel,
       chatServiceId: chatTarget.connection.serviceId,
       distanceScoreThreshold: retrieval.distanceScoreThreshold,
+      ...leftOutFields,
       sources,
       ...(retrieval.rerank ? { rerank: retrieval.rerank } : {}),
       timings,
