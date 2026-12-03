@@ -107,6 +107,8 @@ describe("audit log filters", () => {
     assert.deepEqual(unanswered.auditLog.map((row) => row.details?.answered), [false]);
     assert.equal((await registry.listAuditLog!(tenantA, { answered: true })).auditLog.length, 1);
     assert.equal((await registry.listAuditLog!(tenantA, {})).auditLog.length, 3);
+    assert.equal((await registry.listAuditLog!(tenantB, { answered: false })).auditLog.length, 1, "each tenant sees its own");
+    assert.equal((await registry.listAuditLog!(tenantB, { answered: true })).auditLog.length, 0);
     registry.close?.();
   });
 });
@@ -141,6 +143,19 @@ describe("a question the documents could not answer", () => {
     assert.equal(row.details?.answered, false);
     assert.equal(row.details?.noAnswerReason, "ANSWER_NOT_IN_RETRIEVED_CONTEXT");
     assert.equal(row.details?.statusCode, 422, "the client still got 422");
+  });
+
+  it("the same over a stream: the error event's 422 counts, the row is still succeeded", async () => {
+    const row = await rowFor((_req, res) => {
+      res.locals.auditDetails = { answered: false };
+      res.locals.errorCode = "NO_RELEVANT_CONTEXT";
+      res.locals.streamStatusCode = 422;
+      res.status(200).type("text/event-stream").end("event: error\ndata: {}\n\n");
+    });
+    assert.equal(row.status, "succeeded");
+    assert.equal(row.errorCode, undefined);
+    assert.equal(row.details?.noAnswerReason, "NO_RELEVANT_CONTEXT");
+    assert.equal(row.details?.statusCode, 422);
   });
 
   it("a real failure stays failed", async () => {

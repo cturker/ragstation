@@ -330,6 +330,12 @@ describe("the public RAG API with access keys", () => {
     const badStatus = await call("GET", "/v1/admin/audit-log?status=ok", { headers: admin });
     assert.equal(badStatus.status, 400);
     assert.equal(badStatus.body.code, "INVALID_REQUEST_BODY");
+    for (const answered of ["maybe", "true,false", "true&answered=false"]) {
+      const bad = await call("GET", `/v1/admin/audit-log?answered=${answered}`, { headers: admin });
+      assert.equal(bad.status, 400, `answered=${answered}`);
+      assert.equal(bad.body.code, "INVALID_REQUEST_BODY");
+    }
+    assert.equal((await call("GET", "/v1/admin/audit-log?answered=false", { headers: admin })).status, 200);
   });
 
   it("the audit settings add the question and the end user's address and agent, applied at once", async () => {
