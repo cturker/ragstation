@@ -2554,6 +2554,13 @@ paths:
               enum: [started, succeeded, failed, rejected, skipped, cancelled]
           style: form
           explode: true
+        - name: answered
+          in: query
+          required: false
+          description: "`false`: questions the documents could not answer (`details.answered: false`); `true`: answered questions. Rows that are not queries match neither. One value; anything else is 400 `INVALID_REQUEST_BODY`."
+          schema:
+            type: string
+            enum: ["true", "false"]
         - name: limit
           in: query
           required: false

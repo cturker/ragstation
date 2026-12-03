@@ -5,7 +5,7 @@ import { initializeDashboard, runHeaderAction, switchView } from "./dashboard.js
 import { onWatchedJobFinished } from "./jobWatch.js";
 import { bindRouter } from "./router.js";
 import { elements, state } from "./state.js";
-import { applyAuditLogFilters, auditOperationOptions, auditStatusOptions, clearAuditLogFilters, closeAuditPickers, getAuditVisibleCollections, goToNextAuditLogPage, goToPreviousAuditLogPage, openAuditLogForCollection, refreshAuditLog, renderAuditAccessKeyPickerList, renderAuditCollectionPickerList, renderAuditFilterControls, renderAuditOperationPickerList, setAuditAccessKeyFilterValues, setAuditCollectionFilterValues, setAuditOperationFilterValues, setAuditStatusFilterValues, toggleAuditPicker } from "./views/audit.js";
+import { applyAuditLogFilters, auditAnswerOptions, auditOperationOptions, auditStatusOptions, clearAuditLogFilters, closeAuditPickers, getAuditVisibleCollections, goToNextAuditLogPage, goToPreviousAuditLogPage, openAuditLogForCollection, refreshAuditLog, renderAuditAccessKeyPickerList, renderAuditCollectionPickerList, renderAuditFilterControls, renderAuditOperationPickerList, setAuditAccessKeyFilterValues, setAuditAnswerFilterValues, setAuditCollectionFilterValues, setAuditOperationFilterValues, setAuditStatusFilterValues, toggleAuditPicker } from "./views/audit.js";
 import { chatSettingsModelOptions } from "./views/chatSettings.js";
 import { loadCollections } from "./views/collections.js";
 import { bindDocumentsTabEvents } from "./views/documents.js";
@@ -214,6 +214,18 @@ export function bindEvents() {
         allValues: () => auditStatusOptions().map((option) => option.value),
         setValues: setAuditStatusFilterValues,
     });
+    bindAuditFilterPicker({
+        toggle: elements.auditAnswerToggle,
+        panel: elements.auditAnswerPanel,
+        all: elements.auditAnswerAll,
+        clear: elements.auditAnswerClear,
+        list: elements.auditAnswerList,
+        datasetKey: "auditAnswer",
+        attribute: "data-audit-answer",
+        // Both options selected is the same as no filter.
+        allValues: () => auditAnswerOptions().map((option) => option.value),
+        setValues: setAuditAnswerFilterValues,
+    });
     if (elements.auditClearFilters) {
         elements.auditClearFilters.addEventListener("click", () => {
             clearAuditLogFilters();
@@ -324,7 +336,7 @@ export function bindEvents() {
     });
     document.addEventListener("click", (event) => {
         if (!(event.target instanceof Element)) return;
-        const insidePicker = [elements.auditCollectionPicker, elements.auditOperationPicker, elements.auditAccessKeyPicker, elements.auditStatusPicker]
+        const insidePicker = [elements.auditCollectionPicker, elements.auditOperationPicker, elements.auditAccessKeyPicker, elements.auditStatusPicker, elements.auditAnswerPicker]
             .some((picker) => picker?.contains(event.target));
         if (!insidePicker) {
             closeAuditPickers();

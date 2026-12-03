@@ -456,6 +456,7 @@ describe("admin panel static contract", () => {
       "auditAccessKeyPicker", "auditAccessKeyToggle", "auditAccessKeySummary", "auditAccessKeyPanel", "auditAccessKeySearch",
       "auditAccessKeyAll", "auditAccessKeyClear", "auditAccessKeyList",
       "auditStatusPicker", "auditStatusToggle", "auditStatusSummary", "auditStatusPanel", "auditStatusAll", "auditStatusClear", "auditStatusList",
+      "auditAnswerPicker", "auditAnswerToggle", "auditAnswerSummary", "auditAnswerDetail", "auditAnswerPanel", "auditAnswerAll", "auditAnswerClear", "auditAnswerMeta", "auditAnswerList",
     ]) {
       assert.ok(html.includes(`id="${id}"`), id);
     }
@@ -472,6 +473,15 @@ describe("admin panel static contract", () => {
     assert.ok(js.includes('params.append("accessKeyId", accessKeyId);'));
     assert.ok(js.includes('params.append("status", status);'));
     assert.ok(js.includes("state.auditLogAccessKeyFilter = [];") && js.includes("state.auditLogStatusFilter = [];"));
+    // The answer filter: the same picker, one `answered` value at most (none or both is no filter).
+    assert.ok(html.includes("All answers") && html.includes("Questions answered or not"));
+    for (const name of ["auditAnswerOptions", "normalizeAuditAnswerValues", "getAuditAnswerFilterValues", "setAuditAnswerFilterValues", "renderAuditAnswerPickerList"]) {
+      assert.ok(js.includes(`function ${name}(`), name);
+    }
+    assert.ok(js.includes('datasetKey: "auditAnswer"') && js.includes('attribute: "data-audit-answer"'));
+    assert.ok(js.includes("answers: getAuditAnswerFilterValues(),"));
+    assert.ok(js.includes('if (answerValues.length === 1) params.set("answered", answerValues[0]);'));
+    assert.ok(js.includes("state.auditLogAnswerFilter = [];"));
   });
 
   it("asks with its own accessible dialog, never window.confirm", async () => {

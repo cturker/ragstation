@@ -1525,6 +1525,11 @@ class SqliteCollectionRegistry implements CollectionRegistry, AdminUserStore, Se
     addInFilter(where, params, "operation", "operation", filters.operation);
     addInFilter(where, params, "access_key_id", "accessKeyId", filters.accessKeyId);
     addInFilter(where, params, "status", "status", filters.status);
+    if (filters.answered !== undefined) {
+      // JSON true/false read as 1/0; rows without the field (not a query) match neither.
+      where.push("json_extract(details_json, '$.answered') = @answered");
+      params.answered = filters.answered ? 1 : 0;
+    }
 
     if (filters.cursor) {
       const cursor = decodeOperationalLogCursor(filters.cursor);

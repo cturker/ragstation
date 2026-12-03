@@ -172,6 +172,9 @@ export function createOperationalHttpLogger(
         if (!taken.emit) return;
         if (taken.suppressed > 0) res.locals.auditDetails = { ...(res.locals.auditDetails ?? {}), suppressed: taken.suppressed };
       }
+      // The documents did not hold the answer: the request worked (no made-up answer), so the row is not a failure.
+      // The reason stays in details.noAnswerReason; GET /v1/admin/audit-log?answered=false finds these questions.
+      const noAnswer = !clientClosed && res.locals.auditDetails?.answered === false;
       emitOperationalLog(logEvent, {
         requestId: context?.requestId,
         tenantId: refusedAdmin ? DEFAULT_TENANT_ID : context?.tenantId,
@@ -183,9 +186,9 @@ export function createOperationalHttpLogger(
         jobId: res.locals.jobId ?? target.jobId,
         operation: target.operation,
         // A rate-limited request was refused, not attempted.
-        status: statusCode === 429 ? "rejected" : statusCode >= 400 ? "failed" : "succeeded",
+        status: noAnswer ? "succeeded" : statusCode === 429 ? "rejected" : statusCode >= 400 ? "failed" : "succeeded",
         latencyMs: Date.now() - startedAt,
-        errorCode: res.locals.errorCode,
+        errorCode: noAnswer ? undefined : res.locals.errorCode,
         ...(typeof res.locals.errorMessage === "string" ? { message: auditSafeText(res.locals.errorMessage, 500) } : {}),
         details: {
           method: req.method,
@@ -194,6 +197,7 @@ export function createOperationalHttpLogger(
           ...(res.locals.stageStream ? { stream: true } : {}),
           ...source.details,
           ...(res.locals.auditDetails ?? {}),
+          ...(noAnswer && res.locals.errorCode ? { noAnswerReason: res.locals.errorCode } : {}),
           ...(clientClosed ? { cause: "client_closed" } : {}),
         },
       });

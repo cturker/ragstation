@@ -5,7 +5,8 @@ import { auditUrl, auditValue } from "../src/observability/auditChanges.js";
 import { auditSafeText, createAuditThrottle, takeLayered } from "../src/observability/auditThrottle.js";
 import { parseTrustProxy } from "../src/config.js";
 import { createRequestContext, type RequestContext } from "../src/http/requestContext.js";
-import { requestSourceFields } from "../src/observability/logger.js";
+import express from "express";
+import { createOperationalHttpLogger, requestSourceFields, type OperationalLogEvent } from "../src/observability/logger.js";
 
 const tenantA = { tenantId: "tenant-a", userId: "admin", requestId: "r" };
 const tenantB = { tenantId: "tenant-b", userId: "admin", requestId: "r" };
@@ -94,6 +95,61 @@ describe("audit log filters", () => {
     assert.equal(both.auditLog.length, 2);
     assert.equal((await registry.listAuditLog!(tenantB, { accessKeyId: ["ak_2"] })).auditLog.length, 0);
     registry.close?.();
+  });
+
+  it("filters questions by answered, leaving out rows that are not queries", async () => {
+    const registry = createSqliteCollectionRegistry({ dbPath: ":memory:" });
+    await registry.appendOperationalLog!({ tenantId: "tenant-a", operation: "query", status: "succeeded", details: { answered: true } });
+    await registry.appendOperationalLog!({ tenantId: "tenant-a", operation: "query", status: "succeeded", details: { answered: false } });
+    await registry.appendOperationalLog!({ tenantId: "tenant-a", operation: "settings_update", status: "succeeded" });
+    await registry.appendOperationalLog!({ tenantId: "tenant-b", operation: "query", status: "succeeded", details: { answered: false } });
+    const unanswered = await registry.listAuditLog!(tenantA, { answered: false });
+    assert.deepEqual(unanswered.auditLog.map((row) => row.details?.answered), [false]);
+    assert.equal((await registry.listAuditLog!(tenantA, { answered: true })).auditLog.length, 1);
+    assert.equal((await registry.listAuditLog!(tenantA, {})).auditLog.length, 3);
+    registry.close?.();
+  });
+});
+
+describe("a question the documents could not answer", () => {
+  async function rowFor(handler: express.RequestHandler): Promise<OperationalLogEvent> {
+    const events: OperationalLogEvent[] = [];
+    const app = express();
+    app.use(createOperationalHttpLogger((event) => { events.push(event); }));
+    app.post("/v1/rag/collections/:id/query", handler);
+    const server = app.listen(0);
+    try {
+      const port = (server.address() as { port: number }).port;
+      await fetch(`http://127.0.0.1:${port}/v1/rag/collections/docs/query`, { method: "POST" });
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    } finally {
+      server.close();
+    }
+    assert.equal(events.length, 1);
+    return events[0]!;
+  }
+
+  it("is a succeeded row with answered: false and the reason in details, not an error", async () => {
+    const row = await rowFor((_req, res) => {
+      res.locals.auditDetails = { answered: false };
+      res.locals.errorCode = "ANSWER_NOT_IN_RETRIEVED_CONTEXT";
+      res.locals.errorMessage = "Retrieved chunks were found, but they did not contain grounded evidence.";
+      res.status(422).json({});
+    });
+    assert.equal(row.status, "succeeded");
+    assert.equal(row.errorCode, undefined);
+    assert.equal(row.details?.answered, false);
+    assert.equal(row.details?.noAnswerReason, "ANSWER_NOT_IN_RETRIEVED_CONTEXT");
+    assert.equal(row.details?.statusCode, 422, "the client still got 422");
+  });
+
+  it("a real failure stays failed", async () => {
+    const row = await rowFor((_req, res) => {
+      res.locals.errorCode = "CHAT_PROVIDER_ERROR";
+      res.status(502).json({});
+    });
+    assert.equal(row.status, "failed");
+    assert.equal(row.errorCode, "CHAT_PROVIDER_ERROR");
   });
 });
 
