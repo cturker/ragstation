@@ -491,6 +491,14 @@ describe("the public RAG API with access keys", () => {
     assert.equal(response.status, 401);
     const row = logs.find((event) => event.operation === "collection_create");
     assert.deepEqual([row?.status, row?.userId, row?.tenantId], ["failed", undefined, "default"]);
+
+    // Anyone can send these: from one address at most 20 rows a minute.
+    for (let i = 0; i < 40; i++) {
+      await call("POST", "/v1/admin/collections", { body: { displayName: "x" }, headers: { "x-user-id": "u".repeat(5000) } });
+    }
+    const refused = logs.filter((event) => event.operation === "collection_create");
+    assert.equal(refused.length, 20);
+    assert.ok(refused.every((event) => event.userId === undefined));
   });
 
   it("a deleted key stops working at once and lastUsedAt records use", async () => {

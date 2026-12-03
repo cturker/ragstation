@@ -121,11 +121,18 @@ function errorReply(input: {
   };
 }
 
+/** Errors whose text is not ours: an internal error (paths, SQL) or a provider's own words (may echo the prompt). */
+const UNLOGGED_MESSAGE_CODES: ReadonlySet<string> = new Set(["INTERNAL_ERROR", "CHAT_PROVIDER_ERROR", "EMBEDDING_PROVIDER_ERROR"]);
+
+/** The message an audit row keeps for an error reply: the client's message, or none for UNLOGGED_MESSAGE_CODES. */
+export function auditErrorMessage(code: string, message: string): string | undefined {
+  return UNLOGGED_MESSAGE_CODES.has(code) ? undefined : message;
+}
+
 function writeErrorReply(res: Response, reply: ApiErrorReply): void {
   res.locals.errorCode = reply.body.code;
-  // The audit row's message: what the client was told (service keys are already redacted). An internal error's text
-  // can carry paths or SQL, so its row keeps only the code.
-  res.locals.errorMessage = reply.body.code === "INTERNAL_ERROR" ? undefined : reply.body.message;
+  // The audit row's message: what the client was told (service keys are already redacted), see auditErrorMessage.
+  res.locals.errorMessage = auditErrorMessage(reply.body.code, reply.body.message);
   for (const [name, value] of Object.entries(reply.headers)) res.setHeader(name, value);
   res.status(reply.statusCode).json(reply.body);
 }

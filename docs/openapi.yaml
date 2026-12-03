@@ -6457,7 +6457,7 @@ components:
           type: [integer, "null"]
         accessKeyId:
           type: [string, "null"]
-          description: The collection access key a public request used (absent for panel requests). Such rows have no userId; details.accessKeyName and details.origin say more. For a refused request with an unknown key it is an 8-hex SHA-256 fingerprint of the token sent, never the token.
+          description: The collection access key a public request used (absent for panel requests). Such rows have no userId; details.accessKeyName and details.origin say more. Set only for a valid key; an unknown token's 8-hex SHA-256 fingerprint is in details.keyFingerprint (never the token). details.userFromHeader is true when a public row's userId was only claimed by the caller's x-user-id header (no key, no session).
         clientIp:
           type: [string, "null"]
           description: The client's address (follows RAG_TRUST_PROXY). Always written for admin requests, refusals (access_denied) and sign-ins; for public /v1/rag requests only with the setting auditClientDetails.

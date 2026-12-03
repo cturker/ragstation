@@ -715,7 +715,7 @@ Notes:
 **Who and from where.** Every row can carry:
 
 - `accessKeyId`: the collection access key a public request used. Such rows have no `userId` (it is absent, not `"access-key"`); `details.accessKeyName` and `details.origin` (the website, when the browser sent one) say which key and site. With the setting `auditClientDetails` on, `details.userAgent` (cut to 200 characters) is added.
-- `clientIp`: the client's address, which follows [`RAG_TRUST_PROXY`](./configuration.md#the-machine-env). Always written for `/v1/admin` requests, refusals (`access_denied`) and sign-ins; for public `/v1/rag` requests only with the setting `auditClientDetails` (off by default: personal data). Neither is ever taken from a header the client controls.
+- `clientIp`: the client's address, which follows [`RAG_TRUST_PROXY`](./configuration.md#the-machine-env). Always written for `/v1/admin` requests, refusals (`access_denied`) and sign-ins; for public `/v1/rag` requests only with the setting `auditClientDetails` (off by default: personal data). Neither is ever taken from a header the client controls. A public row without a key or admin session whose `userId` came from the caller's own `x-user-id` header carries `details.userFromHeader: true` (the panel marks it "unverified").
 
 **One row per query or retrieve.** The HTTP request writes the only row (the retrieval code writes none of its own), with the outcome in `details`:
 
@@ -727,13 +727,14 @@ Notes:
 - A client that disconnects before the end gives a row with status `failed`, `499`, `errorCode: CLIENT_CLOSED_REQUEST` and `cause: client_closed`.
 - `question`: only with the setting `auditQuestionText` (off by default: personal data), the first 500 characters. Answers are never kept.
 
-**Rate-limit rows.** A `429` is one row with status `rejected` and `errorCode: RATE_LIMIT_EXCEEDED`, with `details.rateLimitKey`, `limit`, `resetAt` and `retryAfterMs`. At most one row a minute per rate-limit bucket (20 per address and 300 overall per minute); `details.suppressed` says how many were left out since the last row.
+**Rate-limit rows.** A `429` is one row with status `rejected` and `errorCode: RATE_LIMIT_EXCEEDED`, with `details.rateLimitKey`, `limit`, `resetAt` and `retryAfterMs`. At most one row a minute per rate-limit bucket; `details.suppressed` says how many were left out since the last row (limits: [operations.md](./operations.md#logs-and-timings)).
 
 **Security events.**
 
-- `access_denied` (status `rejected`): a public request that was refused: `ACCESS_KEY_INVALID` (wrong or deleted key), `ACCESS_KEY_ORIGIN_NOT_ALLOWED` (website not allowed), `ACCESS_KEY_REQUIRED`, or `COLLECTION_NOT_FOUND` for a key asking for another collection. `accessKeyId` is the key's id when the key is valid, otherwise an 8-hex SHA-256 fingerprint of the token sent (never the token). `details` carries `origin`, and `requestedCollection` when the caller is unknown (`collectionId` is set only for a valid key). The tenant is the key's, or the server's organisation; `x-tenant-id` is never used. CORS preflights are not logged.
-- `login_succeeded`, `login_failed`, `login_locked` (`rejected`, 429) and `logout`: with the user name tried (lower case, at most 64 characters, control characters replaced), `clientIp` and `details.userAgent`. The password is never recorded. Admin `401`/`403` rows without a session name no user and use the default tenant.
-- Flood guard: `access_denied` is written once a minute per caller (key fingerprint, or address when there is none), and a failed or locked sign-in once a minute per user name and address; on top of that at most 20 rows per address and 300 overall per minute. The next row carries `details.suppressed`.
+- `access_denied` (status `rejected`): a public request that was refused: `ACCESS_KEY_INVALID` (wrong or deleted key), `ACCESS_KEY_ORIGIN_NOT_ALLOWED` (website not allowed), `ACCESS_KEY_REQUIRED`, or `COLLECTION_NOT_FOUND` for a key asking for another collection. `accessKeyId` is set only when the key is valid; for an unknown token `details.keyFingerprint` holds an 8-hex SHA-256 fingerprint of the token sent (never the token). `details` carries `origin`, and `requestedCollection` when the caller is unknown (`collectionId` is set only for a valid key). The tenant is the key's, or the server's organisation; `x-tenant-id` is never used. CORS preflights are not logged.
+- `login_succeeded`, `login_failed`, `login_locked` (`rejected`, 429) and `logout`: with the user name tried (lower case, at most 64 characters, control characters replaced), `clientIp` and `details.userAgent`. The password is never recorded. Admin requests without a session (any 4xx) name no user and use the default tenant: `x-user-id` and `x-tenant-id` are never taken for them.
+- Flood guard: refusals, failed sign-ins and unauthenticated admin requests are written at most once a minute per caller, with a cap per address and overall; the next row carries `details.suppressed`. Numbers and the worst case: [operations.md](./operations.md#logs-and-timings).
+- A chat or embedding provider's own error text is not kept as a row's `message`; only the code and a generic message are.
 
 **Changes record values, never secrets.** Update rows say what changed and from what to what; lists, objects and secrets are never written as values:
 

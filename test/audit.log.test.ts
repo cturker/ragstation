@@ -4,7 +4,7 @@ import { createSqliteCollectionRegistry } from "../src/collections/sqliteRegistr
 import { auditUrl, auditValue } from "../src/observability/auditChanges.js";
 import { auditSafeText, createAuditThrottle, takeLayered } from "../src/observability/auditThrottle.js";
 import { parseTrustProxy } from "../src/config.js";
-import type { RequestContext } from "../src/http/requestContext.js";
+import { createRequestContext, type RequestContext } from "../src/http/requestContext.js";
 import { requestSourceFields } from "../src/observability/logger.js";
 
 const tenantA = { tenantId: "tenant-a", userId: "admin", requestId: "r" };
@@ -51,7 +51,9 @@ describe("who sent a request, in the audit log", () => {
   });
 
   it("public requests without a key: a header-claimed user is marked, a signed-in one is not", () => {
-    const header: RequestContext = { ...tenantA, userId: "someone" };
+    const header: RequestContext = { ...tenantA, userId: "someone", userClaimed: true };
+    const anonymous: RequestContext = { ...tenantA, userId: "local-dev" };
+    assert.equal(requestSourceFields(anonymous, "/v1/rag/collections/c1/query").details.userFromHeader, undefined, "the default name is no claim");
     assert.equal(requestSourceFields(header, "/v1/rag/collections/c1/query").details.userFromHeader, true);
     const session: RequestContext = { ...tenantA, userId: "admin", signedIn: true };
     assert.equal(requestSourceFields(session, "/v1/rag/collections/c1/query").details.userFromHeader, undefined);
@@ -142,5 +144,16 @@ describe("old and new values in audit rows", () => {
   it("keeps a service address without credentials, query or fragment", () => {
     assert.equal(auditUrl("https://user:pw@llm.example.com/v1?key=SECRET#x"), "https://llm.example.com/v1");
     assert.equal(auditUrl(null), null);
+  });
+});
+
+describe("caller-supplied ids", () => {
+  it("x-user-id and x-tenant-id are bounded and printable; a sent x-user-id is a claim", () => {
+    const req = { headers: { "x-user-id": "u".repeat(5000), "x-tenant-id": "t".repeat(500) }, ip: "127.0.0.1" } as any;
+    const context = createRequestContext(req);
+    assert.equal(context.userId.length, 128);
+    assert.equal(context.tenantId.length, 128);
+    assert.equal(context.userClaimed, true);
+    assert.equal(createRequestContext({ headers: {}, ip: "127.0.0.1" } as any).userClaimed, false);
   });
 });

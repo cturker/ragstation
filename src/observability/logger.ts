@@ -1,6 +1,6 @@
 import type { NextFunction, Request, Response } from "express";
 import { DEFAULT_TENANT_ID } from "../admin/users.js";
-import { auditSafeText } from "./auditThrottle.js";
+import { auditSafeText, createAuditThrottle, takeLayered } from "./auditThrottle.js";
 import type { RequestContext } from "../http/requestContext.js";
 
 export const OPERATIONAL_LOG_STATUSES = ["started", "succeeded", "failed", "rejected", "skipped", "cancelled"] as const;
@@ -122,7 +122,7 @@ export function requestSourceFields(
   const details: Record<string, unknown> = {};
   if (accessKey) details.accessKeyName = accessKey.name;
   // A public request without a key or session names whoever its x-user-id header claims: say so.
-  if (!isAdmin && !accessKey && context?.userId && !context.signedIn) details.userFromHeader = true;
+  if (!isAdmin && !accessKey && context?.userClaimed && !context.signedIn) details.userFromHeader = true;
   if (client?.origin) details.origin = client.origin;
   if (publicDetails && client?.userAgent) details.userAgent = client.userAgent;
   return {
@@ -138,6 +138,7 @@ export function createOperationalHttpLogger(
   logEvent: OperationalLogSink,
   options: OperationalHttpLoggerOptions = {},
 ): (req: Request, res: Response, next: NextFunction) => void {
+  const refusedAdminThrottle = createAuditThrottle();
   return (req, res, next) => {
     const startedAt = Date.now();
     // Read now: once a mounted router has run, req.path is the path inside that router.
@@ -164,8 +165,13 @@ export function createOperationalHttpLogger(
       const source = requestSourceFields(context, fullPath, options);
       // An admin request refused for want of a session or role names no user: x-user-id / x-tenant-id are the
       // caller's claims, and would let it put its attempts under someone else or in another tenant.
-      const refusedAdmin = fullPath.startsWith("/v1/admin") && !res.locals.adminSessionRecord
-        && (statusCode === 401 || statusCode === 403);
+      const refusedAdmin = fullPath.startsWith("/v1/admin") && !res.locals.adminSessionRecord && statusCode >= 400;
+      if (refusedAdmin) {
+        // Anyone can send these without signing in: the same flood guard as refused public requests.
+        const taken = takeLayered(refusedAdminThrottle, [[`addr:${context?.client?.ip ?? ""}`, 20], ["*", 300]]);
+        if (!taken.emit) return;
+        if (taken.suppressed > 0) res.locals.auditDetails = { ...(res.locals.auditDetails ?? {}), suppressed: taken.suppressed };
+      }
       emitOperationalLog(logEvent, {
         requestId: context?.requestId,
         tenantId: refusedAdmin ? DEFAULT_TENANT_ID : context?.tenantId,
