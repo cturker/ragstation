@@ -1,7 +1,8 @@
 import { Chroma } from "@langchain/community/vectorstores/chroma";
+import { Document } from "@langchain/core/documents";
 import { HumanMessage, SystemMessage } from "@langchain/core/messages";
 import { ChromaClient, type ChromaClientArgs } from "chromadb";
-import { assertChromaCollectionReadable } from "./collections/chromaCollections.js";
+import { assertChromaCollectionReadable, CHUNK_DISTANCE_KEY, queryChunksByIds } from "./collections/chromaCollections.js";
 import {
   chatNotConfiguredMessage,
   classifyChatError,
@@ -21,6 +22,13 @@ import {
   type EmbeddingProvider,
   type EmbeddingTarget,
 } from "./embeddings/index.js";
+import {
+  fuseWithKeywords,
+  KEYWORD_WEIGHT_DEFAULT,
+  SqliteKeywordRetriever,
+  type KeywordIndex,
+  type KeywordOutcome,
+} from "./keywordIndex/index.js";
 import { classifyProviderError } from "./providers/openaiCompatible.js";
 import { QueueTimeoutError, Semaphore } from "./http/semaphore.js";
 import { abortError } from "./embeddings/scheduler.js";
@@ -51,6 +59,8 @@ export type RagSource = SourceLocation & {
   distanceScore?: number;
   /** 0-1 relevance from the collection's reranker; only when it ran (see RetrievalResult.rerank). */
   rerankScore?: number;
+  /** 1 = best keyword match; only when the collection has hybrid search and the keyword search found this passage. */
+  keywordRank?: number;
   content: string;
 };
 
@@ -161,6 +171,18 @@ export type RerankInfo = {
 /** A collection's reranker settings, as retrieveSources takes them. */
 export type RerankSettings = { model: string; candidates?: number | null; minScore?: number | null };
 
+/** The keyword half of a hybrid search on one request: applied, or skipped (vector results only) and why. */
+export type KeywordInfo = KeywordOutcome & {
+  /** The effective keywordWeight. */
+  weight: number;
+};
+
+/** A collection's hybrid search settings, as retrieveSources takes them; present only when the collection has it on. */
+export type HybridSettings = { weight: number | null };
+
+/** Loads chunks by id with their distance (tests inject a fake); defaults to Chroma (queryChunksByIds). */
+export type KeywordChunkFetcher = typeof queryChunksByIds;
+
 export type RetrievalResult = {
   distanceScoreThreshold: number;
   /**
@@ -174,6 +196,8 @@ export type RetrievalResult = {
   sources: RagSource[];
   /** Only when the collection has a reranker. */
   rerank?: RerankInfo;
+  /** Only when the collection has hybrid search. */
+  keyword?: KeywordInfo;
   /** Always set by retrieveSources (optional only so test doubles can leave it out). */
   timings?: RetrievalTimings;
 };
@@ -773,6 +797,12 @@ export async function retrieveSources(
     rerank?: RerankSettings;
     /** Scores passages (tests inject a fake); defaults to the built-in reranker. */
     rerankRunner?: RerankRunner;
+    /** The collection's hybrid search; absent = vector search only. */
+    hybrid?: HybridSettings;
+    /** The keyword index hybrid search reads; without it a hybrid search runs on vectors only. */
+    keywordIndex?: KeywordIndex;
+    /** Loads the keyword hits the vector search did not return (tests inject a fake); defaults to Chroma. */
+    fetchKeywordChunks?: KeywordChunkFetcher;
   },
 ): Promise<RetrievalResult & { timings: RetrievalTimings }> {
   const runtimeConfig = options.runtimeConfig;
@@ -885,26 +915,93 @@ export async function retrieveSources(
       wrapNetworkError(error, "retrieval");
     }
 
-    const ranked = docsWithScores
-      .sort((left, right) => left[1] - right[1])
-      .map(([doc, distanceScore]) => ({
-        documentId: doc.metadata.documentId as string | undefined,
-        sourcePath: portableSourcePath(doc.metadata.sourcePath, options.runtimeConfig),
-        sourceType: doc.metadata.sourceType as string | undefined,
-        chunkIndex: doc.metadata.chunkIndex as number | undefined,
-        distanceScore,
-        content: doc.pageContent,
-        ...sourceLocation(doc.metadata),
+    const toSource = (doc: Document, distanceScore: number | undefined, keywordRank?: number): RagSource => ({
+      documentId: doc.metadata.documentId as string | undefined,
+      sourcePath: portableSourcePath(doc.metadata.sourcePath, options.runtimeConfig),
+      sourceType: doc.metadata.sourceType as string | undefined,
+      chunkIndex: doc.metadata.chunkIndex as number | undefined,
+      ...(distanceScore !== undefined ? { distanceScore } : {}),
+      ...(keywordRank !== undefined ? { keywordRank } : {}),
+      content: doc.pageContent,
+      ...sourceLocation(doc.metadata),
+    });
+    const vectorSorted = [...docsWithScores].sort((left, right) => left[1] - right[1]);
+    let ranked: RagSource[];
+    let keyword: KeywordInfo | undefined;
+    if (options.hybrid) {
+      const weight = options.hybrid.weight ?? KEYWORD_WEIGHT_DEFAULT;
+      const vectorDocs: Document[] = vectorSorted.map(([doc, distance]) => new Document({
+        id: `${String(doc.metadata.documentId)}:${String(doc.metadata.chunkIndex)}`,
+        pageContent: doc.pageContent,
+        metadata: { ...doc.metadata, [CHUNK_DISTANCE_KEY]: distance },
       }));
-    // The threshold keeps a prefix of the ascending list, so distinct is a prefix of distinctAll.
+      let fused = vectorDocs;
+      let outcome: KeywordOutcome;
+      let keywordError: unknown;
+      if (!options.keywordIndex) {
+        outcome = { applied: false, reason: "keyword_index_missing", matches: 0 };
+      } else {
+        const fetchChunks = options.fetchKeywordChunks ?? queryChunksByIds;
+        const retriever = new SqliteKeywordRetriever({
+          index: options.keywordIndex,
+          physicalCollection: options.collectionName,
+          // The same number of candidates the vector search fetched.
+          limit: overFetchCount(rerankCount),
+          fetchByIds: (ids) => fetchChunks({
+            collectionName: options.collectionName,
+            queryVector,
+            ids,
+            runtimeConfig,
+            timeoutMs: runtimeConfig.ragTimeoutMs,
+            signal: options.abortSignal,
+          }),
+        });
+        try {
+          ({ docs: fused, outcome } = await fuseWithKeywords({ question, vectorDocs, keywordRetriever: retriever, keywordWeight: weight }));
+        } catch (error) {
+          // A keyword search that breaks never fails the search: vector order stays (only the client's abort ends it).
+          if (options.abortSignal?.aborted) {
+            throw interruptedError("Vector search", "client_closed", runtimeConfig.ragTimeoutMs, embeddingDetails);
+          }
+          logStep(`keyword search failed; collection=${options.collectionName}; reqId=${options.context?.requestId || "-"}; error=${errorMessage(error)}`);
+          fused = vectorDocs;
+          outcome = { applied: false, reason: "failed", matches: 0 };
+          keywordError = error;
+        }
+      }
+      keyword = { ...outcome, weight };
+      if (options.audit) {
+        // Like the reranker: a failed keyword search leaves its error (bounded) in the audit row.
+        options.audit.keyword = {
+          applied: outcome.applied,
+          ...(outcome.reason ? { reason: outcome.reason } : {}),
+          matches: outcome.matches,
+          ...(keywordError !== undefined ? { error: auditSafeText(errorMessage(keywordError), 300) } : {}),
+        };
+      }
+      ranked = fused.map((doc) => {
+        const distance = doc.metadata[CHUNK_DISTANCE_KEY];
+        const keywordRank = doc.metadata.keywordRank;
+        return toSource(
+          doc,
+          typeof distance === "number" ? distance : undefined,
+          typeof keywordRank === "number" ? keywordRank : undefined,
+        );
+      });
+    } else {
+      ranked = vectorSorted.map(([doc, distanceScore]) => toSource(doc, distanceScore));
+    }
+    // Repeated texts first, then the threshold on every passage (also those only the keyword search found).
     const distinctAll = removeOverlappingSources(ranked);
-    const distinct = distinctAll.filter((source) => (
+    const withinThreshold = (source: RagSource) => (
       source.distanceScore ?? Number.POSITIVE_INFINITY
-    ) <= settings.retrievalDistanceThreshold);
+    ) <= settings.retrievalDistanceThreshold;
+    const distinct = distinctAll.filter(withinThreshold);
     // What the threshold cost: passages that would have made the result (first k, or the reranker's pool).
-    const leftOut = distinctAll.slice(distinct.length, rerankCount);
+    const leftOut = distinctAll.slice(0, rerankCount).filter((source) => !withinThreshold(source));
     const thresholdLeftOut = leftOut.length;
-    const nearestLeftOutDistance = leftOut[0]?.distanceScore;
+    const leftOutDistances = leftOut.map((source) => source.distanceScore).filter((value): value is number => typeof value === "number");
+    const nearestLeftOutDistance = leftOutDistances.length > 0 ? Math.min(...leftOutDistances) : undefined;
     const searchFinishedAt = Date.now();
 
     let sources = distinct.slice(0, k);
@@ -977,6 +1074,7 @@ export async function retrieveSources(
       ...(thresholdLeftOut > 0 && typeof nearestLeftOutDistance === "number" ? { nearestLeftOutDistance } : {}),
       sources,
       ...(rerank ? { rerank } : {}),
+      ...(keyword ? { keyword } : {}),
       timings,
     };
   } catch (error) {
@@ -1009,6 +1107,10 @@ export async function answerQuestion(question: string, options: {
   /** See retrieveSources: the collection's reranker. */
   rerank?: RerankSettings;
   rerankRunner?: RerankRunner;
+  /** See retrieveSources: the collection's hybrid search, the keyword index and the chunk fetcher. */
+  hybrid?: HybridSettings;
+  keywordIndex?: KeywordIndex;
+  fetchKeywordChunks?: KeywordChunkFetcher;
   /** See retrieveSources: totalMs counts from the start of the HTTP request. */
   requestStartedAt?: number;
 }): Promise<{
@@ -1024,6 +1126,8 @@ export async function answerQuestion(question: string, options: {
   sources: RagSource[];
   /** Only when the collection has a reranker. */
   rerank?: RerankInfo;
+  /** Only when the collection has hybrid search. */
+  keyword?: KeywordInfo;
   /** Always set by answerQuestion (optional only so test doubles can leave it out). */
   timings?: QueryTimings;
 }> {
@@ -1072,6 +1176,9 @@ export async function answerQuestion(question: string, options: {
       collectionVerified: options.collectionVerified,
       rerank: options.rerank,
       rerankRunner: options.rerankRunner,
+      hybrid: options.hybrid,
+      keywordIndex: options.keywordIndex,
+      fetchKeywordChunks: options.fetchKeywordChunks,
     });
   } catch (error) {
     auditQueryFailure(error);
@@ -1267,6 +1374,7 @@ export async function answerQuestion(question: string, options: {
       ...leftOutFields,
       sources,
       ...(retrieval.rerank ? { rerank: retrieval.rerank } : {}),
+      ...(retrieval.keyword ? { keyword: retrieval.keyword } : {}),
       timings,
     };
   } catch (error) {

@@ -63,6 +63,8 @@ export type CollectionValidationDraft = {
   rerankModel?: string | null;
   rerankCandidates?: number | null;
   rerankMinScore?: number | null;
+  hybridSearch?: boolean;
+  keywordWeight?: number | null;
   changedFields: string[];
   activePhysicalCollection?: string;
   activeVersion?: string;
@@ -93,6 +95,8 @@ const IMMEDIATE_FIELDS = new Set([
   "rerankModel",
   "rerankCandidates",
   "rerankMinScore",
+  "hybridSearch",
+  "keywordWeight",
 ]);
 
 const REINDEX_FIELDS = new Set([
@@ -122,6 +126,8 @@ const VALIDATION_FIELD_ORDER = [
   "rerankModel",
   "rerankCandidates",
   "rerankMinScore",
+  "hybridSearch",
+  "keywordWeight",
   "embeddingProvider",
   "embeddingModel",
   "embeddingServiceId",
@@ -190,6 +196,8 @@ export function buildCreateCollectionInput(
     rerankModel: input.rerankModel,
     rerankCandidates: input.rerankCandidates,
     rerankMinScore: input.rerankMinScore,
+    hybridSearch: input.hybridSearch ?? runtimeConfig.collectionDefaults.hybridSearch,
+    keywordWeight: input.keywordWeight,
     distanceMetric: input.distanceMetric ?? runtimeConfig.collectionDefaults.distanceMetric,
     chunkSize: input.chunkSize ?? runtimeConfig.collectionDefaults.chunkSize,
     chunkOverlap: input.chunkOverlap ?? runtimeConfig.collectionDefaults.chunkOverlap,
@@ -220,6 +228,8 @@ export function buildCreateValidationDraft(
   const changedFields = VALIDATION_FIELD_ORDER.filter((field) => {
     if (field === "description") return input.description !== undefined;
     if (RERANK_FIELDS.includes(field)) return input[field as keyof CreateCollectionInput] != null;
+    if (field === "hybridSearch") return input.hybridSearch === true;
+    if (field === "keywordWeight") return input.keywordWeight != null;
     return true;
   });
 
@@ -238,6 +248,8 @@ export function buildCreateValidationDraft(
     rerankModel: input.rerankModel ?? null,
     rerankCandidates: input.rerankCandidates ?? null,
     rerankMinScore: input.rerankMinScore ?? null,
+    hybridSearch: input.hybridSearch ?? false,
+    keywordWeight: input.keywordWeight ?? null,
     changedFields,
   };
 }
@@ -261,6 +273,8 @@ function buildChangedFields(collection: RagCollection, patch: UpdateCollectionPa
   for (const field of RERANK_FIELDS as ("rerankModel" | "rerankCandidates" | "rerankMinScore")[]) {
     if (patch[field] !== undefined && (patch[field] ?? null) !== (collection[field] ?? null)) changed.push(field);
   }
+  if (patch.hybridSearch !== undefined && patch.hybridSearch !== collection.hybridSearch) changed.push("hybridSearch");
+  if (patch.keywordWeight !== undefined && patch.keywordWeight !== collection.keywordWeight) changed.push("keywordWeight");
   pushIfChanged("embeddingProvider", collection.embeddingProvider);
   pushIfChanged("embeddingModel", collection.embeddingModel);
   if (patch.embeddingServiceId !== undefined) {
@@ -313,6 +327,8 @@ export function buildUpdateValidationDraft(
     rerankModel: patch.rerankModel !== undefined ? patch.rerankModel : collection.rerankModel ?? null,
     rerankCandidates: patch.rerankCandidates !== undefined ? patch.rerankCandidates : collection.rerankCandidates ?? null,
     rerankMinScore: patch.rerankMinScore !== undefined ? patch.rerankMinScore : collection.rerankMinScore ?? null,
+    hybridSearch: patch.hybridSearch ?? collection.hybridSearch,
+    keywordWeight: patch.keywordWeight !== undefined ? patch.keywordWeight : collection.keywordWeight,
     changedFields,
     activePhysicalCollection: collection.activePhysicalCollection,
     activeVersion: collection.activeVersion,

@@ -82,6 +82,8 @@ type CollectionRow = {
   rerank_model: string | null;
   rerank_candidates: number | null;
   rerank_min_score: number | null;
+  hybrid_search: number;
+  keyword_weight: number | null;
   status: CollectionStatus;
   active_physical_collection: string | null;
   active_version: string | null;
@@ -289,6 +291,8 @@ function initializeSchema(db: SqliteDatabase): void {
       rerank_model TEXT,
       rerank_candidates INTEGER,
       rerank_min_score REAL,
+      hybrid_search INTEGER NOT NULL DEFAULT 0,
+      keyword_weight REAL,
       status TEXT NOT NULL,
       active_physical_collection TEXT,
       active_version TEXT,
@@ -539,6 +543,9 @@ function migrateSchema(db: SqliteDatabase): void {
   ensureColumn(db, "collections", "rerank_model", "TEXT");
   ensureColumn(db, "collections", "rerank_candidates", "INTEGER");
   ensureColumn(db, "collections", "rerank_min_score", "REAL");
+  // Hybrid search: keyword (BM25) results fused with the vector results at query time, never a re-index.
+  ensureColumn(db, "collections", "hybrid_search", "INTEGER NOT NULL DEFAULT 0");
+  ensureColumn(db, "collections", "keyword_weight", "REAL");
   // Incremental re-index (mode, full rebuild reason, reuse counts).
   ensureColumn(db, "index_jobs", "requested_mode", "TEXT NOT NULL DEFAULT 'auto'");
   ensureColumn(db, "index_jobs", "index_mode", "TEXT");
@@ -1631,6 +1638,8 @@ class SqliteCollectionRegistry implements CollectionRegistry, AdminUserStore, Se
         rerank_model,
         rerank_candidates,
         rerank_min_score,
+        hybrid_search,
+        keyword_weight,
         status,
         embedding_provider,
         embedding_model,
@@ -1654,6 +1663,8 @@ class SqliteCollectionRegistry implements CollectionRegistry, AdminUserStore, Se
         @rerankModel,
         @rerankCandidates,
         @rerankMinScore,
+        @hybridSearch,
+        @keywordWeight,
         'creating',
         @embeddingProvider,
         @embeddingModel,
@@ -1678,6 +1689,8 @@ class SqliteCollectionRegistry implements CollectionRegistry, AdminUserStore, Se
       rerankModel: input.rerankModel ?? null,
       rerankCandidates: input.rerankCandidates ?? null,
       rerankMinScore: input.rerankMinScore ?? null,
+      hybridSearch: input.hybridSearch ? 1 : 0,
+      keywordWeight: input.keywordWeight ?? null,
       embeddingProvider: input.embeddingProvider ?? "builtin",
       embeddingModel: input.embeddingModel,
       embeddingServiceId: input.embeddingProvider === "openai-compatible" ? input.embeddingServiceId ?? null : null,
@@ -1730,6 +1743,8 @@ class SqliteCollectionRegistry implements CollectionRegistry, AdminUserStore, Se
     addNullablePatch("rerankModel", "rerank_model", patch.rerankModel, updates, values);
     addNullablePatch("rerankCandidates", "rerank_candidates", patch.rerankCandidates, updates, values);
     addNullablePatch("rerankMinScore", "rerank_min_score", patch.rerankMinScore, updates, values);
+    addPatch("hybridSearch", "hybrid_search", patch.hybridSearch === undefined ? undefined : patch.hybridSearch ? 1 : 0, updates, values);
+    addNullablePatch("keywordWeight", "keyword_weight", patch.keywordWeight, updates, values);
     addPatch("status", "status", patch.status, updates, values);
     addPatch("embeddingProvider", "embedding_provider", patch.embeddingProvider, updates, values);
     addPatch("embeddingModel", "embedding_model", patch.embeddingModel, updates, values);
@@ -2917,6 +2932,8 @@ function mapCollectionRow(row: CollectionRow): RagCollection {
     rerankModel: row.rerank_model ?? undefined,
     rerankCandidates: row.rerank_candidates ?? undefined,
     rerankMinScore: row.rerank_min_score ?? undefined,
+    hybridSearch: row.hybrid_search === 1,
+    keywordWeight: row.keyword_weight ?? null,
     status: row.status,
     activePhysicalCollection: row.active_physical_collection ?? undefined,
     activeVersion: row.active_version ?? undefined,

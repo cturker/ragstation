@@ -143,6 +143,12 @@ export type RagCollection = {
   rerankModel?: string;
   rerankCandidates?: number;
   rerankMinScore?: number;
+  /**
+   * Hybrid search (query time only, never a re-index): keyword (BM25) results fused with the vector results.
+   * keywordWeight: weight of the keyword ranking in the fusion; null = the default (KEYWORD_WEIGHT_DEFAULT).
+   */
+  hybridSearch: boolean;
+  keywordWeight: number | null;
   /** Embedding the active index was built with; queries must use it. */
   activeEmbeddingProvider?: EmbeddingProvider;
   activeEmbeddingModel?: string;
@@ -340,6 +346,8 @@ export type CreateCollectionInput = {
   rerankModel?: string | null;
   rerankCandidates?: number | null;
   rerankMinScore?: number | null;
+  hybridSearch?: boolean;
+  keywordWeight?: number | null;
 };
 
 export type UpdateCollectionPatch = {
@@ -363,6 +371,9 @@ export type UpdateCollectionPatch = {
   rerankModel?: RagCollection["rerankModel"] | null;
   rerankCandidates?: RagCollection["rerankCandidates"] | null;
   rerankMinScore?: RagCollection["rerankMinScore"] | null;
+  hybridSearch?: RagCollection["hybridSearch"];
+  /** null: back to the default weight. */
+  keywordWeight?: RagCollection["keywordWeight"];
   activeEmbeddingProvider?: RagCollection["activeEmbeddingProvider"] | null;
   activeEmbeddingModel?: RagCollection["activeEmbeddingModel"] | null;
   activeEmbeddingServiceId?: RagCollection["activeEmbeddingServiceId"] | null;

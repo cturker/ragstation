@@ -28,6 +28,7 @@ describe("buildPhysicalCollection", () => {
       collection: {
         id: "collection-1",
         tenantId: "default",
+        hybridSearch: false, keywordWeight: null,
         displayName: "Test",
         status: "indexing",
         documentsChanged: false, sourceFolder: null,
@@ -130,6 +131,7 @@ describe("buildPhysicalCollection", () => {
       collection: {
         id: "collection-files",
         tenantId: "default",
+        hybridSearch: false, keywordWeight: null,
         displayName: "Files",
         status: "indexing",
         documentsChanged: false, sourceFolder: null,
@@ -204,6 +206,7 @@ describe("buildPhysicalCollection", () => {
     await buildPhysicalCollection({
       collection: {
         id: "collection-cap", tenantId: "default", displayName: "Cap", status: "indexing", documentsChanged: false, sourceFolder: null,
+        hybridSearch: false, keywordWeight: null,
         embeddingProvider: "builtin" as const, embeddingModel: "m", distanceMetric: "l2", chromaCollectionConfiguration: {},
         chunkSize: 100, chunkOverlap: 0, retrievalK: 5, retrievalDistanceThreshold: 0.5, createdBy: "system",
         createdAt: "2026-06-04T00:00:00.000Z", updatedAt: "2026-06-04T00:00:00.000Z",
@@ -256,6 +259,7 @@ describe("buildPhysicalCollection", () => {
       collection: {
         id: "col-1",
         tenantId: "t1",
+        hybridSearch: false, keywordWeight: null,
         displayName: "Test",
         status: "indexing",
         documentsChanged: false, sourceFolder: null,
@@ -317,6 +321,7 @@ describe("buildPhysicalCollection", () => {
         collection: {
           id: "collection-1",
           tenantId: "default",
+          hybridSearch: false, keywordWeight: null,
           displayName: "Test",
           status: "indexing",
           documentsChanged: false, sourceFolder: null,
@@ -363,6 +368,7 @@ describe("buildPhysicalCollection", () => {
     const collection = {
       id: "col-empty-docs",
       tenantId: "t1",
+      hybridSearch: false, keywordWeight: null,
       displayName: "Empty Docs",
       status: "indexing" as const,
       documentsChanged: false, sourceFolder: null,
@@ -448,6 +454,7 @@ describe("buildPhysicalCollection", () => {
     const collection = {
       id: "col-empty-chunks",
       tenantId: "t1",
+      hybridSearch: false, keywordWeight: null,
       displayName: "Empty Chunks",
       status: "indexing" as const,
       documentsChanged: false, sourceFolder: null,
@@ -803,6 +810,7 @@ describe("buildPhysicalCollection: server folder collections", () => {
   const folderCollection = {
     id: "col-folder",
     tenantId: "default",
+    hybridSearch: false, keywordWeight: null,
     displayName: "Folder",
     status: "indexing" as const,
     documentsChanged: false,

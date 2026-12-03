@@ -16,6 +16,7 @@ import { closeRerankModels, prepareRerankModel, rerankModelState } from "./reran
 import { createLocalModelService } from "./localModels/service.js";
 import { isLocalModelStore } from "./localModels/types.js";
 import { closeParsingWorker } from "./ingestion/parsingWorkerHost.js";
+import { keywordIndexPath, SqliteKeywordIndex, type KeywordIndex } from "./keywordIndex/index.js";
 import {
   createConsoleLogSink,
   createPersistentOperationalLogSink,
@@ -183,6 +184,11 @@ export function formatChatStatus(): string {
 export async function startServer(input: {
   runtimeConfig?: ResolvedConfig;
   registry?: CollectionRegistry;
+  /**
+   * The keyword index (hybrid search). Without one, the server opens `keyword-index.sqlite` next to its own registry
+   * file; an injected registry (tests) gets none, because its location is not known.
+   */
+  keywordIndex?: KeywordIndex;
   jobRunner?: IndexJobRunner;
   log?: StartupLogger;
   logEvent?: OperationalLogSink;
@@ -194,6 +200,8 @@ export async function startServer(input: {
 } = {}) {
   const runtimeConfig = input.runtimeConfig ?? config;
   const registry = input.registry ?? createSqliteCollectionRegistry({ dbPath: runtimeConfig.registryPath });
+  const keywordIndex = input.keywordIndex
+    ?? (input.registry ? undefined : new SqliteKeywordIndex(keywordIndexPath(runtimeConfig.registryPath)));
   const log = input.log ?? console;
   // The settings saved in the admin panel, over their defaults (before anything reads them).
   await loadStoredSettings(registry, runtimeConfig, (message) => log.log(message));
@@ -221,7 +229,8 @@ export async function startServer(input: {
   await localModels?.resumeInterrupted();
 
   const adminAuth = createAdminAuthService({ users: isAdminUserStore(registry) ? registry : NO_ADMIN_USERS });
-  const app = createApp({ registry, jobRunner, runtimeConfig, logEvent: rawLogEvent, adminAuth, localModels });
+  // TODO(hybrid search): the indexing side (job runner, cleanup) gets this same instance in a later step.
+  const app = createApp({ registry, jobRunner, runtimeConfig, logEvent: rawLogEvent, adminAuth, localModels, keywordIndex });
   const server = await new Promise<ReturnType<typeof app.listen>>((resolve) => {
     const startedServer = app.listen(runtimeConfig.port, () => {
       log.log(`RAGStation listening on http://localhost:${runtimeConfig.port}`);
@@ -287,13 +296,13 @@ export async function startServer(input: {
     clearInterval(staleJobTimer);
   };
 
-  return { app, server, registry, jobRunner, startupMaintenancePromise, stopBackgroundChecks };
+  return { app, server, registry, keywordIndex, jobRunner, startupMaintenancePromise, stopBackgroundChecks };
 }
 
 async function main(): Promise<void> {
   // A setting that moved to the admin panel stops the start, instead of being ignored without a word.
   assertNoRemovedSettings();
-  const { server, jobRunner, registry, stopBackgroundChecks } = await startServer();
+  const { server, jobRunner, registry, keywordIndex, stopBackgroundChecks } = await startServer();
 
   const shutdown = async (signal: string) => {
     console.log(`Received ${signal}. Starting graceful shutdown...`);
@@ -328,7 +337,8 @@ async function main(): Promise<void> {
       // The document parsing worker too (index jobs are done).
       await closeParsingWorker();
 
-      // 3. Close registry
+      // 3. Close the keyword index and the registry
+      keywordIndex?.close();
       if (registry) {
         registry.close?.();
         console.log("Registry closed.");

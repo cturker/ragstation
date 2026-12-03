@@ -221,6 +221,24 @@ describe("settings API (GET/PUT /v1/admin/settings)", () => {
     }
   });
 
+  it("hybridSearch is off by default, in New collections, and a change reaches the create defaults at once", async () => {
+    assert.equal(SETTING_DEFAULTS.hybridSearch, false);
+    const definition = SETTING_DEFINITIONS.find((entry) => entry.key === "hybridSearch");
+    assert.deepEqual([definition?.group, definition?.type, definition?.label], ["collections", "boolean", "Hybrid search"]);
+    await start();
+    const admin = await login("admin");
+    const read = await call("GET", "/v1/admin/settings", undefined, { cookie: admin });
+    assert.ok(read.body.groups.find((group: any) => group.id === "collections").settings.some((entry: any) => entry.key === "hybridSearch"));
+    assert.equal((await call("GET", "/v1/admin/config/defaults", undefined, { cookie: admin })).body.collectionDefaults.hybridSearch, false);
+
+    await put(admin, { hybridSearch: true });
+    assert.equal(runtimeConfig.collectionDefaults.hybridSearch, true);
+    assert.equal((await call("GET", "/v1/admin/config/defaults", undefined, { cookie: admin })).body.collectionDefaults.hybridSearch, true);
+    assert.equal((await put(admin, { hybridSearch: "yes" })).status, 400);
+    await put(admin, { hybridSearch: null });
+    assert.equal(runtimeConfig.collectionDefaults.hybridSearch, false);
+  });
+
   it("checkForUpdates is on by default, in Housekeeping, and server-info.release follows it at once", async () => {
     await start();
     const admin = await login("admin");

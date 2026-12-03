@@ -224,6 +224,7 @@ describe("indexing jobs", () => {
       getVisibleCollection: async () => ({
         id: "col-1",
         tenantId: "tenant-x",
+        hybridSearch: false, keywordWeight: null,
         displayName: "Test",
         status: "indexing",
         sourceFolder: null,

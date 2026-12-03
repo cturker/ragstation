@@ -402,6 +402,7 @@ export async function loadConfigDefaults() {
     }
 
     if (token === loadTokens.configDefaults) {
+        syncHybridCreateDefault();
         syncConfigDefaultsPanel();
         renderChatLlmStatus();
     }
@@ -454,13 +455,14 @@ export function normalizeServiceModels(list) {
 export function clearEditorForm() {
     Object.values(EDIT_FIELD_IDS).forEach((id) => {
         const element = document.getElementById(id);
-        if (element) {
+        if (element && element.type !== "checkbox") {
             element.value = "";
             delete element.dataset.value;
         }
     });
     elements.editId.value = "";
     syncRerankFields(null);
+    syncHybridFields(null);
     syncSourceFields(null);
 
     syncModelDiscoveryPanel();
@@ -530,6 +532,62 @@ export function syncRerankFields(collection) {
     if (elements.editRerankCandidates) elements.editRerankCandidates.value = collection?.rerankCandidates ?? "";
     if (elements.editRerankMinScore) elements.editRerankMinScore.value = collection?.rerankMinScore ?? "";
     renderRerankStatus(collection);
+}
+
+/** The limits of the keyword weight come from GET /v1/admin/server-info (hybridSearch); the panel keeps no copy. */
+export function syncHybridOptions() {
+    const weight = elements.editKeywordWeight;
+    const hybrid = state.serverInfo?.hybridSearch;
+    if (!weight || !hybrid) return;
+    if (Number.isFinite(hybrid.minKeywordWeight)) weight.min = String(hybrid.minKeywordWeight);
+    if (Number.isFinite(hybrid.maxKeywordWeight)) weight.max = String(hybrid.maxKeywordWeight);
+    weight.placeholder = Number.isFinite(hybrid.defaultKeywordWeight) ? `Default: ${hybrid.defaultKeywordWeight}` : "";
+}
+
+/**
+ * Fills the hybrid search fields from a collection (null: a new collection, which starts from the server default
+ * until the person changes it) and shows whether its index has a keyword index.
+ */
+export function syncHybridFields(collection) {
+    const checkbox = elements.editHybridSearch;
+    if (!checkbox) return;
+    syncHybridOptions();
+    if (collection) {
+        checkbox.checked = collection.hybridSearch === true;
+        delete checkbox.dataset.touched;
+    } else {
+        delete checkbox.dataset.touched;
+        checkbox.checked = state.configDefaults?.collectionDefaults?.hybridSearch === true;
+    }
+    if (elements.editKeywordWeight) elements.editKeywordWeight.value = collection?.keywordWeight ?? "";
+    renderKeywordIndexStatus(collection);
+}
+
+/** A new collection shows the server default until the person touches the box (the defaults may arrive late). */
+export function syncHybridCreateDefault() {
+    const checkbox = elements.editHybridSearch;
+    if (!checkbox || elements.editId?.value || checkbox.dataset.touched === "1") return;
+    checkbox.checked = state.configDefaults?.collectionDefaults?.hybridSearch === true;
+}
+
+/** Same box as the reranker's: what it means on the left, a badge on the right. Only a collection with an index has one. */
+function renderKeywordIndexStatus(collection) {
+    const box = elements.editKeywordIndexStatus;
+    if (!box) return;
+    const keywordIndex = collection?.keywordIndex;
+    if (keywordIndex !== "ready" && keywordIndex !== "missing") {
+        clearNode(box);
+        box.classList.add("hidden");
+        return;
+    }
+    const ready = keywordIndex === "ready";
+    const tone = ready ? "bg-emerald-100 text-emerald-700" : "bg-amber-100 text-amber-700";
+    const text = ready
+        ? "Keyword index ready"
+        : "Keyword index missing: re-index to build it (incremental, no re-embedding). Until then searches use the search by meaning only.";
+    clearNode(box);
+    box.classList.remove("hidden");
+    box.append(createEl("p", "text-xs text-slate-600", text), createEl("span", `shrink-0 rounded-full px-2 py-1 text-[11px] font-bold uppercase tracking-wider ${tone}`, ready ? "Ready" : "Missing"));
 }
 
 /** While the reranker downloads or loads, the status line asks the server again every few seconds. */
@@ -611,6 +669,7 @@ export function setupEditorTab(collection) {
     elements.editRetrievalK.value = collection.retrievalK ?? "";
     elements.editRetrievalDistanceThreshold.value = collection.retrievalDistanceThreshold ?? "";
     syncRerankFields(collection);
+    syncHybridFields(collection);
     syncSourceFields(collection);
     if (elements.editEmbeddingProvider) {
         elements.editEmbeddingProvider.value = collection.embeddingProvider || "";
@@ -658,6 +717,8 @@ export function readEditorValues() {
         rerankModel: readTrimmed(EDIT_FIELD_IDS.rerankModel),
         rerankCandidates: readOptionalInteger(EDIT_FIELD_IDS.rerankCandidates),
         rerankMinScore: readOptionalNumber(EDIT_FIELD_IDS.rerankMinScore),
+        hybridSearch: document.getElementById(EDIT_FIELD_IDS.hybridSearch)?.checked === true,
+        keywordWeight: readOptionalNumber(EDIT_FIELD_IDS.keywordWeight),
         embeddingProvider: readTrimmed(EDIT_FIELD_IDS.embeddingProvider),
         embeddingServiceId: readTrimmed(EDIT_FIELD_IDS.embeddingServiceId),
         embeddingModel: readTrimmed(EDIT_FIELD_IDS.embeddingModel),
@@ -674,7 +735,7 @@ export function validateCollectionForm(mode) {
     if (mode === "create" && sourceFolderChoiceMissing()) {
         errors.push("Choose the server folder, or choose Upload documents.");
     }
-    for (const field of ["chunkSize", "chunkOverlap", "retrievalK", "retrievalDistanceThreshold", "rerankCandidates", "rerankMinScore"]) {
+    for (const field of ["chunkSize", "chunkOverlap", "retrievalK", "retrievalDistanceThreshold", "rerankCandidates", "rerankMinScore", "keywordWeight"]) {
         if (Number.isNaN(values[field])) errors.push(`${formatValidationFieldLabel(field)} must be a number.`);
     }
     return errors;
@@ -705,6 +766,9 @@ export function buildCollectionPayload(mode) {
         addIfText(payload, "rerankModel", values.rerankModel);
         addIfNumber(payload, "rerankCandidates", values.rerankCandidates);
         addIfNumber(payload, "rerankMinScore", values.rerankMinScore);
+        // Left untouched, a new collection takes the server default (the setting Hybrid search).
+        if (elements.editHybridSearch?.dataset.touched === "1") payload.hybridSearch = values.hybridSearch;
+        addIfNumber(payload, "keywordWeight", values.keywordWeight);
         addIfText(payload, "embeddingProvider", values.embeddingProvider);
         addIfText(payload, "embeddingModel", values.embeddingModel);
         if (selectedEmbeddingProvider() === "openai-compatible") addIfText(payload, "embeddingServiceId", values.embeddingServiceId);
@@ -740,6 +804,10 @@ export function buildCollectionPayload(mode) {
         if (Number.isNaN(values[key]) || values[key] === initial[key]) return;
         payload[key] = values[key] ?? null;
     });
+
+    // Hybrid search: a changed box is sent as it is; an emptied weight goes back to the default (null).
+    if (values.hybridSearch !== initial.hybridSearch) payload.hybridSearch = values.hybridSearch;
+    if (!Number.isNaN(values.keywordWeight) && values.keywordWeight !== initial.keywordWeight) payload.keywordWeight = values.keywordWeight ?? null;
 
     return payload;
 }
