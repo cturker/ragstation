@@ -440,11 +440,17 @@ export type AuditLogRecord = {
   message?: string;
   details?: Record<string, unknown>;
   latencyMs?: number;
+  /** The collection access key a public request used. */
+  accessKeyId?: string;
+  /** The client's address: admin requests always; public ones only with the setting auditClientDetails. */
+  clientIp?: string;
 };
 
 export type ListAuditLogInput = {
   collectionId?: string[];
   operation?: string[];
+  accessKeyId?: string[];
+  status?: string[];
   limit?: number;
   cursor?: string | null;
 };

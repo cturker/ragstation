@@ -1,0 +1,87 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import { createSqliteCollectionRegistry } from "../src/collections/sqliteRegistry.js";
+import { parseTrustProxy } from "../src/config.js";
+import type { RequestContext } from "../src/http/requestContext.js";
+import { requestSourceFields } from "../src/observability/logger.js";
+
+const tenantA = { tenantId: "tenant-a", userId: "admin", requestId: "r" };
+const tenantB = { tenantId: "tenant-b", userId: "admin", requestId: "r" };
+
+describe("RAG_TRUST_PROXY", () => {
+  it("is off when empty or 0, takes a number of proxies or a list of names, addresses and ranges", () => {
+    assert.equal(parseTrustProxy(undefined), false);
+    assert.equal(parseTrustProxy("0"), false);
+    assert.equal(parseTrustProxy("2"), 2);
+    assert.equal(parseTrustProxy("loopback"), "loopback");
+    assert.equal(parseTrustProxy("loopback, 10.0.0.0/8 ,fd00::/8,192.168.1.5"), "loopback,10.0.0.0/8,fd00::/8,192.168.1.5");
+  });
+
+  it("refuses true, nonsense and bad ranges", () => {
+    for (const value of ["true", "yes", "11", "10.0.0.0/33", "10.0.0/8", "fd00::/129", "1.2.3.4/8/9", "-1", ",", " , ", "0.0.0.0/0", "::/0"]) {
+      assert.throws(() => parseTrustProxy(value), /RAG_TRUST_PROXY/, value);
+    }
+  });
+});
+
+describe("who sent a request, in the audit log", () => {
+  const client = { ip: "203.0.113.7", origin: "https://shop.example.com", userAgent: "ShopBot/1.0" };
+  const keyContext: RequestContext = {
+    ...tenantA,
+    userId: "access-key",
+    accessKey: { id: "ak_1", name: "Shop", collectionId: "c1", maxRequestsPerMinute: 60 },
+    client,
+  };
+
+  it("public requests: the key and website, the end user's address and agent only when the setting is on", () => {
+    assert.deepEqual(requestSourceFields(keyContext, "/v1/rag/collections/c1/query"), {
+      userId: undefined,
+      accessKeyId: "ak_1",
+      clientIp: undefined,
+      details: { accessKeyName: "Shop", origin: "https://shop.example.com" },
+    });
+    assert.deepEqual(requestSourceFields(keyContext, "/v1/rag/collections/c1/query", { recordPublicClientDetails: () => true }), {
+      userId: undefined,
+      accessKeyId: "ak_1",
+      clientIp: "203.0.113.7",
+      details: { accessKeyName: "Shop", origin: "https://shop.example.com", userAgent: "ShopBot/1.0" },
+    });
+  });
+
+  it("admin requests: the user and the address, never the agent", () => {
+    const admin: RequestContext = { ...tenantA, client };
+    assert.deepEqual(requestSourceFields(admin, "/v1/admin/settings"), {
+      userId: "admin",
+      accessKeyId: undefined,
+      clientIp: "203.0.113.7",
+      details: { origin: "https://shop.example.com" },
+    });
+  });
+});
+
+describe("audit log filters", () => {
+  it("filters by access key and status, scoped by tenant", async () => {
+    const registry = createSqliteCollectionRegistry({ dbPath: ":memory:" });
+    const rows = [
+      { tenantId: "tenant-a", operation: "query", status: "succeeded" as const, accessKeyId: "ak_1", clientIp: "203.0.113.7" },
+      { tenantId: "tenant-a", operation: "query", status: "failed" as const, accessKeyId: "ak_1" },
+      { tenantId: "tenant-a", operation: "query", status: "succeeded" as const, accessKeyId: "ak_2" },
+      { tenantId: "tenant-a", operation: "settings_update", status: "succeeded" as const },
+      { tenantId: "tenant-b", operation: "query", status: "succeeded" as const, accessKeyId: "ak_1" },
+    ];
+    for (const row of rows) await registry.appendOperationalLog!(row);
+
+    const byKey = await registry.listAuditLog!(tenantA, { accessKeyId: ["ak_1"] });
+    assert.equal(byKey.auditLog.length, 2, "another tenant's row with the same key id is not listed");
+    assert.deepEqual(byKey.auditLog.map((row) => row.status).sort(), ["failed", "succeeded"]);
+    assert.equal(byKey.auditLog.find((row) => row.status === "succeeded")?.clientIp, "203.0.113.7");
+
+    const failed = await registry.listAuditLog!(tenantA, { status: ["failed"] });
+    assert.deepEqual(failed.auditLog.map((row) => row.accessKeyId), ["ak_1"]);
+
+    const both = await registry.listAuditLog!(tenantA, { accessKeyId: ["ak_1", "ak_2"], status: ["succeeded"] });
+    assert.equal(both.auditLog.length, 2);
+    assert.equal((await registry.listAuditLog!(tenantB, { accessKeyId: ["ak_2"] })).auditLog.length, 0);
+    registry.close?.();
+  });
+});

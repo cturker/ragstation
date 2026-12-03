@@ -93,6 +93,7 @@ import { appVersion } from "../version.js";
 import { prepareRerankModel, rerankModelState } from "../reranking/builtinReranker.js";
 import { loadCollectionSystemPrompt, loadDefaultSystemPrompt, storedSystemPrompt } from "../systemPrompts.js";
 import { processStats } from "../observability/processStats.js";
+import { OPERATIONAL_LOG_STATUSES } from "../observability/logger.js";
 import { isActiveJob, summarizeJobProgress, type IndexJobProgressSummary } from "../indexing/jobProgress.js";
 
 type UploadRequest = Request & { uploadFolder?: string; rejectedUploads?: RejectedUpload[] };
@@ -300,6 +301,13 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
         : undefined;
     const collectionIds = normalizeStringList(query.collectionId);
     const operationValues = normalizeStringList(query.operation);
+    const accessKeyIds = normalizeStringList(query.accessKeyId);
+    const statuses = normalizeStringList(query.status);
+    const unknownStatus = statuses.find((status) => !(OPERATIONAL_LOG_STATUSES as readonly string[]).includes(status));
+    if (unknownStatus !== undefined) {
+      throw new HttpError(400, "INVALID_REQUEST_BODY",
+        `Invalid audit log status: ${unknownStatus}. Use ${OPERATIONAL_LOG_STATUSES.join(", ")}.`);
+    }
 
     if (limit !== undefined && (!Number.isFinite(limit) || !Number.isInteger(limit) || limit <= 0)) {
       throw new HttpError(400, "INVALID_REQUEST_BODY", "Invalid audit log limit.");
@@ -308,6 +316,9 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
     return {
       collectionId: collectionIds.length > 0 ? collectionIds : undefined,
       operation: operationValues.length > 0 ? operationValues : undefined,
+      // Another tenant's key id matches nothing: every audit query is scoped by the tenant.
+      accessKeyId: accessKeyIds.length > 0 ? accessKeyIds : undefined,
+      status: statuses.length > 0 ? statuses : undefined,
       cursor: cursor || undefined,
       limit,
     };

@@ -23,6 +23,8 @@ const ADDED_COLUMNS: Array<[table: string, column: string]> = [
   ["collections", "rerank_model"],
   ["collections", "rerank_candidates"],
   ["collections", "rerank_min_score"],
+  ["operational_logs", "access_key_id"],
+  ["operational_logs", "client_ip"],
 ];
 
 /**
@@ -86,6 +88,8 @@ describe("a registry created by the last release", () => {
     const old = new Database(dbPath);
     // The last release stored no id for a collection on the (now removed) "server" embedding service.
     old.prepare("UPDATE collections SET embedding_service_id = NULL, active_embedding_provider = 'openai-compatible', active_embedding_service_id = NULL WHERE id = ?").run(serverCollection.id);
+    // The last release had no index on the audit log's key column (an indexed column cannot be dropped).
+    old.exec("DROP INDEX IF EXISTS idx_operational_logs_access_key_desc");
     for (const [table, column] of ADDED_COLUMNS) old.exec(`ALTER TABLE ${table} DROP COLUMN ${column}`);
     addRemovedCollectionColumns(old);
     old.close();

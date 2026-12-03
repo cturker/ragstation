@@ -1,6 +1,7 @@
 import os from "node:os";
 import path from "node:path";
 import { existsSync, readFileSync } from "node:fs";
+import { isIP } from "node:net";
 import { z } from "zod";
 import { detectAvailableCpus, resolveBuiltinThreads } from "./embeddings/models.js";
 
@@ -49,6 +50,7 @@ export const MACHINE_ENV = {
   builtinThreads: "RAG_EMBEDDING_BUILTIN_THREADS",
   sampleCollection: "RAG_SAMPLE_COLLECTION",
   sourceFoldersDir: "RAG_SOURCE_FOLDERS_DIR",
+  trustProxy: "RAG_TRUST_PROXY",
 } as const;
 
 function envValue(env: NodeJS.ProcessEnv, name: string): string | undefined {
@@ -62,6 +64,39 @@ function envInteger(env: NodeJS.ProcessEnv, name: string, fallback: number, chec
   const value = Number(raw);
   if (!Number.isInteger(value) || !check(value)) throw new Error(`Invalid ${name}: expected ${rule}, got "${raw}".`);
   return value;
+}
+
+const TRUST_PROXY_NAMES = new Set(["loopback", "linklocal", "uniquelocal"]);
+
+/**
+ * Express's "trust proxy" from RAG_TRUST_PROXY: empty = off (req.ip is the connecting address); a number = that many
+ * proxies in front; or a comma-separated list of loopback / linklocal / uniquelocal / addresses / CIDR ranges.
+ * "true" (trust every X-Forwarded-For) is refused: any client could then claim any address.
+ */
+export function parseTrustProxy(raw: string | undefined): false | number | string {
+  if (raw === undefined) return false;
+  const name = MACHINE_ENV.trustProxy;
+  if (/^\d+$/.test(raw)) {
+    const hops = Number(raw);
+    if (hops > 10) throw new Error(`Invalid ${name}: at most 10 proxies, got "${raw}".`);
+    return hops === 0 ? false : hops;
+  }
+  const entries = raw.split(",").map((entry) => entry.trim()).filter(Boolean);
+  // A /0 range is every address: the same as "true".
+  const validPrefix = (prefix: string, version: number) =>
+    /^\d+$/.test(prefix) && Number(prefix) >= 1 && Number(prefix) <= (version === 6 ? 128 : 32);
+  for (const entry of entries) {
+    const [address, prefix, ...rest] = entry.split("/");
+    const version = isIP(address ?? "");
+    if (!TRUST_PROXY_NAMES.has(entry) && (rest.length > 0 || version === 0 || (prefix !== undefined && !validPrefix(prefix, version)))) {
+      throw new Error(`Invalid ${name}: expected a number of proxies (such as 1), or loopback / linklocal / `
+        + `uniquelocal / IP addresses / CIDR ranges separated by commas, got "${raw}".`);
+    }
+  }
+  if (entries.length === 0) {
+    throw new Error(`Invalid ${name}: expected a number of proxies (such as 1) or a list of proxies, got "${raw}".`);
+  }
+  return entries.join(",");
 }
 
 function sourceFoldersDir(env: NodeJS.ProcessEnv, cwd: string): string | null {
@@ -143,6 +178,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, cwd = process.c
      * In Docker it is a read-only bind mount.
      */
     sourceFoldersDir: sourceFoldersDir(env, cwd),
+    /** Express "trust proxy": which proxies' X-Forwarded-For gives the client address (audit log, login lockout). */
+    trustProxy: parseTrustProxy(envValue(env, MACHINE_ENV.trustProxy)),
     readyTimeoutMs: READY_TIMEOUT_MS,
 
     // ---- Panel settings (src/settings.ts applies the saved values onto these fields, at start and on every save) ----

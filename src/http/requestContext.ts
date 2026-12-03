@@ -9,8 +9,21 @@ export type RequestContext = {
    * Set only by the /v1/rag access layer for a request with a valid collection access key (never from a header):
    * the request may read only this collection, and its rate limit is the key's.
    */
-  accessKey?: { id: string; collectionId: string; maxRequestsPerMinute: number };
+  accessKey?: { id: string; name: string; collectionId: string; maxRequestsPerMinute: number };
+  /**
+   * Who sent the request, for the audit log only (never for access decisions): the address follows RAG_TRUST_PROXY,
+   * origin and user agent are what the client sent, cut to a safe length.
+   */
+  client?: { ip?: string; origin?: string; userAgent?: string };
 };
+
+/** Longest origin / user agent kept for the audit log. */
+const MAX_CLIENT_FIELD_LENGTH = 200;
+
+function clip(value: string | undefined): string | undefined {
+  const trimmed = value?.trim();
+  return trimmed ? trimmed.slice(0, MAX_CLIENT_FIELD_LENGTH) : undefined;
+}
 
 function readHeaderValue(value: string | string[] | undefined): string | undefined {
   if (Array.isArray(value)) {
@@ -25,5 +38,10 @@ export function createRequestContext(req: Request): RequestContext {
     requestId: readHeaderValue(req.headers["x-request-id"])?.trim() || randomUUID(),
     tenantId: readHeaderValue(req.headers["x-tenant-id"])?.trim() || "default",
     userId: readHeaderValue(req.headers["x-user-id"])?.trim() || "local-dev",
+    client: {
+      ip: req.ip ?? req.socket?.remoteAddress ?? undefined,
+      origin: clip(readHeaderValue(req.headers.origin)),
+      userAgent: clip(readHeaderValue(req.headers["user-agent"])),
+    },
   };
 }

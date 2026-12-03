@@ -134,7 +134,7 @@ export function createRagAccessMiddleware(deps: {
           ...context,
           tenantId: key.tenantId,
           userId: "access-key",
-          accessKey: { id: key.id, collectionId: key.collectionId, maxRequestsPerMinute },
+          accessKey: { id: key.id, name: key.name, collectionId: key.collectionId, maxRequestsPerMinute },
         } satisfies RequestContext;
         touch(key.id);
 

@@ -1,7 +1,8 @@
 import type { NextFunction, Request, Response } from "express";
 import type { RequestContext } from "../http/requestContext.js";
 
-export type OperationalLogStatus = "started" | "succeeded" | "failed" | "rejected" | "skipped" | "cancelled";
+export const OPERATIONAL_LOG_STATUSES = ["started", "succeeded", "failed", "rejected", "skipped", "cancelled"] as const;
+export type OperationalLogStatus = (typeof OPERATIONAL_LOG_STATUSES)[number];
 
 export type OperationalLogEvent = {
   timestamp?: string;
@@ -17,6 +18,10 @@ export type OperationalLogEvent = {
   errorCode?: string;
   message?: string;
   details?: Record<string, unknown>;
+  /** The collection access key a public request used (its id, never the secret). */
+  accessKeyId?: string;
+  /** The client's address (req.ip, which follows RAG_TRUST_PROXY). */
+  clientIp?: string;
 };
 
 export type OperationalLogSink = (event: OperationalLogEvent) => void;
@@ -93,9 +98,46 @@ export function normalizeLogEvent(event: OperationalLogEvent): OperationalLogEve
   };
 }
 
-export function createOperationalHttpLogger(logEvent: OperationalLogSink): (req: Request, res: Response, next: NextFunction) => void {
+export type OperationalHttpLoggerOptions = {
+  /** Whether public (/v1/rag) rows get the client's address and user agent (the setting auditClientDetails). */
+  recordPublicClientDetails?: () => boolean;
+};
+
+/**
+ * Who sent a request, as audit log fields: the access key (id in its column, name in details), the website (origin),
+ * and the client address. Admin requests always carry the address (who changed what, from where); public requests
+ * only when recordPublicClientDetails says so, because there it is an end user's personal data.
+ */
+export function requestSourceFields(
+  context: RequestContext | undefined,
+  path: string,
+  options: OperationalHttpLoggerOptions = {},
+): Pick<OperationalLogEvent, "userId" | "accessKeyId" | "clientIp"> & { details: Record<string, unknown> } {
+  const accessKey = context?.accessKey;
+  const client = context?.client;
+  const isAdmin = path.startsWith("/v1/admin");
+  const publicDetails = !isAdmin && (options.recordPublicClientDetails?.() ?? false);
+  const details: Record<string, unknown> = {};
+  if (accessKey) details.accessKeyName = accessKey.name;
+  if (client?.origin) details.origin = client.origin;
+  if (publicDetails && client?.userAgent) details.userAgent = client.userAgent;
+  return {
+    // A key request has no user: the key column says who it was.
+    userId: accessKey ? undefined : context?.userId,
+    accessKeyId: accessKey?.id,
+    clientIp: isAdmin || publicDetails ? client?.ip : undefined,
+    details,
+  };
+}
+
+export function createOperationalHttpLogger(
+  logEvent: OperationalLogSink,
+  options: OperationalHttpLoggerOptions = {},
+): (req: Request, res: Response, next: NextFunction) => void {
   return (req, res, next) => {
     const startedAt = Date.now();
+    // Read now: once a mounted router has run, req.path is the path inside that router.
+    const fullPath = req.path;
     const target = getHttpOperationTarget(req);
     if (!target) {
       next();
@@ -106,10 +148,13 @@ export function createOperationalHttpLogger(logEvent: OperationalLogSink): (req:
       const context = res.locals.requestContext as RequestContext | undefined;
       // A text/event-stream response is 200 even when the request failed; the error event's status counts.
       const statusCode = typeof res.locals.streamStatusCode === "number" ? res.locals.streamStatusCode : res.statusCode;
+      const source = requestSourceFields(context, fullPath, options);
       emitOperationalLog(logEvent, {
         requestId: context?.requestId,
         tenantId: context?.tenantId,
-        userId: context?.userId,
+        userId: source.userId,
+        accessKeyId: source.accessKeyId,
+        clientIp: source.clientIp,
         collectionId: res.locals.collectionId ?? target.collectionId,
         physicalCollection: res.locals.physicalCollection,
         jobId: res.locals.jobId ?? target.jobId,
@@ -119,9 +164,10 @@ export function createOperationalHttpLogger(logEvent: OperationalLogSink): (req:
         errorCode: res.locals.errorCode,
         details: {
           method: req.method,
-          path: req.path,
+          path: fullPath,
           statusCode,
           ...(res.locals.stageStream ? { stream: true } : {}),
+          ...source.details,
           ...(res.locals.auditDetails ?? {}),
         },
       });

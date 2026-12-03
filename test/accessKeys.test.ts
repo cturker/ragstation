@@ -274,6 +274,61 @@ describe("the public RAG API with access keys", () => {
     assert.equal(own2.body.activeVersion, "v1");
   });
 
+  it("audit rows name the key and its website; admin rows the client address, which follows RAG_TRUST_PROXY", async () => {
+    const { registry: reg } = await start({ overrides: { trustProxy: 1 } });
+    const { own, bearer, key } = await seed(reg);
+    const forwarded = { "x-forwarded-for": "203.0.113.7" };
+    const retrieve = await call("POST", `/v1/rag/collections/${own.id}/retrieve`, {
+      body: { question: "q" },
+      headers: { ...bearer, origin: SITE, "user-agent": "ShopBot/1.0", ...forwarded },
+    });
+    assert.equal(retrieve.status, 200);
+    const row = logs.find((event) => event.operation === "retrieve" && event.details?.method === "POST");
+    assert.equal(row?.accessKeyId, key.id);
+    assert.equal(row?.userId, undefined, "a key request has no user: the key says who it was");
+    assert.equal(row?.details?.accessKeyName, "Shop");
+    assert.equal(row?.details?.origin, SITE);
+    assert.equal(row?.clientIp, undefined, "an end user's address is kept only with auditClientDetails");
+    assert.equal(row?.details?.userAgent, undefined);
+    assert.equal(JSON.stringify(row).includes(key.key), false, "never the secret");
+    assert.equal(row?.details?.path, `/v1/rag/collections/${own.id}/retrieve`, "the full path");
+
+    const created = await call("POST", `/v1/admin/collections/${own.id}/access-keys`, {
+      body: { name: "App" },
+      headers: { "x-tenant-id": "tenant-a", ...forwarded },
+    });
+    assert.equal(created.status, 201);
+    assert.equal(logs.find((event) => event.operation === "access_key_create")?.clientIp, "203.0.113.7");
+
+    // The audit log API filters by key and status; the retrieve row above was stored too.
+    await reg.appendOperationalLog!({ tenantId: "tenant-a", operation: "query", status: "succeeded", accessKeyId: key.id });
+    await reg.appendOperationalLog!({ tenantId: "tenant-a", operation: "query", status: "failed", accessKeyId: key.id });
+    await reg.appendOperationalLog!({ tenantId: "tenant-a", operation: "query", status: "succeeded", accessKeyId: "ak_other" });
+    const admin = { "x-tenant-id": "tenant-a" };
+    const filtered = await call("GET", `/v1/admin/audit-log?accessKeyId=${key.id}&status=succeeded`, { headers: admin });
+    assert.equal(filtered.status, 200);
+    assert.deepEqual(filtered.body.auditLog.map((entry: any) => [entry.operation, entry.accessKeyId, entry.status]), [
+      ["query", key.id, "succeeded"],
+      ["retrieve", key.id, "succeeded"],
+    ]);
+    assert.equal(filtered.body.auditLog[1].details.accessKeyName, "Shop");
+    const badStatus = await call("GET", "/v1/admin/audit-log?status=ok", { headers: admin });
+    assert.equal(badStatus.status, 400);
+    assert.equal(badStatus.body.code, "INVALID_REQUEST_BODY");
+  });
+
+  it("without RAG_TRUST_PROXY a forwarded address is ignored", async () => {
+    const { registry: reg } = await start();
+    const { own } = await seed(reg);
+    await call("POST", `/v1/admin/collections/${own.id}/access-keys`, {
+      body: { name: "App" },
+      headers: { "x-tenant-id": "tenant-a", "x-forwarded-for": "203.0.113.7" },
+    });
+    const created = logs.find((event) => event.operation === "access_key_create");
+    const clientIp = created?.clientIp;
+    assert.ok(clientIp && clientIp !== "203.0.113.7" && clientIp.endsWith("127.0.0.1"), JSON.stringify(created));
+  });
+
   it("a deleted key stops working at once and lastUsedAt records use", async () => {
     const { registry: reg } = await start();
     const { own, key, bearer } = await seed(reg);

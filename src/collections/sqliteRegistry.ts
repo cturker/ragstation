@@ -250,6 +250,8 @@ type OperationalLogRow = {
   error_code: string | null;
   message: string | null;
   details_json: string | null;
+  access_key_id: string | null;
+  client_ip: string | null;
 };
 
 type SqliteDatabase = Database.Database;
@@ -497,7 +499,9 @@ function initializeSchema(db: SqliteDatabase): void {
       latency_ms INTEGER,
       error_code TEXT,
       message TEXT,
-      details_json TEXT
+      details_json TEXT,
+      access_key_id TEXT,
+      client_ip TEXT
     );
 
     CREATE INDEX IF NOT EXISTS idx_collections_tenant ON collections(tenant_id);
@@ -553,6 +557,11 @@ function migrateSchema(db: SqliteDatabase): void {
   ensureColumn(db, "local_models", "test_hit_at_1", "REAL");
   ensureColumn(db, "local_models", "note", "TEXT");
   ensureColumn(db, "chat_services", "max_parallel_requests", "INTEGER NOT NULL DEFAULT 1");
+  // Audit log: the access key a public request used, and the client address (admin requests; public ones when on).
+  ensureColumn(db, "operational_logs", "access_key_id", "TEXT");
+  ensureColumn(db, "operational_logs", "client_ip", "TEXT");
+  db.exec(`CREATE INDEX IF NOT EXISTS idx_operational_logs_access_key_desc
+    ON operational_logs(tenant_id, access_key_id, id DESC) WHERE access_key_id IS NOT NULL`);
   // Collections no longer read a folder on the server: each one's documents live in <uploadsDir>/<id>, worked out
   // from the id. The last release stored the folder (NOT NULL, no default), so its column must go, or inserts fail.
   // A collection that read a server folder keeps its index, but its own folder is empty: flag its documents as
@@ -1429,7 +1438,9 @@ class SqliteCollectionRegistry implements CollectionRegistry, AdminUserStore, Se
           latency_ms,
           error_code,
           message,
-          details_json
+          details_json,
+          access_key_id,
+          client_ip
         ) VALUES (
           @timestamp,
           @tenantId,
@@ -1443,7 +1454,9 @@ class SqliteCollectionRegistry implements CollectionRegistry, AdminUserStore, Se
           @latencyMs,
           @errorCode,
           @message,
-          @detailsJson
+          @detailsJson,
+          @accessKeyId,
+          @clientIp
         )
       `).run({
         timestamp: event.timestamp ?? new Date().toISOString(),
@@ -1459,6 +1472,8 @@ class SqliteCollectionRegistry implements CollectionRegistry, AdminUserStore, Se
         errorCode: event.errorCode ?? null,
         message: event.message ?? null,
         detailsJson: event.details ? JSON.stringify(event.details) : null,
+        accessKeyId: event.accessKeyId ?? null,
+        clientIp: event.clientIp ?? null,
       });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
@@ -1481,27 +1496,10 @@ class SqliteCollectionRegistry implements CollectionRegistry, AdminUserStore, Se
       limit: limit + 1,
     };
 
-    if (filters.collectionId && filters.collectionId.length > 0) {
-      const collectionIds = [...new Set(filters.collectionId.filter((collectionId) => collectionId.trim() !== ""))];
-      if (collectionIds.length > 0) {
-        const placeholders = collectionIds.map((_, index) => `@collectionId${index}`);
-        where.push(`collection_id IN (${placeholders.join(", ")})`);
-        collectionIds.forEach((collectionId, index) => {
-          params[`collectionId${index}`] = collectionId;
-        });
-      }
-    }
-
-    if (filters.operation) {
-      const operations = [...new Set(filters.operation.filter((operation) => operation.trim() !== ""))];
-      if (operations.length > 0) {
-        const placeholders = operations.map((_, index) => `@operation${index}`);
-        where.push(`operation IN (${placeholders.join(", ")})`);
-        operations.forEach((operation, index) => {
-          params[`operation${index}`] = operation;
-        });
-      }
-    }
+    addInFilter(where, params, "collection_id", "collectionId", filters.collectionId);
+    addInFilter(where, params, "operation", "operation", filters.operation);
+    addInFilter(where, params, "access_key_id", "accessKeyId", filters.accessKeyId);
+    addInFilter(where, params, "status", "status", filters.status);
 
     if (filters.cursor) {
       const cursor = decodeOperationalLogCursor(filters.cursor);
@@ -3104,7 +3102,25 @@ function mapOperationalLogRow(row: OperationalLogRow): AuditLogRecord {
     message: row.message ?? undefined,
     details: parseJsonRecord(row.details_json) ?? undefined,
     latencyMs: row.latency_ms ?? undefined,
+    accessKeyId: row.access_key_id ?? undefined,
+    clientIp: row.client_ip ?? undefined,
   };
+}
+
+/** Adds `column IN (...)` for the non-empty, distinct values (none: no filter). */
+function addInFilter(
+  where: string[],
+  params: Record<string, unknown>,
+  column: string,
+  prefix: string,
+  values: readonly string[] | undefined,
+): void {
+  const distinct = [...new Set((values ?? []).filter((value) => value.trim() !== ""))];
+  if (distinct.length === 0) return;
+  where.push(`${column} IN (${distinct.map((_, index) => `@${prefix}${index}`).join(", ")})`);
+  distinct.forEach((value, index) => {
+    params[`${prefix}${index}`] = value;
+  });
 }
 
 function createVersionString(isoDate: string): string {

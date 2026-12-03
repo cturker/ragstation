@@ -278,6 +278,8 @@ function configureApp(app: Express): void {
   // createApp always sets it.
   const adminAuth = deps.adminAuth!;
   const adminShellPath = path.join(ADMIN_DIR, "index.html");
+  // Which proxies' X-Forwarded-For names the client (RAG_TRUST_PROXY; off by default): audit log and login lockout.
+  app.set("trust proxy", runtimeConfig.trustProxy ?? false);
 
   app.use((req, res, next) => {
     res.locals.requestContext = createRequestContext(req);
