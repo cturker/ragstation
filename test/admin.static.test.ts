@@ -467,7 +467,7 @@ describe("admin panel static contract", () => {
     assert.ok(js.includes("state.auditAccessKeysError = normalizeError(error);") && js.includes('"Could not load access keys"'));
     assert.ok(js.includes("(unknown)"));
     // The operation badge reads the label and keeps the raw name in the tooltip; header-claimed users are marked.
-    assert.ok(js.includes("AUDIT_OPERATION_LABELS[operationName] ?? operationName") && js.includes("operationBadge.title = operationName;"));
+    assert.ok(js.includes("createBadge(auditOperationLabel(operationName)") && js.includes("operationBadge.title = operationName;"));
     assert.ok(js.includes("details.userFromHeader === true") && js.includes('createBadge("unverified"'));
     assert.ok(js.includes('params.append("accessKeyId", accessKeyId);'));
     assert.ok(js.includes('params.append("status", status);'));

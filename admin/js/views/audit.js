@@ -52,6 +52,11 @@ const AUDIT_OPERATION_LABELS = {
     logout: "Sign-out",
 };
 
+/** A readable name for an operation; the same in the filter and in the table. */
+function auditOperationLabel(value) {
+    return AUDIT_OPERATION_LABELS[value] ?? capitalizeWord(String(value).replace(/_/g, " "));
+}
+
 /** The statuses a log row can have (OPERATIONAL_LOG_STATUSES on the server). */
 const AUDIT_STATUSES = ["started", "succeeded", "failed", "rejected", "skipped", "cancelled"];
 
@@ -106,7 +111,7 @@ export async function loadAuditAccessKeys() {
 export function auditOperationOptions() {
     return state.auditOperations.map((value) => ({
         value,
-        label: AUDIT_OPERATION_LABELS[value] ?? capitalizeWord(String(value).replace(/_/g, " ")),
+        label: auditOperationLabel(value),
     }));
 }
 
@@ -587,7 +592,7 @@ export function createAuditLogRow(record) {
 
     const operationCell = createEl("td", "px-4 py-4 align-top");
     const operationName = record?.operation || "unknown";
-    const operationBadge = createBadge(AUDIT_OPERATION_LABELS[operationName] ?? operationName, "bg-slate-100 text-slate-700");
+    const operationBadge = createBadge(auditOperationLabel(operationName), "bg-slate-100 text-slate-700");
     operationBadge.title = operationName;
     operationCell.appendChild(operationBadge);
     cells.push(operationCell);
