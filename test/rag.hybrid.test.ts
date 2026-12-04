@@ -96,6 +96,46 @@ describe("hybrid search in retrieveSources", () => {
     assert.equal(result.sources[0]!.distanceScore, 0.3);
   });
 
+  it("does not query Chroma when every keyword hit is already a vector candidate", async (t) => {
+    mockVector(t, vectorHits());
+    const index = indexWith([keywordChunk("c", "gamma notes about zx77"), keywordChunk("a", "alpha zx77 overview")]);
+    let calls = 0;
+    const result = await retrieveSources("zx77", {
+      ...base, runtimeConfig: config, k: 3, hybrid: { weight: 5 }, keywordIndex: index,
+      fetchKeywordChunks: async () => { calls += 1; return []; },
+    });
+    assert.equal(calls, 0, "the vector search already has these chunks and their distances");
+    assert.equal(result.keyword?.applied, true);
+    assert.equal(result.keyword?.matches, 2);
+    assert.deepEqual(result.sources.map((source) => source.documentId).sort(), ["a", "b", "c"]);
+    const bySource = new Map(result.sources.map((source) => [source.documentId, source]));
+    assert.deepEqual([bySource.get("c")!.keywordRank, bySource.get("a")!.keywordRank].sort(), [1, 2], "both carry their keyword rank");
+    assert.equal(bySource.get("b")!.keywordRank, undefined);
+    assert.equal(bySource.get("a")!.distanceScore, 0.1);
+    assert.equal(bySource.get("b")!.distanceScore, 0.2);
+    assert.equal(bySource.get("c")!.distanceScore, 0.3);
+  });
+
+  it("asks Chroma only for the keyword hits the vector search did not return", async (t) => {
+    mockVector(t, vectorHits());
+    const index = indexWith([keywordChunk("a", "alpha zx77 overview"), keywordChunk("d", ZX_TEXT), keywordChunk("e", "spare zx77 part list")]);
+    const asked: string[][] = [];
+    const result = await retrieveSources("zx77", {
+      ...base, runtimeConfig: { ...config, retrievalDistanceThreshold: 1.2 }, k: 5, hybrid: { weight: 5 }, keywordIndex: index,
+      fetchKeywordChunks: async (input) => {
+        asked.push([...input.ids].sort());
+        return [fetched("d", ZX_TEXT, 0.8), fetched("e", "spare zx77 part list", 0.7)];
+      },
+    });
+    assert.deepEqual(asked, [["d:0", "e:0"]], "a:0 is a vector candidate and is not fetched again");
+    assert.equal(result.keyword?.matches, 3);
+    const bySource = new Map(result.sources.map((source) => [source.documentId, source]));
+    assert.equal(bySource.get("a")!.distanceScore, 0.1);
+    assert.equal(typeof bySource.get("a")!.keywordRank, "number");
+    assert.equal(bySource.get("d")!.distanceScore, 0.8);
+    assert.equal(bySource.get("e")!.distanceScore, 0.7);
+  });
+
   it("applies the distance threshold to a keyword-only passage and counts it as left out", async (t) => {
     mockVector(t, vectorHits());
     const index = indexWith([keywordChunk("d", ZX_TEXT)]);

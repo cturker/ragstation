@@ -23,6 +23,7 @@ import {
   type EmbeddingTarget,
 } from "./embeddings/index.js";
 import {
+  chunkKey,
   fuseWithKeywords,
   KEYWORD_WEIGHT_DEFAULT,
   SqliteKeywordRetriever,
@@ -947,19 +948,33 @@ export async function retrieveSources(
         outcome = { applied: false, reason: "keyword_index_missing", matches: 0 };
       } else {
         const fetchChunks = options.fetchKeywordChunks ?? queryChunksByIds;
+        // The vector search already has these chunks with their distance (CHUNK_DISTANCE_KEY): only keyword-only
+        // hits need a Chroma query, and when there are none the query is skipped.
+        const vectorById = new Map<string, Document>(vectorDocs.map((doc) => [chunkKey(doc), doc]));
         const retriever = new SqliteKeywordRetriever({
           index: options.keywordIndex,
           physicalCollection: options.collectionName,
           // The same number of candidates the vector search fetched.
           limit: overFetchCount(rerankCount),
-          fetchByIds: (ids) => fetchChunks({
-            collectionName: options.collectionName,
-            queryVector,
-            ids,
-            runtimeConfig,
-            timeoutMs: runtimeConfig.ragTimeoutMs,
-            signal: options.abortSignal,
-          }),
+          fetchByIds: async (ids) => {
+            const known: Document[] = [];
+            const missing: string[] = [];
+            for (const id of ids) {
+              const doc = vectorById.get(id);
+              if (doc) known.push(doc);
+              else missing.push(id);
+            }
+            if (missing.length === 0) return known;
+            const loaded = await fetchChunks({
+              collectionName: options.collectionName,
+              queryVector,
+              ids: missing,
+              runtimeConfig,
+              timeoutMs: runtimeConfig.ragTimeoutMs,
+              signal: options.abortSignal,
+            });
+            return [...known, ...loaded];
+          },
         });
         try {
           ({ docs: fused, outcome } = await fuseWithKeywords({ question, vectorDocs, keywordRetriever: retriever, keywordWeight: weight }));
