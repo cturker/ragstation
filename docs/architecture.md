@@ -358,7 +358,7 @@ Successful output:
 - `embeddingModel: string`
 - `chatModel: string`, `chatServiceId: string` (the chat LLM model and service that produced the answer)
 
-Every query response carries the `timings` field (`queueMs`, `embeddingMs`, `searchMs`, `generationQueueMs`, `generationMs`, `totalMs`).
+Every query response carries the `timings` field (`queueMs`, `embeddingMs`, `searchMs`, `generationQueueMs`, `generationMs`, `totalMs`; plus `keywordSearchMs` when the collection has hybrid search and `rerankMs` when it has a reranker).
 
 Example error cases:
 
@@ -421,7 +421,7 @@ Successful output:
 - `embeddingProvider: "builtin" | "openai-compatible"`
 - `embeddingModel: string` (together with the provider: the pair with which the collection's active index was built; not the configured default)
 
-Every retrieve response carries the `timings` field (`queueMs`, `embeddingMs`, `searchMs`, `totalMs`).
+Every retrieve response carries the `timings` field (`queueMs`, `embeddingMs`, `searchMs`, `totalMs`; plus `keywordSearchMs` when the collection has hybrid search and `rerankMs` when it has a reranker).
 
 Example error cases:
 

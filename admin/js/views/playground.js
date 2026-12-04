@@ -47,7 +47,8 @@ export function describeStage(event) {
 const TIMING_LABELS = [
     ["queueMs", "queue"],
     ["embeddingMs", "embedding"],
-    ["searchMs", "search"],
+    ["searchMs", "vector search"],
+    ["keywordSearchMs", "keyword search"],
     ["rerankMs", "rerank"],
     ["generationQueueMs", "chat queue"],
     ["generationMs", "generation"],

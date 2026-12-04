@@ -618,7 +618,7 @@ Hybrid search is a switch per collection ([Hybrid search](./admin_api_endpoints.
 - The response carries `keyword`: `{ "applied": true, "matches": 12, "weight": 1 }`. `matches` is the number of passages the keyword search found among its candidates, before the merge (it fetches at most as many as the vector search, so this is not the number of all matching passages); `weight` is the effective `keywordWeight`. A source that was among the keyword matches carries `keywordRank` (1 = best keyword match) beside `distanceScore`.
 - When the keyword search could not run, the search does **not** fail: the passages come back from the vector search alone and `applied` is `false` (with `matches` 0) and a `reason`: `keyword_index_missing` (the active index has no keyword index, for example because it was built before hybrid search; an incremental re-index builds it without embedding anything again), `no_terms` (the question had no word of 2 or more letters or digits) or `failed` (the keyword search hit an error; it is logged). A client can show or ignore this.
 - `query` gives the returned passages to the chat LLM as usual: the chat model never sees `keyword` or `keywordRank`.
-- `timings.searchMs` covers both searches. There is no new field and no new stage in `text/event-stream`.
+- `timings.keywordSearchMs` gives the keyword part (the keyword search, loading the passages only it found, the merge), next to `searchMs` for the vector search; it is there whenever hybrid search is on, also when the keyword search did not apply. There is no new stage in `text/event-stream` (`searching` covers both).
 
 ### Request stages and timings
 
@@ -628,7 +628,8 @@ Every `retrieve` and `query` response has `timings` (milliseconds), so a client 
 | --- | --- |
 | `queueMs` | Waiting before the query embedding started: the built-in model loading, or the model's queue (an indexing batch or other searches ahead) |
 | `embeddingMs` | Embedding the question |
-| `searchMs` | The vector search in Chroma, and the keyword search when the collection has hybrid search |
+| `searchMs` | The vector search in Chroma |
+| `keywordSearchMs` | The keyword search, loading the passages only it found and merging the two rankings; only when the collection has hybrid search ([Hybrid search](#hybrid-search)) |
 | `rerankMs` | Scoring the passages with the reranker; only when the collection has one |
 | `generationQueueMs` | `query` only: waiting in RAGStation's queue for the chat service (more requests than its `maxParallelRequests`) |
 | `generationMs` | `query` only: generating the answer, as long as the LLM server takes (including any wait inside it) |

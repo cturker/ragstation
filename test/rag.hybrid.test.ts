@@ -49,6 +49,14 @@ const base = { collectionName: PHYSICAL, ...EMBEDDING, collectionVerified: true 
 const vectorHits = () => [hit("a", 0.1, "alpha overview"), hit("b", 0.2, "beta notes"), hit("c", 0.3, "gamma notes")];
 const ZX_TEXT = "the product code ZX77 is the spare part";
 
+/** With hybrid search on, the keyword part has its own timing next to the vector search, and they do not overlap. */
+function assertKeywordTimings(timings: { queueMs: number; embeddingMs: number; searchMs: number; keywordSearchMs?: number; totalMs: number }) {
+  assert.equal(typeof timings.keywordSearchMs, "number");
+  assert.ok(timings.keywordSearchMs! >= 0);
+  assert.ok(timings.searchMs >= 0);
+  assert.ok(timings.queueMs + timings.embeddingMs + timings.searchMs + timings.keywordSearchMs! <= timings.totalMs);
+}
+
 describe("hybrid search in retrieveSources", () => {
   it("fuses the keyword hits with the vector hits, keeps real distances and sets keywordRank", async (t) => {
     mockVector(t, vectorHits());
@@ -72,6 +80,7 @@ describe("hybrid search in retrieveSources", () => {
     assert.deepEqual(calls, [{ ids: ["d:0"], queryVector: [0.1, 0.2, 0.3], collectionName: PHYSICAL }]);
     assert.equal(JSON.stringify(result).includes("__distance"), false, "the internal distance never leaves the search");
     assert.ok(result.timings.searchMs >= 0);
+    assertKeywordTimings(result.timings);
   });
 
   it("a passage found by both rankings rises above the vector order, with its keywordRank", async (t) => {
@@ -114,6 +123,7 @@ describe("hybrid search in retrieveSources", () => {
       assert.deepEqual(audit.keyword, { applied: false, reason: "keyword_index_missing", matches: 0 });
       assert.deepEqual(result.sources.map((source) => source.documentId), ["a", "b", "c"]);
       assert.equal(result.sources.some((source) => "keywordRank" in source), false);
+      assertKeywordTimings(result.timings);
     }
   });
 
@@ -125,6 +135,7 @@ describe("hybrid search in retrieveSources", () => {
     });
     assert.deepEqual(result.keyword, { applied: false, reason: "no_terms", matches: 0, weight: 1 });
     assert.deepEqual(result.sources.map((source) => source.documentId), ["a", "b", "c"]);
+    assertKeywordTimings(result.timings);
   });
 
   it("failed: a keyword search that throws never fails the search", async (t) => {
@@ -139,6 +150,7 @@ describe("hybrid search in retrieveSources", () => {
     assert.deepEqual(result.keyword, { applied: false, reason: "failed", matches: 0, weight: 1 });
     assert.deepEqual(audit.keyword, { applied: false, reason: "failed", matches: 0, error: "chroma exploded" });
     assert.deepEqual(result.sources.map((source) => source.documentId), ["a", "b", "c"]);
+    assertKeywordTimings(result.timings);
   });
 
   it("a client abort during the keyword search still aborts the request", async (t) => {
@@ -164,6 +176,7 @@ describe("hybrid search in retrieveSources", () => {
     });
     assert.equal("keyword" in result, false);
     assert.equal("keyword" in audit, false);
+    assert.equal("keywordSearchMs" in result.timings, false);
     assert.equal(result.sources.some((source) => "keywordRank" in source), false);
   });
 
@@ -189,6 +202,7 @@ describe("hybrid search in answerQuestion", () => {
       fetchKeywordChunks: async () => [fetched("d", ZX_TEXT, 0.9)],
     });
     assert.deepEqual(result.keyword, { applied: true, matches: 1, weight: 2 });
+    assertKeywordTimings(result.timings!);
     assert.equal(result.sources[0]!.documentId, "d");
     assert.equal(result.sources[0]!.keywordRank, 1);
     const messages = invoke.mock.calls[0]!.arguments[0] as Array<{ content: string }>;
@@ -202,5 +216,6 @@ describe("hybrid search in answerQuestion", () => {
     t.mock.method(ChatOpenAICompletions.prototype, "invoke", async () => ({ content: "An answer." }) as any);
     const result = await answerQuestion("alpha", { ...base, ...CHAT, runtimeConfig: config });
     assert.equal("keyword" in result, false);
+    assert.equal("keywordSearchMs" in result.timings!, false);
   });
 });

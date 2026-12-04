@@ -122,7 +122,10 @@ export type RetrievalTimings = {
   /** Waiting before the query embedding started: a free slot, the model loading, the model's queue. */
   queueMs: number;
   embeddingMs: number;
+  /** The vector search in Chroma (with hybrid search, the keyword part is in keywordSearchMs). */
   searchMs: number;
+  /** Only when the collection has hybrid search (also when the keyword search did not apply): the keyword search, loading the passages only it found, merging the two rankings. */
+  keywordSearchMs?: number;
   /** Only when the collection has a reranker: waiting for it and scoring. */
   rerankMs?: number;
   totalMs: number;
@@ -928,7 +931,9 @@ export async function retrieveSources(
     const vectorSorted = [...docsWithScores].sort((left, right) => left[1] - right[1]);
     let ranked: RagSource[];
     let keyword: KeywordInfo | undefined;
+    let keywordSearchMs: number | undefined;
     if (options.hybrid) {
+      const keywordStartedAt = Date.now();
       const weight = options.hybrid.weight ?? KEYWORD_WEIGHT_DEFAULT;
       const vectorDocs: Document[] = vectorSorted.map(([doc, distance]) => new Document({
         id: `${String(doc.metadata.documentId)}:${String(doc.metadata.chunkIndex)}`,
@@ -970,6 +975,7 @@ export async function retrieveSources(
         }
       }
       keyword = { ...outcome, weight };
+      keywordSearchMs = Date.now() - keywordStartedAt;
       if (options.audit) {
         // Like the reranker: a failed keyword search leaves its error (bounded) in the audit row.
         options.audit.keyword = {
@@ -1053,7 +1059,8 @@ export async function retrieveSources(
     const timings: RetrievalTimings = {
       queueMs: embeddingBeganAt - retrievalStartedAt,
       embeddingMs: embeddingFinishedAt - embeddingBeganAt,
-      searchMs: searchFinishedAt - searchStartedAt,
+      searchMs: (searchFinishedAt - searchStartedAt) - (keywordSearchMs ?? 0),
+      ...(keywordSearchMs !== undefined ? { keywordSearchMs } : {}),
       ...(options.rerank ? { rerankMs: finishedAt - searchFinishedAt } : {}),
       totalMs,
     };
@@ -1312,6 +1319,7 @@ export async function answerQuestion(question: string, options: {
       queueMs: retrieval.timings.queueMs,
       embeddingMs: retrieval.timings.embeddingMs,
       searchMs: retrieval.timings.searchMs,
+      ...(retrieval.timings.keywordSearchMs !== undefined ? { keywordSearchMs: retrieval.timings.keywordSearchMs } : {}),
       ...(retrieval.timings.rerankMs !== undefined ? { rerankMs: retrieval.timings.rerankMs } : {}),
       generationQueueMs: generationBeganAt - generationQueuedAt,
       generationMs: generationElapsedMs,
