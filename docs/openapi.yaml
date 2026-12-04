@@ -6075,9 +6075,35 @@ components:
         folderIndex:
           allOf:
             - $ref: "#/components/schemas/CollectionFolderIndex"
-          description: Only present for a collection that reads a server folder: whether the index matches the folder.
+          description: >-
+            Only present for a collection that reads a server folder: whether the index matches the folder.
         indexState:
           $ref: "#/components/schemas/CollectionIndexState"
+    SourceFoldersResponse:
+      type: object
+      additionalProperties: false
+      required: [configured, path, folders]
+      properties:
+        configured:
+          type: boolean
+          description: False when RAG_SOURCE_FOLDERS_DIR is not set (then path is "" and folders is empty).
+        path:
+          type: string
+          description: The listed folder, relative to the server folders root ("" = the root).
+        folders:
+          type: array
+          description: >-
+            The direct subfolders of path, sorted by name; hidden (dot) folders and symbolic links are left out.
+          items:
+            type: object
+            additionalProperties: false
+            required: [name, path]
+            properties:
+              name:
+                type: string
+              path:
+                type: string
+                description: The folder relative to the root, as sourceFolder takes it.
     CollectionFilesUploadResponse:
       type: object
       required: [collectionId, uploaded, rejected]
