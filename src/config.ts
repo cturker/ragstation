@@ -136,7 +136,7 @@ export const SETTING_DEFAULTS = {
   chunkOverlap: 200,
   retrievalK: 5,
   retrievalDistanceThreshold: 1.2,
-  hybridSearch: false,
+  hybridSearch: true,
   distanceMetric: "l2" as DistanceMetric,
   temperature: null as number | null,
   maxTokens: null as number | null,

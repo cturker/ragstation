@@ -49,7 +49,7 @@ Example response:
     "chunkOverlap": 200,
     "retrievalK": 5,
     "retrievalDistanceThreshold": 1.2,
-    "hybridSearch": false
+    "hybridSearch": true
   },
   "modelDefaults": {
     "embeddingProvider": "builtin",

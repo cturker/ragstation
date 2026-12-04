@@ -1680,11 +1680,12 @@ describe("v1 admin and rag api endpoints", () => {
     const url = `/v1/admin/collections/${created.collection.id}`;
 
     const fresh = (await (await request(url)).json() as any).collection;
-    assert.equal(fresh.hybridSearch, false);
+    // A create that names no hybridSearch takes the setting, which is on by default.
+    assert.equal(fresh.hybridSearch, true);
     assert.equal(fresh.keywordWeight, null);
     assert.equal(fresh.keywordIndex, undefined);
 
-    const impact = await (await send("POST", `${url}/validate`, { hybridSearch: true, keywordWeight: 2 })).json() as any;
+    const impact = await (await send("POST", `${url}/validate`, { hybridSearch: false, keywordWeight: 2 })).json() as any;
     assert.equal(impact.impact.reindexRequired, false);
     assert.deepEqual(impact.impact.immediateFields, ["hybridSearch", "keywordWeight"]);
 
@@ -1725,9 +1726,9 @@ describe("v1 admin and rag api endpoints", () => {
     assert.equal(publicBody.collection.hybridSearch, undefined);
 
     // Create with explicit values.
-    const explicit = await (await send("POST", "/v1/admin/collections", { displayName: "Hybrid Explicit", embeddingProvider: "builtin", hybridSearch: true, keywordWeight: 4 })).json() as any;
+    const explicit = await (await send("POST", "/v1/admin/collections", { displayName: "Hybrid Explicit", embeddingProvider: "builtin", hybridSearch: false, keywordWeight: 4 })).json() as any;
     const explicitBody = (await (await request(`/v1/admin/collections/${explicit.collection.id}`)).json() as any).collection;
-    assert.equal(explicitBody.hybridSearch, true);
+    assert.equal(explicitBody.hybridSearch, false);
     assert.equal(explicitBody.keywordWeight, 4);
     assert.equal((await send("POST", "/v1/admin/collections", { displayName: "Hybrid Bad", embeddingProvider: "builtin", keywordWeight: 99 })).status, 400);
   });
@@ -1738,7 +1739,7 @@ describe("v1 admin and rag api endpoints", () => {
       headers: { "content-type": "application/json", "x-tenant-id": "default", "x-user-id": "local-dev" },
       body: JSON.stringify(body),
     });
-    const created = await (await send("POST", "/v1/admin/collections", { displayName: "Hybrid Handler Collection", embeddingProvider: "builtin" })).json() as any;
+    const created = await (await send("POST", "/v1/admin/collections", { displayName: "Hybrid Handler Collection", embeddingProvider: "builtin", hybridSearch: false })).json() as any;
     const id = created.collection.id as string;
     const ctx = { tenantId: "default", userId: "local-dev", requestId: "hybrid-handler" };
     const physical = "rag_default_hybrid_handler_v1";
@@ -1849,7 +1850,7 @@ describe("v1 admin and rag api endpoints", () => {
       chunkOverlap: config.collectionDefaults.chunkOverlap,
       retrievalK: config.collectionDefaults.retrievalK,
       retrievalDistanceThreshold: config.collectionDefaults.retrievalDistanceThreshold,
-      hybridSearch: false,
+      hybridSearch: true,
     });
     // New collections use the built-in model unless they name an embedding service.
     assert.deepEqual(body.modelDefaults, {
