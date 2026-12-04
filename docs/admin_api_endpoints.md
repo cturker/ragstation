@@ -464,7 +464,7 @@ A collection can search by keywords as well as by meaning. Next to the vector se
 
 | Field | Meaning |
 | --- | --- |
-| `hybridSearch` | `true` or `false`. Left out on create = the setting `hybridSearch` (group *New collections*; also `GET /v1/admin/config/defaults` `collectionDefaults.hybridSearch`). |
+| `hybridSearch` | `true` or `false`. Left out on create = the setting `hybridSearch` (group *New collections*, **on** by default; also `GET /v1/admin/config/defaults` `collectionDefaults.hybridSearch`). Collections that existed before hybrid search have `false` until it is switched on. |
 | `keywordWeight` | 0.1-10; `null` = 1 (the keyword ranking counts as much as the vector ranking). Higher = keyword matches count more. Outside the range is `400 INVALID_REQUEST_BODY`. The limits are in `GET /v1/admin/server-info` `hybridSearch`. |
 
 - Admin responses for a collection with an active index include `keywordIndex`: `"ready"` or `"missing"`, also while `hybridSearch` is `false`, so a form can tell whether switching it on works at once. A `missing` keyword index does not change `indexState`. An index without a keyword index (`missing`, for example one built before this version): searches then run on vectors only and the response says so (`keyword.applied: false`, `reason: keyword_index_missing`) until the next re-index. An incremental re-index builds it without embedding anything again, so it is cheap.

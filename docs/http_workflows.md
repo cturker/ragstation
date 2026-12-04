@@ -280,7 +280,7 @@ Send-Json PATCH "$BASE_URL$PATCH_PATH" `
 
 ### Switch hybrid search on
 
-Hybrid search also searches by keywords, which helps with exact terms such as product codes, article numbers and names. It applies at once, with no re-index. `keywordWeight` `null` means 1.
+Hybrid search also searches by keywords, which helps with exact terms such as product codes, article numbers and names. New collections have it on already; this step is for a collection created before hybrid search existed (or, with `$false`, to switch it off). It applies at once, with no re-index. `keywordWeight` `null` means 1.
 
 ```powershell
 $PATCH_PATH = "/v1/admin/collections/$COLLECTION_ID"

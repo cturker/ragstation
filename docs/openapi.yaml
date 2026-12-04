@@ -4513,7 +4513,7 @@ components:
           type: boolean
           description: >-
             Keyword search next to the vector search, merged by weighted Reciprocal Rank Fusion. Create: omitted = the
-            server setting hybridSearch (New collections). Applies at once, never needs a re-index.
+            server setting hybridSearch (New collections, on by default). Applies at once, never needs a re-index.
         keywordWeight:
           type: [number, "null"]
           minimum: 0.1
@@ -4611,7 +4611,7 @@ components:
           type: boolean
           description: >-
             Keyword search next to the vector search, merged by weighted Reciprocal Rank Fusion. Create: omitted = the
-            server setting hybridSearch (New collections). Applies at once, never needs a re-index.
+            server setting hybridSearch (New collections, on by default). Applies at once, never needs a re-index.
         keywordWeight:
           type: [number, "null"]
           minimum: 0.1
@@ -4758,7 +4758,7 @@ components:
           type: boolean
           description: >-
             Keyword search next to the vector search, merged by weighted Reciprocal Rank Fusion. Create: omitted = the
-            server setting hybridSearch (New collections). Applies at once, never needs a re-index.
+            server setting hybridSearch (New collections, on by default). Applies at once, never needs a re-index.
         keywordWeight:
           type: [number, "null"]
           minimum: 0.1

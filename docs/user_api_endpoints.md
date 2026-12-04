@@ -605,7 +605,7 @@ An admin can turn on a built-in reranker per collection ([Reranking](./admin_api
 
 ### Hybrid search
 
-An admin can turn on hybrid search per collection ([Hybrid search](./admin_api_endpoints.md#hybrid-search)): next to the vector search, the passages are also searched by keywords. Then `retrieve` and `query` (JSON and `text/event-stream`) behave as follows; a collection without hybrid search is unchanged and has none of these fields.
+Hybrid search is a switch per collection ([Hybrid search](./admin_api_endpoints.md#hybrid-search)): next to the vector search, the passages are also searched by keywords. **New collections have it on** unless the admin chose otherwise (the setting *Hybrid search*, New collections); collections created before it existed keep it off until an admin switches it on. With hybrid search on, `retrieve` and `query` (JSON and `text/event-stream`) behave as follows; a collection without hybrid search is unchanged and has none of these fields. A client that reads the response strictly should accept `keyword` and `keywordRank`.
 
 - How a search runs, in order:
   1. The vector search finds the closest chunks and the keyword search (BM25 over the collection's keyword index) finds the chunks with any of the question's words, the best first. Both fetch the same number of candidates: three times `k` (or `rerankCandidates` with a reranker), at most 150.
