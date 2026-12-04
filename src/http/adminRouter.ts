@@ -85,6 +85,7 @@ import { concurrencyLimitStates } from "../rag.js";
 import { forgetEmbeddingService, setServiceDocumentLimit } from "../embeddings/scheduler.js";
 import { builtinModelRuntimeStates } from "../embeddings/builtin.js";
 import { rerankRuntimeStates } from "../reranking/builtinReranker.js";
+import { KEYWORD_WEIGHT_DEFAULT, KEYWORD_WEIGHT_MAX, KEYWORD_WEIGHT_MIN } from "../keywordIndex/index.js";
 import { externalEmbeddingQueueStates } from "../embeddings/index.js";
 import { waitingForSlotMessage } from "../indexing/jobRunner.js";
 import { LLM_CONCURRENCY_NOTE } from "../chat.js";
@@ -117,7 +118,7 @@ export function changedCollectionFields(before: RagCollection, after: RagCollect
   const fields: Array<keyof RagCollection> = [
     "displayName", "description", "status", "embeddingProvider", "embeddingModel", "embeddingServiceId",
     "distanceMetric", "chromaCollectionConfiguration", "chunkSize", "chunkOverlap", "retrievalK", "retrievalDistanceThreshold",
-    "systemPrompt", "sourceFolder", "rerankModel", "rerankCandidates", "rerankMinScore",
+    "systemPrompt", "sourceFolder", "rerankModel", "rerankCandidates", "rerankMinScore", "hybridSearch", "keywordWeight",
   ];
   return fields.filter((field) => JSON.stringify(before[field] ?? null) !== JSON.stringify(after[field] ?? null));
 }
@@ -126,6 +127,7 @@ export function changedCollectionFields(before: RagCollection, after: RagCollect
 const AUDITED_COLLECTION_VALUES = [
   "displayName", "embeddingProvider", "embeddingModel", "embeddingServiceId", "distanceMetric",
   "chunkSize", "chunkOverlap", "retrievalK", "retrievalDistanceThreshold", "rerankModel", "rerankCandidates", "rerankMinScore",
+  "hybridSearch", "keywordWeight",
 ] as const satisfies ReadonlyArray<keyof RagCollection>;
 
 /**
@@ -573,6 +575,7 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
         chunkOverlap: runtimeConfig.collectionDefaults.chunkOverlap,
         retrievalK: runtimeConfig.collectionDefaults.retrievalK,
         retrievalDistanceThreshold: runtimeConfig.collectionDefaults.retrievalDistanceThreshold,
+        hybridSearch: runtimeConfig.collectionDefaults.hybridSearch,
       },
       // The embedding of a NEW collection that names none: the built-in model. Others come from /embedding-services.
       modelDefaults: {
@@ -774,7 +777,15 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
       effectiveSystemPrompt: resolved.text,
       systemPromptSource: resolved.source,
       ...rerankModelStateFields(collection),
+      ...keywordIndexFields(collection),
     };
+  }
+
+  /** Whether the active index has a keyword index (hybrid search), for every collection that has an active index. */
+  function keywordIndexFields(collection: RagCollection) {
+    if (!collection.activePhysicalCollection) return {};
+    const ready = deps.keywordIndex?.hasTable(collection.activePhysicalCollection) === true;
+    return { keywordIndex: ready ? ("ready" as const) : ("missing" as const) };
   }
 
   /** The state of a collection's rerank model (download/load), omitted when it has none. */
@@ -959,6 +970,12 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
           defaultCandidates: DEFAULT_RERANK_CANDIDATES,
           minCandidates: MIN_RERANK_CANDIDATES,
           maxCandidates: MAX_RERANK_CANDIDATES,
+        },
+        // The allowed range of a collection's keywordWeight (hybrid search).
+        hybridSearch: {
+          defaultKeywordWeight: KEYWORD_WEIGHT_DEFAULT,
+          minKeywordWeight: KEYWORD_WEIGHT_MIN,
+          maxKeywordWeight: KEYWORD_WEIGHT_MAX,
         },
       });
     } catch (error) {
@@ -1449,6 +1466,19 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
             "COLLECTION_STORAGE_INCONSISTENT",
             `The document could not be removed from the search index, so it was not deleted. Check that Chroma is running and try again. (${reason})`,
             { physicalCollection: collection.activePhysicalCollection },
+          );
+        }
+      }
+
+      // The keyword index (hybrid search) loses the file's chunks too; same sourcePath string as the Chroma delete.
+      // Best effort: the vector chunks are already gone, and rows left behind are harmless (a keyword hit whose chunk
+      // is not in Chroma is skipped) and disappear with the next re-index, so the delete goes on.
+      if (collection.activePhysicalCollection) {
+        try {
+          deps.keywordIndex?.deleteBySourcePath(collection.activePhysicalCollection, filePath);
+        } catch (error) {
+          console.warn(
+            `Removing ${fileName} from the keyword index of ${collection.activePhysicalCollection} failed; its rows stay until the next re-index: ${error instanceof Error ? error.message : String(error)}`,
           );
         }
       }

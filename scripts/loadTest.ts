@@ -1372,7 +1372,7 @@ async function scenario7(ctx: Ctx, shared: Shared) {
     const phaseAPeak = peakConcurrency(phaseACalls);
     ctx.extra.phaseA = {
       queries: latencyStats(queries),
-      timings: Object.fromEntries(["queueMs", "embeddingMs", "searchMs", "generationQueueMs", "generationMs", "totalMs"].map((f) => [f, dist(okQueries.map((r) => r.timings?.[f] ?? NaN))])),
+      timings: Object.fromEntries(["queueMs", "embeddingMs", "searchMs", "keywordSearchMs", "generationQueueMs", "generationMs", "totalMs"].map((f) => [f, dist(okQueries.map((r) => r.timings?.[f] ?? NaN))])),
       streamedQueries: streamed.length,
       streamedWithGenerationQueued: sawQueued,
       llmCalls: phaseACalls.length,
@@ -1502,7 +1502,7 @@ function evaluate(ctx: Ctx): ScenarioResult {
   const health = latencyStats(win.filter((r) => r.kind === "health"));
 
   const okRetrieves = win.filter((r) => r.kind === "retrieve" && isOk(r) && !r.abortMode && r.timings);
-  const timingFields = ["queueMs", "embeddingMs", "searchMs", "totalMs"];
+  const timingFields = ["queueMs", "embeddingMs", "searchMs", "keywordSearchMs", "totalMs"];
   const timings: Record<string, Dist> = {};
   for (const f of timingFields) timings[f] = dist(okRetrieves.map((r) => r.timings?.[f] ?? NaN));
 

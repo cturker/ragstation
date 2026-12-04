@@ -143,6 +143,12 @@ export type RagCollection = {
   rerankModel?: string;
   rerankCandidates?: number;
   rerankMinScore?: number;
+  /**
+   * Hybrid search (query time only, never a re-index): keyword (BM25) results fused with the vector results.
+   * keywordWeight: weight of the keyword ranking in the fusion; null = the default (KEYWORD_WEIGHT_DEFAULT).
+   */
+  hybridSearch: boolean;
+  keywordWeight: number | null;
   /** Embedding the active index was built with; queries must use it. */
   activeEmbeddingProvider?: EmbeddingProvider;
   activeEmbeddingModel?: string;
@@ -340,6 +346,8 @@ export type CreateCollectionInput = {
   rerankModel?: string | null;
   rerankCandidates?: number | null;
   rerankMinScore?: number | null;
+  hybridSearch?: boolean;
+  keywordWeight?: number | null;
 };
 
 export type UpdateCollectionPatch = {
@@ -363,6 +371,9 @@ export type UpdateCollectionPatch = {
   rerankModel?: RagCollection["rerankModel"] | null;
   rerankCandidates?: RagCollection["rerankCandidates"] | null;
   rerankMinScore?: RagCollection["rerankMinScore"] | null;
+  hybridSearch?: RagCollection["hybridSearch"];
+  /** null: back to the default weight. */
+  keywordWeight?: RagCollection["keywordWeight"];
   activeEmbeddingProvider?: RagCollection["activeEmbeddingProvider"] | null;
   activeEmbeddingModel?: RagCollection["activeEmbeddingModel"] | null;
   activeEmbeddingServiceId?: RagCollection["activeEmbeddingServiceId"] | null;
@@ -661,6 +672,11 @@ export interface CollectionRegistry extends Partial<LocalModelStore> {
   /** Records a failed cleanup; `retryAfter` (ISO) postpones the next attempt (backoff), else it stays due. */
   markPhysicalCollectionCleanupFailed(name: string, error: string, retryAfter?: string): Promise<void>;
   listDuePhysicalCollectionsForCleanup(nowIso: string, limit: number): Promise<PhysicalCollectionRecord[]>;
+  /**
+   * Names of the physical collections that still have (or are about to have) data: every status except `deleted` and
+   * `failed_build`, across all tenants (maintenance). The keyword index sweep keeps exactly these tables.
+   */
+  listLivePhysicalCollectionNames(): Promise<string[]>;
   deleteCollection(context: RequestContext, collectionId: string): Promise<string[]>;
   collectionExists(collectionId: string): Promise<boolean>;
   /** Distinct rerank models of all tenants' live collections (to start them at server start). */

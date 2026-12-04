@@ -12,12 +12,17 @@
  *
  * Usage: npm run eval -- [--chunk-size N] [--chunk-overlap N] [--k N] [--threshold X] [--corpus DIR] [--questions FILE]
  *        [--no-titles] [--no-dedupe] [--embedding-model ID] [--rerank] [--rerank-model ID] [--candidates N] [--min-score X]
+ *        [--hybrid] [--keyword-weight N]
+ * --hybrid        hybrid search as the server does it: the vector candidates are fused with a BM25 keyword search (an
+ *                 in-memory SQLite FTS5 index, the server's keywordIndex module) by weighted Reciprocal Rank Fusion, then
+ *                 repeats left out, the distance threshold, the reranker pool and k, in retrieveSources' order.
+ * --keyword-weight N  the keyword search's weight in the fusion, 0.1-10, default 1 (only with --hybrid).
  * Writes the full per-question result to .local/eval/<ISO timestamp>.json.
  */
 import fs from "node:fs";
 import path from "node:path";
 import { parseArgs } from "node:util";
-import type { Document } from "@langchain/core/documents";
+import { Document } from "@langchain/core/documents";
 import { loadConfig, SETTING_DEFAULTS } from "../src/config.js";
 import { BuiltinEmbeddings, closeBuiltinModels } from "../src/embeddings/builtin.js";
 import { builtinEmbeddingModelIds, DEFAULT_BUILTIN_EMBEDDING_MODEL } from "../src/embeddings/models.js";
@@ -25,6 +30,8 @@ import { createSqliteCollectionRegistry } from "../src/collections/sqliteRegistr
 import { loadLocalModels } from "../src/localModels/catalog.js";
 import { documentEmbeddingBatchSize } from "../src/embeddings/index.js";
 import { chunkTitle, splitDocumentsInProcess } from "../src/ingestion/chunking.js";
+import { CHUNK_DISTANCE_KEY } from "../src/collections/chromaCollections.js";
+import { fuseWithKeywords, KEYWORD_WEIGHT_DEFAULT, KEYWORD_WEIGHT_MAX, KEYWORD_WEIGHT_MIN, SqliteKeywordIndex, SqliteKeywordRetriever, type KeywordOutcome } from "../src/keywordIndex/index.js";
 import { overFetchCount, removeOverlappingSources } from "../src/rag.js";
 import { loadRerankModelWithTransformers } from "../src/reranking/builtinReranker.js";
 import { builtinRerankModelIds, DEFAULT_BUILTIN_RERANK_MODEL, DEFAULT_RERANK_CANDIDATES, getBuiltinRerankModelSpec } from "../src/reranking/models.js";
@@ -51,6 +58,8 @@ type Chunk = {
   sourcePath: string;
   text: string;
   metadata: Record<string, unknown>;
+  /** What the keyword index holds as the chunk's title (chunkTitle, as the indexer does; also with --no-titles). */
+  keywordTitle: string;
   vector: number[];
 };
 
@@ -75,6 +84,8 @@ type QuestionResult = {
   bestDistance: number | null;
   /** The best passage's rerank score (--rerank only). */
   bestRerankScore?: number | null;
+  /** What the keyword search did (--hybrid only). */
+  keyword?: KeywordOutcome;
   /** No-answer questions: the best distance is above the threshold, so nothing would be passed on. */
   correctRejection: boolean | null;
   retrieved: Retrieved[];
@@ -159,6 +170,8 @@ async function main(): Promise<void> {
       "no-titles": { type: "boolean" },
       "no-dedupe": { type: "boolean" },
       rerank: { type: "boolean" },
+      hybrid: { type: "boolean" },
+      "keyword-weight": { type: "string" },
       "rerank-model": { type: "string" },
       "embedding-model": { type: "string" },
       candidates: { type: "string" },
@@ -193,6 +206,12 @@ async function main(): Promise<void> {
   if (rerank && !rerankSpec) throw new Error(`--rerank-model: ${rerankModel} is not a ready built-in or added rerank model (${builtinRerankModelIds().join(", ")}).`);
   const rerankCandidates = number("candidates", DEFAULT_RERANK_CANDIDATES);
   const minScore = values["min-score"] === undefined ? null : number("min-score", 0);
+  const hybrid = values.hybrid === true;
+  if (values["keyword-weight"] !== undefined && !hybrid) throw new Error("--keyword-weight needs --hybrid.");
+  const keywordWeight = number("keyword-weight", KEYWORD_WEIGHT_DEFAULT);
+  if (keywordWeight < KEYWORD_WEIGHT_MIN || keywordWeight > KEYWORD_WEIGHT_MAX) {
+    throw new Error(`--keyword-weight must be between ${KEYWORD_WEIGHT_MIN} and ${KEYWORD_WEIGHT_MAX}, got ${keywordWeight}.`);
+  }
   const corpusDir = path.resolve(values.corpus ?? "test/eval/corpus");
   const questionsFile = path.resolve(values.questions ?? "test/eval/questions.json");
   const questions = JSON.parse(fs.readFileSync(questionsFile, "utf8")) as Question[];
@@ -225,6 +244,7 @@ async function main(): Promise<void> {
           sourcePath: String(chunk.metadata.sourcePath ?? filePath),
           text: chunk.pageContent,
           metadata: chunk.metadata as Record<string, unknown>,
+          keywordTitle: chunkTitle(chunk.metadata) ?? "",
           embedText: embeddedTextForChunk(chunk),
           embedTitle: embeddedTitleForChunk(chunk),
         });
@@ -242,6 +262,7 @@ async function main(): Promise<void> {
     threads: config.embedding.builtinThreads,
   });
   console.log(`Corpus: ${fileNames.length} files, ${chunkRecords.length} chunks (chunkSize ${chunkSize}, overlap ${chunkOverlap}); model ${embeddingModel}; k ${k}, threshold ${threshold}`
+    + (hybrid ? `; hybrid on, keyword weight ${keywordWeight}` : "")
     + (rerank ? `; rerank ${rerankModel}, ${rerankCandidates} candidates, min score ${minScore ?? "none"}` : ""));
   // In process (no worker): the eval runs one request at a time.
   const reranker = rerank
@@ -256,7 +277,12 @@ async function main(): Promise<void> {
     const batch = chunkRecords.slice(start, start + batchSize).map((c) => ({ text: c.embedText, title: c.embedTitle }));
     vectors.push(...await embeddings.embedTitledDocumentBatch(batch));
   }
-  const chunks: Chunk[] = chunkRecords.map((c, i) => ({ file: c.file, sourcePath: c.sourcePath, text: c.text, metadata: c.metadata, vector: vectors[i] }));
+  const chunks: Chunk[] = chunkRecords.map((c, i) => ({ file: c.file, sourcePath: c.sourcePath, text: c.text, metadata: c.metadata, keywordTitle: c.keywordTitle, vector: vectors[i] }));
+  // --hybrid: the same keyword index the server keeps, in memory; chunk ids are `eval:<index>` (also the Documents' ids).
+  const keywordIndex = hybrid ? new SqliteKeywordIndex(":memory:") : null;
+  const evalCollection = "eval";
+  const chunkId = (index: number): string => `eval:${index}`;
+  keywordIndex?.addChunks(evalCollection, chunks.map((c, i) => ({ id: chunkId(i), sourcePath: c.sourcePath, title: c.keywordTitle, text: c.text })));
   console.log(`Embedded ${chunks.length} chunks in ${((Date.now() - started) / 1000).toFixed(1)} s; embedding ${questions.length} questions...`);
 
   // ---- Answer every question ---------------------------------------------------------------------------------
@@ -269,8 +295,48 @@ async function main(): Promise<void> {
       .map((chunk, index) => ({ chunk, index, distance: squaredL2(queryVector, chunk.vector) }))
       .sort((a, b) => a.distance - b.distance);
     const keep = rerank ? Math.max(k, rerankCandidates) : k;
-    let pool: Array<{ chunk: Chunk; index: number; distance: number; rerankScore?: number }> = sorted.slice(0, keep);
-    if (!process.argv.includes("--no-dedupe")) {
+    type Pooled = { chunk: Chunk; index: number; distance: number; rerankScore?: number };
+    const dedupe = !process.argv.includes("--no-dedupe");
+    let pool: Pooled[] = sorted.slice(0, keep);
+    let keyword: KeywordOutcome | undefined;
+    if (hybrid) {
+      // As retrieveSources does: the vector candidates (with their distance) and the keyword hits, fused; then
+      // repeats left out, the threshold on every passage, the reranker's pool, k.
+      const fetchCount = dedupe ? overFetchCount(keep) : keep;
+      const toDocument = (index: number, distance: number): Document => new Document({
+        id: chunkId(index),
+        pageContent: chunks[index].text,
+        metadata: { ...chunks[index].metadata, [CHUNK_DISTANCE_KEY]: distance },
+      });
+      const retriever = new SqliteKeywordRetriever({
+        index: keywordIndex!,
+        physicalCollection: evalCollection,
+        limit: fetchCount, // the same number of candidates the vector search fetched
+        fetchByIds: async (ids) => ids
+          .map((id) => Number(id.slice("eval:".length)))
+          .filter((index) => Number.isInteger(index) && index >= 0 && index < chunks.length)
+          .map((index) => toDocument(index, squaredL2(queryVector, chunks[index].vector))),
+      });
+      const fusion = await fuseWithKeywords({
+        question: item.question,
+        vectorDocs: sorted.slice(0, fetchCount).map((c) => toDocument(c.index, c.distance)),
+        keywordRetriever: retriever,
+        keywordWeight,
+      });
+      keyword = fusion.outcome;
+      const fused: Pooled[] = fusion.docs.map((doc) => {
+        const index = Number(String(doc.id).slice("eval:".length));
+        return { chunk: chunks[index], index, distance: doc.metadata[CHUNK_DISTANCE_KEY] as number };
+      });
+      let distinct = fused;
+      if (dedupe) {
+        const kept = new Set(removeOverlappingSources(fused.map((c) => ({
+          sourcePath: c.chunk.sourcePath, chunkIndex: c.index, content: c.chunk.text, distanceScore: c.distance,
+        }))).map((source) => source.chunkIndex));
+        distinct = fused.filter((c) => kept.has(c.index));
+      }
+      pool = distinct.filter((c) => c.distance <= threshold).slice(0, keep);
+    } else if (dedupe) {
       const candidates = sorted.slice(0, overFetchCount(keep));
       const kept = new Set(removeOverlappingSources(candidates.map((c) => ({
         sourcePath: c.chunk.sourcePath, chunkIndex: c.index, content: c.chunk.text, distanceScore: c.distance,
@@ -299,7 +365,10 @@ async function main(): Promise<void> {
     }));
     const firstHitIndex = retrieved.findIndex((r) => r.hit);
     const firstHit = firstHitIndex >= 0 ? ranked[firstHitIndex] : null;
-    const bestDistance = ranked[0]?.distance ?? null;
+    // Fused order is not distance order: with --hybrid the best distance is the smallest one among the passages that remain.
+    const bestDistance = hybrid
+      ? (ranked.length === 0 ? null : Math.min(...ranked.map((c) => c.distance)))
+      : ranked[0]?.distance ?? null;
     results.push({
       id: item.id,
       question: item.question,
@@ -316,6 +385,7 @@ async function main(): Promise<void> {
       bestDistance,
       bestRerankScore: ranked[0]?.rerankScore ?? null,
       correctRejection: expect === null ? bestDistance === null || bestDistance > threshold : null,
+      ...(keyword ? { keyword } : {}),
       retrieved,
     });
   }
@@ -365,6 +435,14 @@ async function main(): Promise<void> {
     const noAnswerScores = scores(noAnswer);
     console.log(`Rerank: ${(rerankMs / results.length).toFixed(0)} ms per question; best score answerable mean ${fixed(mean(answerableScores))} (min ${fixed(answerableScores.length ? Math.min(...answerableScores) : null)}), no-answer mean ${fixed(mean(noAnswerScores))} (max ${fixed(noAnswerScores.length ? Math.max(...noAnswerScores) : null)}); no-answer left with no passage: ${noAnswer.filter((r) => r.retrieved.length === 0).length}/${noAnswer.length}`);
   }
+  if (hybrid) {
+    const outcomes = results.map((r) => r.keyword!);
+    const notApplied = outcomes.filter((o) => !o.applied);
+    const reasons = new Map<string, number>();
+    for (const o of notApplied) reasons.set(o.reason ?? "unknown", (reasons.get(o.reason ?? "unknown") ?? 0) + 1);
+    console.log(`Keyword search (weight ${keywordWeight}): mean matches ${fixed(mean(outcomes.map((o) => o.matches)), 1)}; not applied for ${notApplied.length}/${results.length} questions`
+      + (reasons.size > 0 ? ` (${[...reasons].map(([reason, n]) => `${reason}: ${n}`).join(", ")})` : ""));
+  }
   const unsupportedList = fileStatus.filter((f) => f.status === "unsupported").map((f) => f.file);
   console.log(`Unsupported files (${unsupportedList.length}): ${unsupportedList.join(", ") || "none"}`);
   for (const failed of fileStatus.filter((f) => f.status === "failed")) console.log(`Failed to load ${failed.file}: ${failed.error}`);
@@ -388,6 +466,7 @@ async function main(): Promise<void> {
     startedAt: new Date().toISOString(),
     parameters: {
       chunkSize, chunkOverlap, k, threshold, model: embeddingModel,
+      ...(hybrid ? { hybrid: true, keywordWeight } : {}),
       ...(rerank ? { rerankModel, rerankCandidates, minScore, rerankMsPerQuestion: Math.round(rerankMs / results.length) } : {}),
     },
     files: fileStatus,

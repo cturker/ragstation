@@ -47,7 +47,8 @@ export function describeStage(event) {
 const TIMING_LABELS = [
     ["queueMs", "queue"],
     ["embeddingMs", "embedding"],
-    ["searchMs", "search"],
+    ["searchMs", "vector search"],
+    ["keywordSearchMs", "keyword search"],
     ["rerankMs", "rerank"],
     ["generationQueueMs", "chat queue"],
     ["generationMs", "generation"],
@@ -77,7 +78,23 @@ export function describeRerank(rerank) {
     return `Not reranked${reason ? `: ${reason}` : ""}`;
 }
 
+const KEYWORD_REASON_TEXT = {
+    keyword_index_missing: "the keyword index is missing (re-index to build it)",
+    no_terms: "the question has no searchable word",
+    failed: "the keyword search failed",
+};
+
+/** "applied, N matches, weight W" or "not applied: <reason>" from the response's keyword block; null when the collection has no hybrid search. */
+export function describeKeyword(keyword) {
+    if (!keyword || typeof keyword !== "object") return null;
+    if (keyword.applied) return `applied, ${keyword.matches} ${keyword.matches === 1 ? "match" : "matches"}, weight ${keyword.weight}`;
+    const reason = keyword.reason ? (KEYWORD_REASON_TEXT[keyword.reason] ?? keyword.reason) : "";
+    return `not applied${reason ? `: ${reason}` : ""}`;
+}
+
 function appendTimings(meta, data) {
+    const keyword = describeKeyword(data?.keyword);
+    if (keyword) meta.appendChild(createMetaItem("Keyword search", keyword, "sm:col-span-2"));
     const rerank = describeRerank(data?.rerank);
     if (rerank) meta.appendChild(createMetaItem("Reranking", rerank, "sm:col-span-2"));
     const text = formatTimings(data?.timings);
@@ -113,6 +130,7 @@ export function renderSourceFields(source, index) {
         ["Location", location],
         ["Chunk", source.chunkIndex],
         ["Distance", formatMetric(source.distanceScore)],
+        ["Keyword rank", source.keywordRank],
         ["Rerank score", formatMetric(source.rerankScore)],
     ].forEach(([label, value]) => {
         if (value !== undefined && value !== null && value !== "") grid.appendChild(createMetaItem(label, value));

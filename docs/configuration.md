@@ -58,6 +58,7 @@ API: `GET /v1/admin/settings` and `PUT /v1/admin/settings`, see [admin_api_endpo
 | New collections | Chunk overlap (`chunkOverlap`) | 200 characters | 0 to 19999, smaller than the chunk size |
 | New collections | Passages per search (`retrievalK`) | 5 | 1 to 50 |
 | New collections | Distance threshold (`retrievalDistanceThreshold`) | 1.2 | 0 to 10; passages farther than this are left out |
+| New collections | Hybrid search (`hybridSearch`) | **on** | On: a new collection that names no `hybridSearch` also searches by keywords and merges the result with the vector search ([how](./user_api_endpoints.md#hybrid-search)). Applies at once, never needs a re-index |
 | New collections | Distance metric (`distanceMetric`) | `l2` | `l2`, `cosine` or `ip`; fixed for a collection's index |
 | Answers | Temperature (`temperature`) | empty | 0 to 2; empty = the model's default |
 | Answers | Longest answer (`maxTokens`) | empty | 1 to 1000000; empty = the model's default |

@@ -423,5 +423,137 @@
     "id": "none-pancakes",
     "question": "How do I make fluffy pancakes from scratch?",
     "expect": null
+  },
+  {
+    "id": "term-sku-px-3040",
+    "question": "What is the price of PX-3040?",
+    "expect": {
+      "file": "price-list.csv",
+      "contains": "PX-3040; name: Prism Gateway Rugged"
+    }
+  },
+  {
+    "id": "term-sku-sn-106",
+    "question": "Show me the entry for product code SN-106.",
+    "expect": {
+      "file": "price-list.csv",
+      "contains": "SN-106; name: Vibration Sensor"
+    }
+  },
+  {
+    "id": "term-obd-ii",
+    "question": "Is an OBD-II adapter sold, and for how much?",
+    "expect": {
+      "file": "price-list.csv",
+      "contains": "OBD-II Adapter; price_eur: 18.50"
+    }
+  },
+  {
+    "id": "term-lsb-prefix",
+    "question": "What is the LSB prefix?",
+    "expect": {
+      "file": "support-faq.html",
+      "contains": "starts with the letters LSB",
+      "section": "Where do I find the serial number of my device?"
+    }
+  },
+  {
+    "id": "term-lumora-key",
+    "question": "What is a Lumora Key?",
+    "expect": {
+      "file": "security-policy.md",
+      "contains": "Lumora Key hardware token",
+      "section": "Accounts and passwords"
+    }
+  },
+  {
+    "id": "term-security-email",
+    "question": "Who is reachable at security-desk@lumora.example?",
+    "expect": {
+      "file": "security-policy.md",
+      "contains": "security-desk@lumora.example",
+      "section": "Reporting an incident"
+    }
+  },
+  {
+    "id": "term-narva",
+    "question": "What is stored in Narva?",
+    "expect": {
+      "file": "security-policy.md",
+      "contains": "Narva data centre",
+      "section": "Data classification"
+    }
+  },
+  {
+    "id": "term-ljubljana",
+    "question": "What takes place in Ljubljana?",
+    "expect": {
+      "file": "sales-kickoff.pptx",
+      "contains": "Ljubljana, 20 January",
+      "slide": 1
+    }
+  },
+  {
+    "id": "term-cinder-festival",
+    "question": "Who celebrates the Cinder Festival?",
+    "expect": {
+      "file": "office-locations.xlsx",
+      "contains": "Cinder Festival; Offices: Dublin",
+      "sheet": "Holidays"
+    }
+  },
+  {
+    "id": "term-speak-up",
+    "question": "What is the Speak-Up line for?",
+    "expect": {
+      "file": "employee-handbook.pdf",
+      "contains": "can call the Speak-Up",
+      "page": 4
+    }
+  },
+  {
+    "id": "term-severity-title",
+    "question": "What are the severity levels?",
+    "expect": {
+      "file": "security-policy.md",
+      "contains": "Level 2: several accounts or one server are affected",
+      "section": "Severity levels"
+    }
+  },
+  {
+    "id": "term-tr-carryover",
+    "question": "Yıllık izin devri en fazla kaç gündür?",
+    "expect": {
+      "file": "izin-politikasi.md",
+      "contains": "en fazla 5 günü bir sonraki yıla devredilebilir",
+      "section": "Yıllık izin"
+    }
+  },
+  {
+    "id": "term-tr-postpone-ascii",
+    "question": "Ozel izni baska bir tarihe erteleyebilir miyim?",
+    "expect": {
+      "file": "izin-politikasi.md",
+      "contains": "ertelemek mümkün değildir",
+      "section": "Özel izinler"
+    }
+  },
+  {
+    "id": "term-tr-holidays-ascii",
+    "question": "Sirket tatili takvimde gosteriliyor mu?",
+    "expect": {
+      "file": "izin-politikasi.md",
+      "contains": "takvimde ayrıca gösterilir",
+      "section": "İzin talebi"
+    }
+  },
+  {
+    "id": "term-tr-portal-title",
+    "question": "İzin talebi nereden yapılır?",
+    "expect": {
+      "file": "izin-politikasi.md",
+      "contains": "İK Portalı üzerinden",
+      "section": "İzin talebi"
+    }
   }
 ]

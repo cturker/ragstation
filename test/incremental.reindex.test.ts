@@ -3,7 +3,8 @@ import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { after, before, describe, it } from "node:test";
+import { after, afterEach, before, beforeEach, describe, it } from "node:test";
+import { buildKeywordQuery, SqliteKeywordIndex, type KeywordIndex } from "../src/keywordIndex/index.js";
 import type { Document } from "@langchain/core/documents";
 import { buildPhysicalCollection } from "../src/indexing/buildPhysicalCollection.js";
 import { decideIndexMode, groupReusableFiles, normalizeEmbeddingEndpoint } from "../src/indexing/incremental.js";
@@ -194,6 +195,7 @@ const baseCollection = (folder: string): RagCollection => {
   return {
   id,
   tenantId: "default",
+  hybridSearch: false, keywordWeight: null,
   displayName: "Incremental",
   status: "ready",
   sourceFolder: null,
@@ -221,6 +223,9 @@ async function runBuild(input: {
   onEvent?: (event: CreateIndexJobEventInput) => void;
   /** Collects the physical collections the build deletes (a failed build deletes its target). */
   deleted?: string[];
+  keywordIndex?: KeywordIndex;
+  /** Makes the vector write fail (the build then fails and cleans up). */
+  failWrite?: boolean;
 }) {
   const target = memoryStore();
   const embedded: string[] = [];
@@ -243,8 +248,10 @@ async function runBuild(input: {
       createPhysicalChromaCollection: async () => {},
       deletePhysicalChromaCollection: async ({ name }: { name: string }) => { deleted.push(name); },
       assertChromaCollectionReadable: async () => ({ count: target.records.length }),
+      keywordIndex: input.keywordIndex,
       createVectorStore: () => ({
         addVectors: async (vectors: number[][], documents: Document[], options: { ids: string[] }) => {
+          if (input.failWrite) throw new Error("vector write failed");
           documents.forEach((document, index) => {
             target.records.push({
               id: options.ids[index]!,
@@ -696,5 +703,92 @@ describe("createChromaIndexReader", () => {
 
     const stored = await reader.getChunks(["c1", "c2"]);
     assert.deepEqual(stored.get("c2"), { document: "text of c2", embedding: [0.5, 0.25] });
+  });
+});
+
+describe("keyword index in the build (hybrid search)", () => {
+  let dir: string;
+  let keywordIndex: SqliteKeywordIndex;
+  const hitsOf = (physical: string, word: string) => keywordIndex.search(physical, buildKeywordQuery(word)!, 10_000).map((hit) => hit.id);
+
+  before(async () => {
+    dir = await fs.mkdtemp(path.join(os.tmpdir(), "rag-keyword-build-"));
+  });
+
+  beforeEach(() => {
+    keywordIndex = new SqliteKeywordIndex(":memory:");
+  });
+
+  afterEach(() => {
+    keywordIndex.close();
+  });
+
+  after(async () => {
+    await fs.rm(dir, { recursive: true, force: true });
+  });
+
+  it("writes every chunk, searchable by its text and by its title words, under the ids of the vector index", async () => {
+    const source = path.join(dir, "full");
+    await fs.mkdir(source);
+    await fs.writeFile(path.join(source, "quarterly-budget.txt"), paragraph("alpha", 12));
+    const run = await runBuild({ collection: baseCollection(source), version: "kw1", keywordIndex });
+
+    assert.equal(keywordIndex.hasTable("rag_kw1"), true);
+    const ids = run.target.records.map((record) => record.id).sort();
+    assert.ok(ids.length > 1);
+    // Every chunk contains "fox"; the ids are the ones Chroma stores.
+    assert.deepEqual(hitsOf("rag_kw1", "fox").sort(), ids);
+    // "quarterly" is only in the file name (the chunk title), not in any text.
+    assert.ok(run.target.records.every((record) => !record.document.includes("quarterly")));
+    assert.deepEqual(hitsOf("rag_kw1", "quarterly").sort(), ids);
+  });
+
+  it("an incremental re-index builds the keyword index of an old index without embedding the copied chunks", async () => {
+    const source = path.join(dir, "old-index");
+    await fs.mkdir(source);
+    await fs.writeFile(path.join(source, "a.txt"), paragraph("alpha", 10));
+    await fs.writeFile(path.join(source, "b.txt"), paragraph("beta", 6));
+    const collection = baseCollection(source);
+    // The old index was built before keyword indexes existed.
+    const first = await runBuild({ collection, version: "v1" });
+    assert.equal(keywordIndex.hasTable("rag_v1"), false);
+
+    await fs.writeFile(path.join(source, "b.txt"), paragraph("beta-changed", 7));
+    const incremental = await runBuild({
+      collection: indexedCollection(collection, "v1"),
+      version: "kw2",
+      active: memoryStore(first.target.records),
+      keywordIndex,
+    });
+    assert.equal(incremental.result.mode, "incremental");
+    assert.ok(incremental.result.reusedChunkCount > 0);
+    assert.ok(incremental.embedded.length < incremental.result.chunkCount);
+    // Copied and newly embedded chunks alike are in the keyword index.
+    assert.deepEqual(hitsOf("rag_kw2", "fox").sort(), incremental.target.records.map((record) => record.id).sort());
+    assert.ok(hitsOf("rag_kw2", "alpha").length > 0, "a copied chunk's text is searchable");
+    assert.ok(hitsOf("rag_kw2", "changed").length > 0, "a new chunk's text is searchable");
+  });
+
+  it("drops the table of a build that failed, next to the vector collection", async () => {
+    const source = path.join(dir, "failing");
+    await fs.mkdir(source);
+    await fs.writeFile(path.join(source, "a.txt"), paragraph("alpha", 6));
+    const deleted: string[] = [];
+    await assert.rejects(
+      runBuild({ collection: baseCollection(source), version: "kw3", keywordIndex, failWrite: true, deleted }),
+      /vector write failed/,
+    );
+    assert.deepEqual(deleted, ["rag_kw3"]);
+    assert.equal(keywordIndex.hasTable("rag_kw3"), false);
+    assert.deepEqual(keywordIndex.listTables(), []);
+  });
+
+  it("writes nothing and still works without a keyword index", async () => {
+    const source = path.join(dir, "none");
+    await fs.mkdir(source);
+    await fs.writeFile(path.join(source, "a.txt"), paragraph("alpha", 3));
+    const run = await runBuild({ collection: baseCollection(source), version: "kw4" });
+    assert.ok(run.result.chunkCount > 0);
+    assert.deepEqual(keywordIndex.listTables(), []);
   });
 });

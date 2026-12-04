@@ -1,0 +1,47 @@
+import assert from "node:assert/strict";
+import fs from "node:fs/promises";
+import path from "node:path";
+import { describe, it } from "node:test";
+import { parseDocument } from "yaml";
+
+/**
+ * docs/openapi.yaml must load in the tools people open it with (Swagger UI, Redoc, client generators), which use a
+ * strict YAML parser: one unquoted "key: value" inside a description makes the whole file unreadable for them.
+ * openapi.routes.test.ts only reads route paths from the text, so it cannot catch that.
+ */
+describe("docs/openapi.yaml", () => {
+  it("is valid YAML for a strict parser, with no duplicate keys", async () => {
+    const text = await fs.readFile(path.resolve(process.cwd(), "docs/openapi.yaml"), "utf8");
+    const document = parseDocument(text, { strict: true, uniqueKeys: true, prettyErrors: true });
+    const problems = [...document.errors, ...document.warnings].map((problem) => problem.message.split("\n")[0]);
+    assert.deepEqual(problems, []);
+    const spec = document.toJS() as { openapi?: string; paths?: Record<string, unknown> };
+    assert.match(spec.openapi ?? "", /^3\./);
+    assert.ok(Object.keys(spec.paths ?? {}).length > 0);
+  });
+
+  it("has a target for every local $ref", async () => {
+    const text = await fs.readFile(path.resolve(process.cwd(), "docs/openapi.yaml"), "utf8");
+    const spec = parseDocument(text).toJS();
+    const refs = new Set<string>();
+    const walk = (node: unknown) => {
+      if (Array.isArray(node)) node.forEach(walk);
+      else if (node && typeof node === "object") {
+        for (const [key, value] of Object.entries(node)) {
+          if (key === "$ref" && typeof value === "string") refs.add(value);
+          else walk(value);
+        }
+      }
+    };
+    walk(spec);
+    const missing = [...refs].filter((ref) => {
+      if (!ref.startsWith("#/")) return false;
+      let target: unknown = spec;
+      for (const part of ref.slice(2).split("/")) {
+        target = target && typeof target === "object" ? (target as Record<string, unknown>)[part.replace(/~1/g, "/").replace(/~0/g, "~")] : undefined;
+      }
+      return target === undefined;
+    });
+    assert.deepEqual(missing, []);
+  });
+});

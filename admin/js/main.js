@@ -259,6 +259,10 @@ export function bindEvents() {
     elements.editRerankModel?.addEventListener("change", () => {
         elements.editRerankModel.dataset.value = elements.editRerankModel.value;
     });
+    // A create sends hybridSearch only when the person touched it; otherwise the server default applies.
+    elements.editHybridSearch?.addEventListener("change", () => {
+        elements.editHybridSearch.dataset.touched = "1";
+    });
     elements.btnCreateCollection.addEventListener("click", () => runHeaderAction());
     elements.btnCloseInspector.addEventListener("click", () => void requestCloseInspector());
     elements.inspectorOverlay.addEventListener("click", handleOverlayClick);

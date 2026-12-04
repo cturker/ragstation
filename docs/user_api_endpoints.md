@@ -519,7 +519,7 @@ Notes:
 - `timings` says where the time went; with `Accept: text/event-stream` the request reports its stages while it runs. See [Request stages and timings](#request-stages-and-timings).
 - `k` is optional (1-50) and defaults to the collection's configured `retrievalK` (also at most 50). A larger value is `400 INVALID_REQUEST_BODY`.
 - `sourceCount` equals `sources.length`.
-- **What the distance threshold removed.** `thresholdLeftOut` (always present, in `retrieve` and `query`) counts the passages that would have been in the result but were farther than `distanceScoreThreshold`. That means the passages within the first `k`, or, when the collection has a reranker, within its candidate pool. Repeated texts are not counted. `0` means the threshold removed nothing. When it is above 0, `nearestLeftOutDistance` is the distance of the nearest passage that was left out: a threshold of at least this value brings one more passage back. A client can use these to tell "the threshold is too strict" from "the documents have nothing on this".
+- **What the distance threshold removed.** `thresholdLeftOut` (always present, in `retrieve` and `query`) counts the passages that would have been in the result but were farther than `distanceScoreThreshold`. That means the passages within the first `k`, or, when the collection has a reranker, within its candidate pool. With [hybrid search](#hybrid-search) "would have been in the result" is in fused order. Repeated texts are not counted. `0` means the threshold removed nothing. When it is above 0, `nearestLeftOutDistance` is the distance of the nearest passage that was left out: a threshold of at least this value brings one more passage back. A client can use these to tell "the threshold is too strict" from "the documents have nothing on this".
 - `retrieve.sources` is the threshold-filtered retrieval result set returned by the backend for evidence browsing. A passage whose text repeats a better-ranked one (for example the same document uploaded twice) is left out, and the next one takes its place, so the `k` results are not copies of each other.
 - **Where a passage is in its file.** A source carries the location fields its format has, and no others:
 
@@ -583,6 +583,7 @@ Notes:
 - `query.sources` may be a subset of the broader retrieval result set because the backend trims context to fit generation limits. They carry the same location fields as retrieve sources, and the chat model sees each passage labelled with its file and location (page, slide, section, sheet and rows), so an answer can cite them.
 - `query.embeddingProvider` / `query.embeddingModel` are the effective embedding (the collection's active pair) used to retrieve the grounding context.
 - **Reranking.** When the collection has a reranker, see [Reranking](#reranking): each source may carry `rerankScore` and the response carries `rerank`.
+- **Hybrid search.** When the collection has hybrid search, see [Hybrid search](#hybrid-search): each source may carry `keywordRank` and the response carries `keyword`. The chat model never sees them; it only gets the passages.
 - `query.chatModel` / `query.chatServiceId` are the chat LLM that generated the answer.
 - The answer is grounded only in the retrieved context. Its character (tone, length, format, language; by default the language of the question) follows the collection's **system prompt**, set by admins (collection default, else the tenant's default, else the built-in prompt). This API neither shows nor changes it, and there is no per-request prompt. A custom prompt that drops the no-answer signal makes a "no answer" undetectable: the model then answers in its own words instead of the `422` below. See [The system prompt of answers](./admin_api_endpoints.md#the-system-prompt-of-answers).
 - The backend may return `422` even when the request is syntactically valid, because the model could not produce a grounded answer.
@@ -602,6 +603,23 @@ An admin can turn on a built-in reranker per collection ([Reranking](./admin_api
 - If the collection's `rerankMinScore` leaves no passage, the result is treated like a distance threshold that removes everything: no sources, and `query` answers with the no-answer `422`.
 - `timings.rerankMs` and the `reranking` stage appear only for such collections.
 
+### Hybrid search
+
+Hybrid search is a switch per collection ([Hybrid search](./admin_api_endpoints.md#hybrid-search)): next to the vector search, the passages are also searched by keywords. **New collections have it on** unless the admin chose otherwise (the setting *Hybrid search*, New collections); collections created before it existed keep it off until an admin switches it on. With hybrid search on, `retrieve` and `query` (JSON and `text/event-stream`) behave as follows; a collection without hybrid search is unchanged and has none of these fields. A client that reads the response strictly should accept `keyword` and `keywordRank`.
+
+- How a search runs, in order:
+  1. The vector search finds the closest chunks and the keyword search (BM25 over the collection's keyword index) finds the chunks with any of the question's words, the best first. Both fetch the same number of candidates: three times `k` (or `rerankCandidates` with a reranker), at most 150.
+  2. The two rankings are merged by weighted Reciprocal Rank Fusion (constant 60); the collection's `keywordWeight` says how much the keyword ranking counts (1 = as much as the vector ranking). A passage found by both rises.
+  3. Repeated texts are left out.
+  4. The distance threshold is applied to every passage, also those found only by keyword: each passage keeps its real vector distance (a passage the vector search already returned has it; only the ones found just by keyword are fetched from the vector store).
+  5. The reranker, if the collection has one, scores the first `rerankCandidates` of what is left, as for [reranking](#reranking); "first" is in fused order here, and so is "vector order" when the reranker could not run.
+  6. The best `k` are returned.
+- The keyword search matches words without regard to case or accents (Turkish letters too: `ı` and `i`, `ş` and `s`, `ç` and `c`, `ğ` and `g`, `ö` and `o`, `ü` and `u`) and by prefix (words of 3 letters or digits or more), so "çalışan" finds "çalışanları". Words of one character are ignored, and at most 32 different words of a question are used. It searches each passage's text and its title, the same title the vector search sees (file name, sheet, section). It helps when a question contains an exact term such as a product code, an article number, a name or an abbreviation.
+- The response carries `keyword`: `{ "applied": true, "matches": 12, "weight": 1 }`. `matches` is the number of passages the keyword search found among its candidates, before the merge (it fetches at most as many as the vector search, so this is not the number of all matching passages); `weight` is the effective `keywordWeight`. A source that was among the keyword matches carries `keywordRank` (1 = best keyword match) beside `distanceScore`.
+- When the keyword search could not run, the search does **not** fail: the passages come back from the vector search alone and `applied` is `false` (with `matches` 0) and a `reason`: `keyword_index_missing` (the active index has no keyword index, for example because it was built before hybrid search; an incremental re-index builds it without embedding anything again), `no_terms` (the question had no word of 2 or more letters or digits) or `failed` (the keyword search hit an error; it is logged). A client can show or ignore this.
+- `query` gives the returned passages to the chat LLM as usual: the chat model never sees `keyword` or `keywordRank`.
+- `timings.keywordSearchMs` gives the keyword part (the keyword search, loading the passages only it found, the merge), next to `searchMs` for the vector search; it is there whenever hybrid search is on, also when the keyword search did not apply. There is no new stage in `text/event-stream` (`searching` covers both).
+
 ### Request stages and timings
 
 Every `retrieve` and `query` response has `timings` (milliseconds), so a client can see where the time went:
@@ -611,6 +629,7 @@ Every `retrieve` and `query` response has `timings` (milliseconds), so a client 
 | `queueMs` | Waiting before the query embedding started: the built-in model loading, or the model's queue (an indexing batch or other searches ahead) |
 | `embeddingMs` | Embedding the question |
 | `searchMs` | The vector search in Chroma |
+| `keywordSearchMs` | The keyword search, loading the passages only it found and merging the two rankings; only when the collection has hybrid search ([Hybrid search](#hybrid-search)) |
 | `rerankMs` | Scoring the passages with the reranker; only when the collection has one |
 | `generationQueueMs` | `query` only: waiting in RAGStation's queue for the chat service (more requests than its `maxParallelRequests`) |
 | `generationMs` | `query` only: generating the answer, as long as the LLM server takes (including any wait inside it) |

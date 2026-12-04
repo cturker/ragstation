@@ -1,22 +1,30 @@
 import assert from "node:assert/strict";
 import { describe, it, before, after } from "node:test";
-import { rm } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { mkdtemp, rm } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 import { createSqliteCollectionRegistry } from "../src/collections/sqliteRegistry.js";
 import { parseIndexCliArgs, runIndexing } from "../src/index.js";
 import { config } from "../src/config.js";
+import { keywordIndexPath, SqliteKeywordIndex } from "../src/keywordIndex/index.js";
 import type { CollectionRegistry } from "../src/collections/types.js";
 
 describe("CLI indexing command contract", () => {
   let registry: CollectionRegistry;
-  const dbPath = "test-cli-registry.sqlite";
+  let dir: string;
+  let dbPath: string;
 
   before(async () => {
+    // The CLI writes its keyword index next to the registry file, so the registry gets a folder of its own.
+    dir = await mkdtemp(path.join(os.tmpdir(), "ragstation-cli-"));
+    dbPath = path.join(dir, "registry.sqlite");
     registry = createSqliteCollectionRegistry({ dbPath });
   });
 
   after(async () => {
     registry.close?.();
-    await rm(dbPath, { force: true });
+    await rm(dir, { recursive: true, force: true });
   });
 
   it("fails the indexing process when the job fails", async () => {
@@ -94,6 +102,41 @@ describe("CLI indexing command contract", () => {
     
     const ready = await registry.getVisibleCollection(context, collection.id);
     assert.equal(ready?.status, "ready");
+  });
+
+  it("gives the build a keyword index: its own file next to the registry, or the one passed in", async () => {
+    const context = { tenantId: "default", userId: "local-dev", requestId: "setup-keyword" };
+    const collection = await registry.createCollection(context, {
+      displayName: "CLI Keyword Test",
+      embeddingModel: "test",
+      distanceMetric: "l2",
+      chunkSize: 500,
+      chunkOverlap: 50,
+      retrievalK: 5,
+      retrievalDistanceThreshold: 1,
+    });
+    const runtimeConfig = { ...config, registryPath: dbPath };
+    const seen: unknown[] = [];
+    const deps = {
+      buildPhysicalCollection: async (input: { deps?: { keywordIndex?: unknown } }) => {
+        seen.push(input.deps?.keywordIndex);
+        return { sourceDocumentCount: 1, parsedSourceDocumentCount: 1, indexedFileCount: 1, chunkCount: 1 };
+      },
+    };
+
+    await runIndexing(runtimeConfig, { collectionId: collection.id, log: () => {}, deps });
+    assert.ok(seen[0] instanceof SqliteKeywordIndex);
+    assert.equal(existsSync(keywordIndexPath(dbPath)), true);
+
+    const injected = new SqliteKeywordIndex(":memory:");
+    try {
+      await runIndexing(runtimeConfig, { collectionId: collection.id, log: () => {}, keywordIndex: injected, deps });
+      assert.equal(seen[1], injected);
+      // An injected index is the caller's: it is still open.
+      assert.deepEqual(injected.listTables(), []);
+    } finally {
+      injected.close();
+    }
   });
 
   it("parses --collection-id and --full", () => {

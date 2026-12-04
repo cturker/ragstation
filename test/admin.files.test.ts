@@ -15,6 +15,7 @@ import { openTestAdminAuth } from "./helpers/testAdminAuth.js";
 import { seedAdminUsers, TEST_PASSWORD } from "./helpers/authSession.js";
 import { checkUploadName } from "../src/documents/collectionFiles.js";
 import type { IndexJobRunner } from "../src/indexing/jobRunner.js";
+import { buildKeywordQuery, SqliteKeywordIndex } from "../src/keywordIndex/index.js";
 
 const stubEmbeddingTarget = async () => ({
   provider: "builtin" as const,
@@ -220,6 +221,49 @@ describe("collection files API", () => {
     const unknown = await registry.getVisibleCollection(context, id);
     assert.equal(unknown?.indexedFileCount, undefined);
     assert.equal(unknown?.chunkCount, 0);
+  });
+
+  it("removes a deleted document's chunks from the keyword index too (same source path as the vector index)", async () => {
+    const keywordIndex = new SqliteKeywordIndex(":memory:");
+    try {
+      const calls: string[] = [];
+      await start({}, undefined, {
+        keywordIndex,
+        documentIndex: { deleteSourceChunks: async (input) => { calls.push(input.sourcePath); return { chunkCount: 1, documentCount: 1 }; } },
+      });
+      const context = { tenantId: "default", userId: "local-dev", requestId: "r" };
+      const id = await createCollection();
+      const folder = path.join(projectRoot, "data", "collections", id);
+      assert.equal((await upload(id, [{ name: "a.md", content: "# A" }, { name: "b.md", content: "# B" }])).status, 201);
+      const queued = await registry.beginIndexJob(context, id);
+      const running = await registry.markIndexJobRunning(queued.id);
+      await registry.createPhysicalCollectionRecord({
+        name: running.targetPhysicalCollection,
+        tenantId: context.tenantId,
+        collectionId: id,
+        version: running.targetVersion,
+        chromaConfiguration: running.targetChromaConfiguration,
+      });
+      await registry.completeIndexJob(running.id, {
+        activePhysicalCollection: running.targetPhysicalCollection,
+        activeVersion: running.targetVersion,
+        indexedFileCount: 2,
+        documentCount: 2,
+        chunkCount: 2,
+        retentionMs: 1000,
+      });
+      const active = running.targetPhysicalCollection;
+      keywordIndex.addChunks(active, [
+        { id: "a:0", sourcePath: path.join(folder, "a.md"), title: "a", text: "zebra" },
+        { id: "b:0", sourcePath: path.join(folder, "b.md"), title: "b", text: "zebra" },
+      ]);
+
+      assert.equal((await fetch(`${baseUrl}/v1/admin/collections/${id}/files/a.md`, { method: "DELETE" })).status, 204);
+      assert.deepEqual(calls, [path.join(folder, "a.md")]);
+      assert.deepEqual(keywordIndex.search(active, buildKeywordQuery("zebra")!, 10).map((hit) => hit.id), ["b:0"]);
+    } finally {
+      keywordIndex.close();
+    }
   });
 
   it("rejects unsupported, hidden and path-like names, and files over the size limit", async () => {

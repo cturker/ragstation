@@ -125,7 +125,7 @@ function assertTimings(timings: any, keys: string[]) {
   assert.ok(timings && typeof timings === "object", "timings are returned");
   assert.deepEqual(Object.keys(timings).sort(), [...keys].sort());
   for (const key of keys) assert.ok(Number.isInteger(timings[key]) && timings[key] >= 0, `${key} = ${timings[key]}`);
-  assert.ok(timings.totalMs >= timings.queueMs + timings.embeddingMs + timings.searchMs - 1);
+  assert.ok(timings.totalMs >= timings.queueMs + timings.embeddingMs + timings.searchMs + (timings.keywordSearchMs ?? 0) - 1);
 }
 
 const RETRIEVE_TIMINGS = ["queueMs", "embeddingMs", "searchMs", "totalMs"];

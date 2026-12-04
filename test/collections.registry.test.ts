@@ -93,6 +93,9 @@ describe("sqlite collection registry", () => {
     assert.equal(collection.tenantId, context.tenantId);
     assert.equal(collection.createdBy, context.userId);
     assert.equal(collection.status, "creating");
+    // Hybrid search is off unless the create names it.
+    assert.equal(collection.hybridSearch, false);
+    assert.equal(collection.keywordWeight, null);
     assert.equal(collection.distanceMetric, "l2");
     assert.deepEqual(collection.chromaCollectionConfiguration, {
       hnsw: {
@@ -186,9 +189,29 @@ describe("sqlite collection registry", () => {
     assert.equal(unranked.rerankCandidates, undefined);
     assert.equal(unranked.rerankMinScore, undefined);
 
+    assert.equal(unranked.hybridSearch, false);
+    assert.equal(unranked.keywordWeight, null);
+    const hybrid = await registry.updateCollection(context, collection.id, { hybridSearch: true, keywordWeight: 2.5 });
+    assert.equal(hybrid.hybridSearch, true);
+    assert.equal(hybrid.keywordWeight, 2.5);
+    assert.equal((await registry.getVisibleCollection(context, collection.id))?.hybridSearch, true);
+    // The weight is kept while hybrid search is off; null goes back to the default weight.
+    const hybridOff = await registry.updateCollection(context, collection.id, { hybridSearch: false });
+    assert.equal(hybridOff.hybridSearch, false);
+    assert.equal(hybridOff.keywordWeight, 2.5);
+    const weightCleared = await registry.updateCollection(context, collection.id, { keywordWeight: null });
+    assert.equal(weightCleared.keywordWeight, null);
+
     const noOp = await registry.updateCollection(context, collection.id, {});
-    assert.equal(noOp.updatedAt, unranked.updatedAt);
-    assert.deepEqual(noOp, unranked);
+    assert.equal(noOp.updatedAt, weightCleared.updatedAt);
+    assert.deepEqual(noOp, weightCleared);
+  });
+
+  it("stores hybrid search on create", async () => {
+    const hybridCreated = await registry.createCollection(context, { ...collectionInput, displayName: "Hybrid", hybridSearch: true, keywordWeight: 3 });
+    assert.equal(hybridCreated.hybridSearch, true);
+    assert.equal(hybridCreated.keywordWeight, 3);
+    assert.equal((await registry.getVisibleCollection(context, hybridCreated.id))?.keywordWeight, 3);
   });
 
   it("stores a collection's source folder on create and update, null for uploads", async () => {

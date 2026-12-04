@@ -6,7 +6,7 @@ import type { CollectionRegistry } from "./collections/types.js";
 import { createSqliteCollectionRegistry } from "./collections/sqliteRegistry.js";
 import { createIndexJobRunner, type IndexJobRunner } from "./indexing/jobRunner.js";
 import { createFolderScanCycle } from "./indexing/folderScan.js";
-import { cleanupRetiredPhysicalCollections } from "./indexing/cleanup.js";
+import { cleanupRetiredPhysicalCollections, sweepOrphanKeywordTables } from "./indexing/cleanup.js";
 import { STALE_JOB_THRESHOLD_MS } from "./indexing/jobs.js";
 import { assertNoRemovedSettings, config, type ResolvedConfig } from "./config.js";
 import { loadStoredSettings } from "./settings.js";
@@ -16,6 +16,7 @@ import { closeRerankModels, prepareRerankModel, rerankModelState } from "./reran
 import { createLocalModelService } from "./localModels/service.js";
 import { isLocalModelStore } from "./localModels/types.js";
 import { closeParsingWorker } from "./ingestion/parsingWorkerHost.js";
+import { keywordIndexPath, SqliteKeywordIndex, type KeywordIndex } from "./keywordIndex/index.js";
 import {
   createConsoleLogSink,
   createPersistentOperationalLogSink,
@@ -57,6 +58,8 @@ export async function runStartupMaintenance(input: {
   cleanupLimit?: number;
   log?: StartupLogger;
   logEvent?: OperationalLogSink;
+  /** The keyword index (hybrid search): retired indexes lose their table, tables without a live index are dropped. */
+  keywordIndex?: KeywordIndex;
   cleanupRetiredPhysicalCollectionsFn?: typeof cleanupRetiredPhysicalCollections;
 }): Promise<void> {
   // Running jobs send a heartbeat; one without it for this long was interrupted (stop or crash).
@@ -83,6 +86,7 @@ export async function runStartupMaintenance(input: {
       limit: cleanupLimit,
       log: (message) => log.log(message),
       logEvent: input.logEvent,
+      keywordIndex: input.keywordIndex,
     });
     if (count > 0) {
       log.log(`Cleaned up ${count} retired physical collections on startup.`);
@@ -90,6 +94,12 @@ export async function runStartupMaintenance(input: {
   } catch (error) {
     log.error("Failed to run startup cleanup:", error);
   }
+
+  await sweepOrphanKeywordTables({
+    registry: input.registry,
+    keywordIndex: input.keywordIndex,
+    log: (message) => log.log(message),
+  });
 }
 
 /**
@@ -105,6 +115,7 @@ export function createMaintenanceCycle(input: {
   runtimeConfig: ResolvedConfig;
   log?: StartupLogger;
   logEvent?: OperationalLogSink;
+  keywordIndex?: KeywordIndex;
   now?: () => number;
   cleanupLimit?: number;
   cleanupRetiredPhysicalCollectionsFn?: typeof cleanupRetiredPhysicalCollections;
@@ -134,6 +145,7 @@ export function createMaintenanceCycle(input: {
         limit: input.cleanupLimit ?? 10,
         log: (message) => log.log(message),
         logEvent: input.logEvent,
+        keywordIndex: input.keywordIndex,
       }).catch((error) => log.error("Cleaning up retired physical collections failed:", error));
       if (runtimeConfig.logRetentionDays && now() - lastLogPruneAt >= LOG_RETENTION_CHECK_INTERVAL_MS) {
         lastLogPruneAt = now();
@@ -183,6 +195,11 @@ export function formatChatStatus(): string {
 export async function startServer(input: {
   runtimeConfig?: ResolvedConfig;
   registry?: CollectionRegistry;
+  /**
+   * The keyword index (hybrid search). Without one, the server opens `keyword-index.sqlite` next to its own registry
+   * file; an injected registry (tests) gets none, because its location is not known.
+   */
+  keywordIndex?: KeywordIndex;
   jobRunner?: IndexJobRunner;
   log?: StartupLogger;
   logEvent?: OperationalLogSink;
@@ -194,6 +211,8 @@ export async function startServer(input: {
 } = {}) {
   const runtimeConfig = input.runtimeConfig ?? config;
   const registry = input.registry ?? createSqliteCollectionRegistry({ dbPath: runtimeConfig.registryPath });
+  const keywordIndex = input.keywordIndex
+    ?? (input.registry ? undefined : new SqliteKeywordIndex(keywordIndexPath(runtimeConfig.registryPath)));
   const log = input.log ?? console;
   // The settings saved in the admin panel, over their defaults (before anything reads them).
   await loadStoredSettings(registry, runtimeConfig, (message) => log.log(message));
@@ -204,6 +223,7 @@ export async function startServer(input: {
     runtimeConfig,
     log: (message) => log.log(message),
     logEvent,
+    keywordIndex,
   });
   const startupMaintenance = input.startupMaintenance ?? runStartupMaintenance;
   const startupSampleCollection = input.startupSampleCollection ?? ensureSampleCollection;
@@ -221,7 +241,7 @@ export async function startServer(input: {
   await localModels?.resumeInterrupted();
 
   const adminAuth = createAdminAuthService({ users: isAdminUserStore(registry) ? registry : NO_ADMIN_USERS });
-  const app = createApp({ registry, jobRunner, runtimeConfig, logEvent: rawLogEvent, adminAuth, localModels });
+  const app = createApp({ registry, jobRunner, runtimeConfig, logEvent: rawLogEvent, adminAuth, localModels, keywordIndex });
   const server = await new Promise<ReturnType<typeof app.listen>>((resolve) => {
     const startedServer = app.listen(runtimeConfig.port, () => {
       log.log(`RAGStation listening on http://localhost:${runtimeConfig.port}`);
@@ -249,7 +269,7 @@ export async function startServer(input: {
   // Maintenance first (fails stale running jobs), then the jobs still queued from before the restart are queued
   // again (in their order), then the first-run sample collection. None of it blocks serving.
   const startupMaintenancePromise = Promise.resolve()
-    .then(() => startupMaintenance({ registry, runtimeConfig, log, logEvent }))
+    .then(() => startupMaintenance({ registry, runtimeConfig, log, logEvent, keywordIndex }))
     .catch((error) => {
       log.error("Startup maintenance crashed unexpectedly:", error);
     })
@@ -266,7 +286,7 @@ export async function startServer(input: {
   // crashed) are failed within minutes, queued jobs nobody holds are queued here, retired physical collections are
   // deleted once their retention has passed, and old operational log entries are pruned daily.
   const staleJobCheckIntervalMs = input.staleJobCheckIntervalMs ?? 60_000;
-  const maintenanceCycle = createMaintenanceCycle({ registry, jobRunner, runtimeConfig, log, logEvent });
+  const maintenanceCycle = createMaintenanceCycle({ registry, jobRunner, runtimeConfig, log, logEvent, keywordIndex });
   // Collections that read a server folder: checked on the same tick, at most every folderScanIntervalMinutes.
   const folderScanCycle = createFolderScanCycle({ registry, jobRunner, runtimeConfig, log, logEvent });
   // Ticks wait until the startup maintenance has finished, so the two never work on the same collections at once.
@@ -287,13 +307,13 @@ export async function startServer(input: {
     clearInterval(staleJobTimer);
   };
 
-  return { app, server, registry, jobRunner, startupMaintenancePromise, stopBackgroundChecks };
+  return { app, server, registry, keywordIndex, jobRunner, startupMaintenancePromise, stopBackgroundChecks };
 }
 
 async function main(): Promise<void> {
   // A setting that moved to the admin panel stops the start, instead of being ignored without a word.
   assertNoRemovedSettings();
-  const { server, jobRunner, registry, stopBackgroundChecks } = await startServer();
+  const { server, jobRunner, registry, keywordIndex, stopBackgroundChecks } = await startServer();
 
   const shutdown = async (signal: string) => {
     console.log(`Received ${signal}. Starting graceful shutdown...`);
@@ -328,7 +348,8 @@ async function main(): Promise<void> {
       // The document parsing worker too (index jobs are done).
       await closeParsingWorker();
 
-      // 3. Close registry
+      // 3. Close the keyword index and the registry
+      keywordIndex?.close();
       if (registry) {
         registry.close?.();
         console.log("Registry closed.");

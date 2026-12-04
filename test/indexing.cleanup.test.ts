@@ -8,7 +8,8 @@ import { afterEach, beforeEach, describe, it } from "node:test";
 import Database from "better-sqlite3";
 import { createSqliteCollectionRegistry } from "../src/collections/sqliteRegistry.js";
 import { createPhysicalCollectionName } from "../src/collections/ids.js";
-import { cleanupRetiredPhysicalCollections } from "../src/indexing/cleanup.js";
+import { cleanupRetiredPhysicalCollections, sweepOrphanKeywordTables } from "../src/indexing/cleanup.js";
+import { SqliteKeywordIndex } from "../src/keywordIndex/index.js";
 import { config, type ResolvedConfig } from "../src/config.js";
 import type {
   CollectionRegistry,
@@ -319,6 +320,131 @@ describe("retention cleanup", () => {
     assert.equal(count, 0);
     assert.deepEqual(deletedNames, []);
     assert.equal(record?.status, "active");
+  });
+});
+
+describe("keyword index lifecycle (hybrid search)", () => {
+  const chunk = { id: "d:0", sourcePath: "/a.txt", title: "a", text: "hello world" };
+
+  it("cleanup drops the keyword table with the Chroma collection", async () => {
+    const name = await seedPhysicalRecord({ version: "20260604t110000_000z", status: "delete_pending", deleteAfter: "2026-06-04T11:00:00.000Z" });
+    const keywordIndex = new SqliteKeywordIndex(":memory:");
+    try {
+      keywordIndex.addChunks(name, [chunk]);
+      const count = await cleanupRetiredPhysicalCollections({
+        registry,
+        runtimeConfig: createRuntimeConfig(),
+        now: new Date("2026-06-04T12:00:00.000Z"),
+        keywordIndex,
+        log: () => {},
+        deletePhysicalCollection: async () => {},
+      });
+      assert.equal(count, 1);
+      assert.equal(keywordIndex.hasTable(name), false);
+      assert.equal((await registry.getPhysicalCollection(name))?.status, "deleted");
+    } finally {
+      keywordIndex.close();
+    }
+  });
+
+  it("cleanup also drops it when Chroma reports the collection missing, and keeps it when the Chroma delete fails", async () => {
+    const missing = await seedPhysicalRecord({ version: "20260604t110000_001z", status: "delete_pending", deleteAfter: "2026-06-04T11:00:00.000Z" });
+    const failing = await seedPhysicalRecord({ version: "20260604t110000_002z", status: "delete_pending", deleteAfter: "2026-06-04T11:00:01.000Z" });
+    const keywordIndex = new SqliteKeywordIndex(":memory:");
+    try {
+      keywordIndex.addChunks(missing, [chunk]);
+      keywordIndex.addChunks(failing, [chunk]);
+      const notFound = new Error("The requested resource could not be found");
+      notFound.name = "ChromaNotFoundError";
+      await cleanupRetiredPhysicalCollections({
+        registry,
+        runtimeConfig: createRuntimeConfig(),
+        now: new Date("2026-06-04T12:00:00.000Z"),
+        keywordIndex,
+        log: () => {},
+        deletePhysicalCollection: async ({ name }) => {
+          throw name === missing ? notFound : new Error("connect ECONNREFUSED");
+        },
+      });
+      assert.equal(keywordIndex.hasTable(missing), false);
+      assert.equal((await registry.getPhysicalCollection(missing))?.status, "deleted");
+      // Chroma still holds the failing one and it is retried later: its keyword table stays with it.
+      assert.equal(keywordIndex.hasTable(failing), true);
+      assert.equal((await registry.getPhysicalCollection(failing))?.status, "cleanup_failed");
+    } finally {
+      keywordIndex.close();
+    }
+  });
+
+  it("a keyword index error does not block the Chroma cleanup bookkeeping", async () => {
+    const name = await seedPhysicalRecord({ version: "20260604t110000_003z", status: "delete_pending", deleteAfter: "2026-06-04T11:00:00.000Z" });
+    const messages: string[] = [];
+    const count = await cleanupRetiredPhysicalCollections({
+      registry,
+      runtimeConfig: createRuntimeConfig(),
+      now: new Date("2026-06-04T12:00:00.000Z"),
+      keywordIndex: { dropTable: () => { throw new Error("database is locked"); } } as any,
+      log: (message) => messages.push(message),
+      deletePhysicalCollection: async () => {},
+    });
+    assert.equal(count, 1);
+    assert.equal((await registry.getPhysicalCollection(name))?.status, "deleted");
+    assert.ok(messages.some((message) => message.includes("database is locked")));
+  });
+
+  it("lists the live physical collections: everything except deleted and failed_build", async () => {
+    const statuses: PhysicalCollectionStatus[] = ["building", "active", "retired", "delete_pending", "cleanup_failed", "deleted", "failed_build"];
+    const names = new Map<PhysicalCollectionStatus, string>();
+    for (const [index, status] of statuses.entries()) {
+      names.set(status, await seedPhysicalRecord({ version: `20260604t13${index}000_000z`, status }));
+    }
+    const live = await registry.listLivePhysicalCollectionNames();
+    assert.deepEqual(
+      live.sort(),
+      (["building", "active", "retired", "delete_pending", "cleanup_failed"] as PhysicalCollectionStatus[]).map((status) => names.get(status)!).sort(),
+    );
+  });
+
+  it("the orphan sweep keeps live and building tables and drops all others", async () => {
+    const building = await seedPhysicalRecord({ version: "20260604t140000_000z", status: "building" });
+    const active = await seedPhysicalRecord({ version: "20260604t140000_001z", status: "active" });
+    const pending = await seedPhysicalRecord({ version: "20260604t140000_002z", status: "delete_pending", deleteAfter: "2099-01-01T00:00:00.000Z" });
+    const deleted = await seedPhysicalRecord({ version: "20260604t140000_003z", status: "deleted" });
+    const failedBuild = await seedPhysicalRecord({ version: "20260604t140000_004z", status: "failed_build" });
+    const keywordIndex = new SqliteKeywordIndex(":memory:");
+    try {
+      for (const name of [building, active, pending, deleted, failedBuild, "rag_unknown"]) keywordIndex.addChunks(name, [chunk]);
+      const messages: string[] = [];
+      const dropped = await sweepOrphanKeywordTables({ registry, keywordIndex, log: (message) => messages.push(message) });
+      assert.equal(dropped, 3);
+      assert.deepEqual(keywordIndex.listTables().sort(), [building, active, pending].sort());
+      assert.ok(messages.some((message) => message.includes("3 orphaned")));
+      // Nothing left to drop the second time, and nothing is logged.
+      assert.equal(await sweepOrphanKeywordTables({ registry, keywordIndex, log: (message) => messages.push(message) }), 0);
+      assert.equal(messages.length, 1);
+    } finally {
+      keywordIndex.close();
+    }
+  });
+
+  it("startup maintenance sweeps orphan tables and never throws; no keyword index is a no-op", async () => {
+    const active = await seedPhysicalRecord({ version: "20260604t150000_000z", status: "active" });
+    const keywordIndex = new SqliteKeywordIndex(":memory:");
+    try {
+      keywordIndex.addChunks(active, [chunk]);
+      keywordIndex.addChunks("rag_orphan", [chunk]);
+      const { logger } = createLogger();
+      await runStartupMaintenance({ registry, runtimeConfig: createRuntimeConfig(), log: logger, keywordIndex });
+      assert.deepEqual(keywordIndex.listTables(), [active]);
+      await runStartupMaintenance({ registry, runtimeConfig: createRuntimeConfig(), log: logger });
+      assert.equal(await sweepOrphanKeywordTables({ registry, keywordIndex: undefined }), 0);
+      // A registry that fails is logged, not thrown.
+      const failing = { listLivePhysicalCollectionNames: async () => { throw new Error("registry down"); } };
+      assert.equal(await sweepOrphanKeywordTables({ registry: failing, keywordIndex, log: () => {} }), 0);
+      assert.deepEqual(keywordIndex.listTables(), [active]);
+    } finally {
+      keywordIndex.close();
+    }
   });
 });
 

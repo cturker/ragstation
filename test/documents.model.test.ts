@@ -137,6 +137,25 @@ describe("document management model", () => {
     assert.deepEqual(state.changedFields, []);
   });
 
+  it("a create that names no hybridSearch takes the setting; a named value wins", () => {
+    // A create that names no hybridSearch takes the setting; a named value wins; the weight is passed on as given.
+    assert.equal(buildCreateCollectionInput({ displayName: "Plain" }, runtimeConfig).hybridSearch, runtimeConfig.collectionDefaults.hybridSearch);
+    const hybridOn = { ...runtimeConfig, collectionDefaults: { ...runtimeConfig.collectionDefaults, hybridSearch: true } };
+    assert.equal(buildCreateCollectionInput({ displayName: "Plain" }, hybridOn).hybridSearch, true);
+    assert.equal(buildCreateCollectionInput({ displayName: "Plain", hybridSearch: false }, hybridOn).hybridSearch, false);
+    assert.equal(buildCreateCollectionInput({ displayName: "Plain", keywordWeight: 2 }, hybridOn).keywordWeight, 2);
+  });
+
+  it("on create, the hybrid search fields are immediate like the rerank fields", async () => {
+    const draft = buildCreateValidationDraft(buildCreateCollectionInput({ displayName: "Hybrid", hybridSearch: true, keywordWeight: 2, chunkSize: 800 }, runtimeConfig));
+    const result = await validateCollectionDraft(draft, runtimeConfig, undefined, undefined, healthChecks);
+    assert.ok(result.impact.immediateFields.includes("hybridSearch"));
+    assert.ok(result.impact.immediateFields.includes("keywordWeight"));
+    assert.ok(!result.impact.reindexFields.includes("hybridSearch"));
+    assert.ok(!result.impact.reindexFields.includes("keywordWeight"));
+    assert.ok(result.impact.reindexFields.includes("chunkSize"));
+  });
+
   it("does not block creating a collection, blocks re-indexing it while it has no documents, and lets it once it has", async () => {
     const createDraft = buildCreateValidationDraft(buildCreateCollectionInput({ displayName: "Empty" }, runtimeConfig));
     const created = await validateCollectionDraft(createDraft, runtimeConfig, undefined, undefined, healthChecks);

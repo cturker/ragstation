@@ -1024,6 +1024,25 @@
                         </div>
                     </section>
 
+                    <section id="editHybridSearchSection" class="space-y-3 border-t border-slate-100 pt-4">
+                        <h4 class="text-xs font-bold text-indigo-600 uppercase tracking-wider">Hybrid search</h4>
+                        <p class="text-xs text-slate-500">Hybrid search also looks for the words of the question in the passages and merges that with the search by meaning. It helps when questions contain exact terms such as product codes, article numbers, names or abbreviations. It applies at once, with no re-index, as long as the keyword index exists.</p>
+                        <div class="grid grid-cols-1 gap-4 md:grid-cols-2">
+                            <div class="md:col-span-2">
+                                <label class="flex items-center gap-2 text-sm text-slate-700" for="editHybridSearch">
+                                    <input type="checkbox" id="editHybridSearch" class="h-4 w-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500">
+                                    Hybrid search
+                                </label>
+                                <div id="editKeywordIndexStatus" class="mt-2 hidden flex items-start justify-between gap-3 rounded-lg border border-slate-200 bg-slate-50 p-3"></div>
+                            </div>
+                            <div>
+                                <label class="block text-xs font-medium text-slate-500 mb-1" for="editKeywordWeight">Keyword weight</label>
+                                <input type="number" min="0.1" max="10" step="0.1" id="editKeywordWeight" class="w-full p-2 border border-slate-200 rounded-lg text-sm">
+                                <p class="mt-1 text-xs text-slate-500">How much the keyword matches count next to the search by meaning. Empty means the default (1: as much as the search by meaning); higher favours exact words.</p>
+                            </div>
+                        </div>
+                    </section>
+
                     <section class="space-y-2 border-t border-slate-100 pt-4">
                         <h4 class="text-xs font-bold text-indigo-600 uppercase tracking-wider">Language Model</h4>
                         <p id="chatLlmStatus" class="rounded-lg border border-slate-200 bg-slate-50 p-2 text-sm text-slate-600">Loading the chat choice...</p>
@@ -1041,7 +1060,7 @@
                                 <span id="configDefaultsStatus" class="rounded-full bg-slate-200 px-2 py-1 text-[11px] font-bold uppercase tracking-wider text-slate-600">Loading</span>
                             </div>
                         </div>
-                        <p class="text-xs text-slate-500">Leave a field empty to use the server default. Chunk settings and the distance metric apply at the next re-index; the number of results, the threshold and reranking apply at once.</p>
+                        <p class="text-xs text-slate-500">Leave a field empty to use the server default. Chunk settings and the distance metric apply at the next re-index; the number of results, the threshold, reranking and hybrid search apply at once.</p>
                         <div class="grid grid-cols-1 gap-4 md:grid-cols-2">
                             <div>
                                 <label class="block text-xs font-medium text-slate-500 mb-1" for="editChunkSize">Chunk size (characters)</label>

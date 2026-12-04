@@ -1,3 +1,4 @@
+import { Document } from "@langchain/core/documents";
 import { ChromaClient } from "chromadb";
 import type { ResolvedConfig } from "../config.js";
 import { RagQueryError } from "../rag.js";
@@ -164,6 +165,76 @@ export async function deleteSourceChunks(input: {
     label: `Chroma delete chunks of ${input.sourcePath}`,
   });
   return { chunkCount: existing.ids.length, documentCount: documentIds.size };
+}
+
+/** Key of the vector distance on the documents `queryChunksByIds` returns (never leaves the search). */
+export const CHUNK_DISTANCE_KEY = "__distance";
+
+/**
+ * Loads the chunks with these ids from a physical collection, with their distance to the query vector (hybrid search:
+ * keyword hits that the vector search did not return). Ids that do not exist are left out; the order is Chroma's.
+ * Each Document has `id` = the Chroma id, `pageContent` = the chunk text and `metadata` = the stored metadata plus
+ * the distance in `metadata.__distance` (CHUNK_DISTANCE_KEY).
+ */
+export async function queryChunksByIds(input: {
+  collectionName: string;
+  queryVector: number[];
+  ids: string[];
+  runtimeConfig: ResolvedConfig;
+  timeoutMs?: number;
+  signal?: AbortSignal;
+}): Promise<Document[]> {
+  if (input.ids.length === 0) return [];
+  const client = new ChromaClient(chromaClientParams(input.runtimeConfig));
+  const timeoutMs = input.timeoutMs ?? input.runtimeConfig.ragTimeoutMs;
+  const collection = await withTimeoutAndAbort({
+    promise: client.getCollection({ name: input.collectionName }),
+    timeoutMs,
+    label: `Chroma getCollection ${input.collectionName}`,
+    abortSignal: input.signal,
+  });
+  const queryIds = (ids: string[]) => withTimeoutAndAbort({
+    promise: collection.query({
+      queryEmbeddings: [input.queryVector],
+      ids,
+      nResults: ids.length,
+      include: ["documents", "metadatas", "distances"] as any,
+    }),
+    timeoutMs,
+    label: `Chroma query chunks by id in ${input.collectionName}`,
+    abortSignal: input.signal,
+  });
+  let result: Awaited<ReturnType<typeof queryIds>>;
+  try {
+    result = await queryIds(input.ids);
+  } catch (error) {
+    // Chroma (1.5) refuses the whole query when one id is not in the collection ("Error finding id"), for example a
+    // keyword row of a file deleted a moment ago. Then ask which ids exist and query those once more.
+    if (isTimeoutOrAbortError(error) || !/finding id/i.test(error instanceof Error ? error.message : String(error))) throw error;
+    const existing = await withTimeoutAndAbort({
+      promise: collection.get({ ids: input.ids, include: [] as any }),
+      timeoutMs,
+      label: `Chroma get chunk ids in ${input.collectionName}`,
+      abortSignal: input.signal,
+    });
+    if (existing.ids.length === 0) return [];
+    result = await queryIds(existing.ids);
+  }
+  const ids = result.ids[0] ?? [];
+  const documents = result.documents?.[0] ?? [];
+  const metadatas = result.metadatas?.[0] ?? [];
+  const distances = result.distances?.[0] ?? [];
+  const docs: Document[] = [];
+  ids.forEach((id, index) => {
+    const distance = distances[index];
+    if (typeof distance !== "number") return;
+    docs.push(new Document({
+      id,
+      pageContent: documents[index] ?? "",
+      metadata: { ...(metadatas[index] ?? {}), [CHUNK_DISTANCE_KEY]: distance },
+    }));
+  });
+  return docs;
 }
 
 /** One stored chunk of an index, as listed for an incremental re-index: id and metadata only (no text, no vector). */

@@ -29,6 +29,7 @@ import type { ResolvedConfig } from "../config.js";
 import { connectionForTarget, documentCallsAtOnce, documentEmbeddingBatchSize, embedTitledDocumentBatch, getEmbeddings, type EmbeddingTarget } from "../embeddings/index.js";
 import { emitOperationalLog, type OperationalLogSink } from "../observability/logger.js";
 import { Document } from "@langchain/core/documents";
+import type { KeywordIndex } from "../keywordIndex/index.js";
 
 /** FILE_SKIPPED and FILE_WARNING events per job; a folder of broken files must not flood the job's events. */
 const MAX_FILE_EVENTS = 50;
@@ -146,6 +147,11 @@ export async function buildPhysicalCollection(input: {
     splitDocuments?: (documents: Document[], options: { chunkSize: number; chunkOverlap: number }) => Promise<Document[]>;
     /** Reads the active index (incremental re-index); defaults to Chroma. */
     openActiveIndex?: (input: { name: string; runtimeConfig: ResolvedConfig }) => ActiveIndexReader;
+    /**
+     * The keyword index (hybrid search): every chunk written to the new index is written there too (copied chunks
+     * as well), so an old index gains one by a re-index without re-embedding. Without one, nothing is written.
+     */
+    keywordIndex?: KeywordIndex;
   };
 }): Promise<{
   sourceDocumentCount: number;
@@ -241,6 +247,8 @@ export async function buildPhysicalCollection(input: {
       chromaConfiguration,
       runtimeConfig,
     });
+    // An index without chunks still has a keyword index (the table exists from the start).
+    deps.keywordIndex?.createTable(targetPhysicalCollection);
 
     if (signal?.aborted) throw new Error("Build aborted");
     // Incremental or full: unchanged files are copied from the active index only when nothing that shapes their
@@ -695,9 +703,18 @@ export async function buildPhysicalCollection(input: {
         await reportProgress("CHUNKS_EMBEDDED", progressed);
       }
       if (sliceSignal.aborted) throw new Error("Build aborted");
-      await vectorStore.addVectors(vectors as number[][], slice, {
-        ids: slice.map((chunk) => `${chunk.metadata.documentId}:${chunk.metadata.chunkIndex}`),
-      });
+      const ids = slice.map((chunk) => `${chunk.metadata.documentId}:${chunk.metadata.chunkIndex}`);
+      await vectorStore.addVectors(vectors as number[][], slice, { ids });
+      // The same chunks, with the same title the embedding got, into the keyword index (synchronous, milliseconds).
+      deps.keywordIndex?.addChunks(
+        targetPhysicalCollection,
+        slice.map((chunk, index) => ({
+          id: ids[index]!,
+          sourcePath: String(chunk.metadata.sourcePath),
+          title: chunkTitle(chunk.metadata) ?? "",
+          text: chunk.pageContent,
+        })),
+      );
       written += slice.length;
       // The bar follows the chunks done (copied or embedded), so the percent never goes back.
       await reportProgress("CHUNKS_WRITTEN", progressed);
@@ -805,6 +822,11 @@ export async function buildPhysicalCollection(input: {
     } catch (deleteError) {
       const deleteMessage = deleteError instanceof Error ? deleteError.message : String(deleteError);
       log(`Best-effort target physical cleanup failed: ${deleteMessage}`);
+    }
+    try {
+      deps.keywordIndex?.dropTable(targetPhysicalCollection);
+    } catch (dropError) {
+      log(`Best-effort keyword index cleanup failed: ${dropError instanceof Error ? dropError.message : String(dropError)}`);
     }
     emitOperationalLog(input.logEvent, {
       tenantId: collection.tenantId,

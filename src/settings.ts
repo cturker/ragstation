@@ -126,6 +126,12 @@ export const SETTING_DEFINITIONS: readonly SettingDefinition[] = [
     schema: z.number().min(0).max(10),
   },
   {
+    key: "hybridSearch", group: "collections", type: "boolean",
+    label: "Hybrid search",
+    description: "On: a new collection that does not choose also searches by keywords (exact words, codes, names) and merges that with the vector search. Applies at once, never needs a re-index.",
+    schema: z.boolean(),
+  },
+  {
     key: "distanceMetric", group: "collections", type: "choice", options: DISTANCE_METRICS,
     label: "Distance metric",
     description: "How the vector store measures distance (l2, cosine or ip); fixed for a collection's index.",
@@ -298,6 +304,7 @@ export function applySettings(runtimeConfig: ResolvedConfig, values: SettingValu
     chunkOverlap: values.chunkOverlap,
     retrievalK: values.retrievalK,
     retrievalDistanceThreshold: values.retrievalDistanceThreshold,
+    hybridSearch: values.hybridSearch,
     timeoutMs: values.stepTimeoutMs,
   };
   runtimeConfig.chunkSize = values.chunkSize;

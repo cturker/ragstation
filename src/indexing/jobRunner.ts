@@ -3,6 +3,7 @@ import type { ResolvedConfig } from "../config.js";
 import { emitOperationalLog, type OperationalLogSink } from "../observability/logger.js";
 import { JOB_HEARTBEAT_INTERVAL_MS, JobInterruptedError, runIndexJob } from "./jobs.js";
 import { isTimeoutOrAbortError } from "../observability/timeout.js";
+import type { KeywordIndex } from "../keywordIndex/index.js";
 
 export type IndexJobRunnerStatus = {
   /** Jobs this process is running now. */
@@ -58,6 +59,8 @@ export function createIndexJobRunner(deps: {
   maxConcurrent?: number;
   /** How often waiting jobs are marked alive (default JOB_HEARTBEAT_INTERVAL_MS). */
   heartbeatIntervalMs?: number;
+  /** The keyword index (hybrid search) every build writes to. */
+  keywordIndex?: KeywordIndex;
   /** Passed to runIndexJob (tests replace the physical build). */
   jobDeps?: Parameters<typeof runIndexJob>[0]["deps"];
 }): IndexJobRunner {
@@ -89,7 +92,7 @@ export function createIndexJobRunner(deps: {
     }
 
     try {
-      await runIndexJob({ registry, jobId, runtimeConfig, signal, log, logEvent, deps: deps.jobDeps });
+      await runIndexJob({ registry, jobId, runtimeConfig, signal, log, logEvent, keywordIndex: deps.keywordIndex, deps: deps.jobDeps });
     } catch (error) {
       if (!isTimeoutOrAbortError(error)) {
         const message = error instanceof Error ? error.message : String(error);

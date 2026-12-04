@@ -28,6 +28,7 @@ import { writeCollectionFiles } from "../helpers/collections.js";
 import { addTestEmbeddingService, chooseTestChat } from "../helpers/chatChoice.js";
 import { openTestAdminAuth } from "../helpers/testAdminAuth.js";
 import { builtinRerankModelIds } from "../../src/reranking/models.js";
+import { SqliteKeywordIndex } from "../../src/keywordIndex/index.js";
 
 // These tests exercise the API contract, so they must not depend on settings of this machine (rate limit, admin
 // auth). Admin auth itself is covered in test/admin.auth.test.ts. Every `config.*` reference below uses this pinned
@@ -51,6 +52,7 @@ let server: Server;
 let baseUrl: string;
 let registry: CollectionRegistry;
 let jobRunner: IndexJobRunner;
+const keywordIndex = new SqliteKeywordIndex(":memory:");
 const readablePhysicalCollections = new Map<string, number>();
 const rerankPrepared: string[] = [];
 const retrieveCalls: Array<Record<string, unknown>> = [];
@@ -199,6 +201,7 @@ before(async () => {
     runtimeConfig: testRuntimeConfig,
     registry,
     jobRunner,
+    keywordIndex,
     adminAuth: openTestAdminAuth(),
     prepareRerankModel: (model) => { rerankPrepared.push(model); },
     ragHandlers: {
@@ -296,6 +299,7 @@ before(async () => {
 after(async () => {
   await jobRunner.shutdown();
   registry.close?.();
+  keywordIndex.close();
   await new Promise<void>((resolve, reject) => {
     server.close((error) => {
       if (error) {
@@ -1662,6 +1666,117 @@ describe("v1 admin and rag api endpoints", () => {
     }
   });
 
+  it("hybrid search settings: create default, PATCH round trip, range, immediate, keywordIndex state", async () => {
+    const send = (method: string, path: string, body: unknown) => request(path, {
+      method,
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    const createResponse = await send("POST", "/v1/admin/collections", { displayName: "Hybrid Settings Collection", embeddingProvider: "builtin" });
+    const created = await createResponse.json() as any;
+    assert.equal(createResponse.status, 201);
+    // A new collection has no active index: no keywordIndex in the 201 summary.
+    assert.equal(created.collection.keywordIndex, undefined);
+    const url = `/v1/admin/collections/${created.collection.id}`;
+
+    const fresh = (await (await request(url)).json() as any).collection;
+    // A create that names no hybridSearch takes the setting, which is on by default.
+    assert.equal(fresh.hybridSearch, true);
+    assert.equal(fresh.keywordWeight, null);
+    assert.equal(fresh.keywordIndex, undefined);
+
+    const impact = await (await send("POST", `${url}/validate`, { hybridSearch: false, keywordWeight: 2 })).json() as any;
+    assert.equal(impact.impact.reindexRequired, false);
+    assert.deepEqual(impact.impact.immediateFields, ["hybridSearch", "keywordWeight"]);
+
+    const patched = await send("PATCH", url, { hybridSearch: true, keywordWeight: 2 });
+    const patchedBody = await patched.json() as any;
+    assert.equal(patched.status, 200);
+    assert.equal(patchedBody.collection.hybridSearch, true);
+    assert.equal(patchedBody.collection.keywordWeight, 2);
+
+    // Weight null = the default; hybrid search off keeps the weight.
+    const weightNull = await (await send("PATCH", url, { keywordWeight: null })).json() as any;
+    assert.equal(weightNull.collection.keywordWeight, null);
+    const off = await (await send("PATCH", url, { hybridSearch: false, keywordWeight: 0.5 })).json() as any;
+    assert.equal(off.collection.hybridSearch, false);
+    assert.equal(off.collection.keywordWeight, 0.5);
+
+    for (const bad of [{ keywordWeight: 0.05 }, { keywordWeight: 11 }, { hybridSearch: "yes" }, { keywordWeight: "2" }]) {
+      const response = await send("PATCH", url, bad);
+      assert.equal(response.status, 400);
+      assert.equal(((await response.json()) as any).code, "INVALID_REQUEST_BODY");
+    }
+
+    // keywordIndex: only for a collection with an active index, ready when the keyword index has its table.
+    const ctx = { tenantId: "default", userId: "local-dev", requestId: "hybrid-keyword-index" };
+    await registry.updateCollection(ctx, created.collection.id, {
+      status: "ready",
+      activePhysicalCollection: "rag_default_hybrid_settings_v1",
+      activeVersion: "v1",
+    });
+    const missing = (await (await request(url)).json() as any).collection;
+    assert.equal(missing.keywordIndex, "missing");
+    keywordIndex.createTable("rag_default_hybrid_settings_v1");
+    const ready = (await (await request(url)).json() as any).collection;
+    assert.equal(ready.keywordIndex, "ready");
+    // Never in the public DTO.
+    const publicBody = await (await request(`/v1/rag/collections/${created.collection.id}`, { headers: { "x-tenant-id": "default", "x-user-id": "local-dev" } })).json() as any;
+    assert.equal(publicBody.collection.keywordIndex, undefined);
+    assert.equal(publicBody.collection.hybridSearch, undefined);
+
+    // Create with explicit values.
+    const explicit = await (await send("POST", "/v1/admin/collections", { displayName: "Hybrid Explicit", embeddingProvider: "builtin", hybridSearch: false, keywordWeight: 4 })).json() as any;
+    const explicitBody = (await (await request(`/v1/admin/collections/${explicit.collection.id}`)).json() as any).collection;
+    assert.equal(explicitBody.hybridSearch, false);
+    assert.equal(explicitBody.keywordWeight, 4);
+    assert.equal((await send("POST", "/v1/admin/collections", { displayName: "Hybrid Bad", embeddingProvider: "builtin", keywordWeight: 99 })).status, 400);
+  });
+
+  it("hybrid search: the retrieve and query handlers get the collection's hybrid settings and the keyword index", async () => {
+    const send = (method: string, path: string, body: unknown) => request(path, {
+      method,
+      headers: { "content-type": "application/json", "x-tenant-id": "default", "x-user-id": "local-dev" },
+      body: JSON.stringify(body),
+    });
+    const created = await (await send("POST", "/v1/admin/collections", { displayName: "Hybrid Handler Collection", embeddingProvider: "builtin", hybridSearch: false })).json() as any;
+    const id = created.collection.id as string;
+    const ctx = { tenantId: "default", userId: "local-dev", requestId: "hybrid-handler" };
+    const physical = "rag_default_hybrid_handler_v1";
+    await registry.updateCollection(ctx, id, {
+      status: "ready",
+      activePhysicalCollection: physical,
+      activeVersion: "v1",
+      activeEmbeddingProvider: "builtin",
+      activeEmbeddingModel: builtinEmbeddingModelIds()[0],
+    });
+    readablePhysicalCollections.set(physical, 3);
+    resolveReadableCollectionOverride = async (req, deps) => {
+      const collection = await deps.registry.getVisibleCollection(ctx, req.params.collectionId as string);
+      assert.ok(collection);
+      return collection;
+    };
+
+    try {
+      retrieveCalls.length = 0;
+      await send("POST", `/v1/rag/collections/${id}/retrieve`, { question: "q" });
+      assert.equal(retrieveCalls.at(-1)?.hybrid, undefined);
+
+      await send("PATCH", `/v1/admin/collections/${id}`, { hybridSearch: true, keywordWeight: 3 });
+      await send("POST", `/v1/rag/collections/${id}/retrieve`, { question: "q" });
+      assert.deepEqual(retrieveCalls.at(-1)?.hybrid, { weight: 3 });
+      assert.equal(retrieveCalls.at(-1)?.keywordIndex, keywordIndex);
+
+      answerCalls.length = 0;
+      await send("PATCH", `/v1/admin/collections/${id}`, { keywordWeight: null });
+      await send("POST", `/v1/rag/collections/${id}/query`, { question: "q" });
+      assert.deepEqual(answerCalls.at(-1)?.hybrid, { weight: null });
+      assert.equal(answerCalls.at(-1)?.keywordIndex, keywordIndex);
+    } finally {
+      resolveReadableCollectionOverride = undefined;
+    }
+  });
+
   it("admin collection validate skips Chroma checks for immediate-only changes", async () => {
     const createResponse = await request("/v1/admin/collections", {
       method: "POST",
@@ -1735,6 +1850,7 @@ describe("v1 admin and rag api endpoints", () => {
       chunkOverlap: config.collectionDefaults.chunkOverlap,
       retrievalK: config.collectionDefaults.retrievalK,
       retrievalDistanceThreshold: config.collectionDefaults.retrievalDistanceThreshold,
+      hybridSearch: true,
     });
     // New collections use the built-in model unless they name an embedding service.
     assert.deepEqual(body.modelDefaults, {
