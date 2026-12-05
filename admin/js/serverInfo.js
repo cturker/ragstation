@@ -3,7 +3,7 @@ import { clearNode, createEl, formatBytes } from "./dom.js";
 import { applyHelp } from "./help.js";
 import { API, elements, state } from "./state.js";
 import { applyVersionFooter } from "./updateNotice.js";
-import { syncExternalProviderOption, syncHybridOptions, syncRerankOptions } from "./views/editor.js";
+import { syncExternalProviderOption, syncHybridOptions, syncNeighbourOptions, syncRerankOptions } from "./views/editor.js";
 
 /**
  * Server facts from GET /v1/admin/server-info: version, upload limits, allowed values and service presets.
@@ -66,6 +66,7 @@ export function applyServerInfo() {
     syncExternalProviderOption();
     syncRerankOptions();
     syncHybridOptions();
+    syncNeighbourOptions();
     renderServicePresets();
 }
 

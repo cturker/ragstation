@@ -50,6 +50,7 @@ const TIMING_LABELS = [
     ["searchMs", "vector search"],
     ["keywordSearchMs", "keyword search"],
     ["rerankMs", "rerank"],
+    ["neighboursMs", "neighbours"],
     ["generationQueueMs", "chat queue"],
     ["generationMs", "generation"],
     ["totalMs", "total"],
@@ -92,11 +93,20 @@ export function describeKeyword(keyword) {
     return `not applied${reason ? `: ${reason}` : ""}`;
 }
 
+/** "N added (W on each side)" or "not added: ..." from the response's neighbours block; null when the collection has them off. */
+export function describeNeighbours(neighbours) {
+    if (!neighbours || typeof neighbours !== "object") return null;
+    if (neighbours.applied) return `${neighbours.added} added (${neighbours.window} on each side)`;
+    return "not added: the neighbouring passages could not be loaded";
+}
+
 function appendTimings(meta, data) {
     const keyword = describeKeyword(data?.keyword);
     if (keyword) meta.appendChild(createMetaItem("Keyword search", keyword, "sm:col-span-2"));
     const rerank = describeRerank(data?.rerank);
     if (rerank) meta.appendChild(createMetaItem("Reranking", rerank, "sm:col-span-2"));
+    const neighbours = describeNeighbours(data?.neighbours);
+    if (neighbours) meta.appendChild(createMetaItem("Neighbouring passages", neighbours, "sm:col-span-2"));
     const text = formatTimings(data?.timings);
     if (text) meta.appendChild(createMetaItem("Timings", text, "sm:col-span-2"));
 }

@@ -263,6 +263,10 @@ export function bindEvents() {
     elements.editHybridSearch?.addEventListener("change", () => {
         elements.editHybridSearch.dataset.touched = "1";
     });
+    // Same for neighbouring passages.
+    elements.editNeighbourPassages?.addEventListener("change", () => {
+        elements.editNeighbourPassages.dataset.touched = "1";
+    });
     elements.btnCreateCollection.addEventListener("click", () => runHeaderAction());
     elements.btnCloseInspector.addEventListener("click", () => void requestCloseInspector());
     elements.inspectorOverlay.addEventListener("click", handleOverlayClick);
