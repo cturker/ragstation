@@ -6,9 +6,11 @@ Before 1.0, a release may change the API or settings in ways that need action; i
 
 ## Unreleased
 
-Short chunks join their neighbour. **To do after updating:** re-index a collection to get the new chunks (it shows `reading_improved`; searches keep using the old index until then).
+Chunking no longer leaves chunks of their own that are just a heading or mostly repeat the one before; a piece shorter than a fifth of the chunk size, or one whose new text is shorter than that beyond the previous piece's overlap, joins its neighbour. **To do after updating:** re-index a collection to get the new chunks (it shows `reading_improved`; searches keep using the old index until then).
 
 - **No more chunks that are just a heading.** The text splitter left a heading, an intro line such as "Using the API:" or a short last line as a chunk of its own next to a paragraph too long to fit, and these poor passages took places among the results. Now a piece shorter than a fifth of the chunk size (100 characters at the default 500) joins the next piece (a short last piece joins the one before it); in Markdown only inside its section, so `section` stays right; spreadsheets and CSV files (rows) are unchanged. A chunk can therefore be somewhat longer than the chunk size, and PDF `pageNumber` / `pageEnd` follow the merged text. On `docs/README.md` (500/200) the chunks of 28, 14, 16, 64 and 65 characters are gone. The eval corpus has no such chunk (its short ones are whole sections or slides that are a single piece, which stay as they are), so `npm run eval` is unchanged at 53 chunks: hit@1 92%, hit@5 100%, MRR 0.95; with `--hybrid` 97%, 100%, 0.98; with the default reranker 97%, 100%, 0.98.
+
+- **No more chunks that mostly repeat the one before.** When a long line or paragraph (a long table row, for example) was cut, its last piece could repeat up to the chunk overlap of the piece before it and add only a few new characters. Now a piece whose new text is shorter than a fifth of the chunk size joins the piece before it, with the repeated text written once. On `README.md` (500/200, as the server reads it) 190 chunks become 180, and the table row becomes one chunk with no repeated text. `npm run eval`: hit@1 92%, hit@5 100%, MRR 0.95 (before: 92%, 100%, 0.95); with `--hybrid` 97%, 100%, 0.98 (before: 97%, 100%, 0.98). The eval corpus has no such piece, so its 53 chunks are unchanged.
 
 ## 0.8.0 (2026-12-04)
 
