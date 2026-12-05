@@ -130,13 +130,13 @@ export type RetrievalTimings = {
   keywordSearchMs?: number;
   /** Only when the collection has a reranker: waiting for it and scoring. */
   rerankMs?: number;
-  /** Loading the neighbouring passages (only when on). */
-  neighboursMs?: number;
   totalMs: number;
 };
 
 /** Retrieval timings plus the answer generation (query only). */
 export type QueryTimings = RetrievalTimings & {
+  /** Loading the neighbouring passages (query only, only when the collection has them on). */
+  neighboursMs?: number;
   /** Waiting for a free chat LLM slot. */
   generationQueueMs: number;
   generationMs: number;

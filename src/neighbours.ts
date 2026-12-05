@@ -114,10 +114,6 @@ export function buildNeighbourContext(input: {
         if (included.has(key)) continue;
         const inner = index < source.chunkIndex ? index + 1 : index - 1;
         if (!included.has(keyOf(source.sourcePath, inner))) continue;
-        // The neighbour must touch the run it joins: the chunk beyond it (away from the found one) must not be
-        // in, so a gap is never bridged by a run built from a single found chunk alone.
-        const outer = index < source.chunkIndex ? index + 2 : index - 2;
-        if (included.has(keyOf(source.sourcePath, outer))) continue;
         const neighbour = candidates.get(key);
         if (!neighbour) continue;
         const cost = neighbour.content.length + 6;

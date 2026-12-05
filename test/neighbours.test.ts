@@ -67,8 +67,8 @@ describe("buildNeighbourContext", () => {
 
   it("adds distance-1 neighbours of both files first and no distance-2 ones within the budget", () => {
     const found = [src("a", 5, "a5"), src("b", 9, "b9")];
-    const neighbours = [src("a", 4, "a4"), src("a", 6, "a6"), src("a", 3, "a3"), src("b", 10, "b10")];
-    // Enough for exactly two neighbours (a4 and b10), not a third (a3 or a6).
+    const neighbours = [src("a", 4, "a4"), src("a", 3, "a3"), src("b", 10, "b10")];
+    // Enough for exactly two neighbours (a4 and b10), not a third (a3 or b11 if it existed).
     const budget = 2 * (3 + 6) + 1;
     const built = buildNeighbourContext({ found, neighbours, window: 2, remainingChars: budget });
     assert.equal(built.added, 2);
@@ -80,6 +80,19 @@ describe("buildNeighbourContext", () => {
         ["b", 9, "b9\nb10"],
       ],
     );
+  });
+
+  it("adds both neighbours of one found passage even though each touches the other one", () => {
+    const found = [src("a", 41, "found 41")];
+    const built = buildNeighbourContext({
+      found,
+      neighbours: [src("a", 40, "before 40"), src("a", 42, "answer 42")],
+      window: 1,
+      remainingChars: null,
+    });
+    assert.equal(built.added, 2);
+    assert.equal(built.blocks.length, 1);
+    assert.equal(built.blocks[0]!.content, "before 40\nfound 41\nanswer 42");
   });
 
   it("keeps blocks in the order of their best found passage", () => {
