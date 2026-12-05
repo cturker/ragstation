@@ -93,6 +93,114 @@ describe("chunking by mode", () => {
   });
 });
 
+describe("short pieces join their neighbour", () => {
+  const markdown = (text: string, chunkSize = 200, chunkOverlap = 0) =>
+    splitDocumentsInProcess([new Document({ pageContent: text, metadata: { chunking: "markdown" } })], { chunkSize, chunkOverlap });
+  const list = (count: number) => lines(count, "-").join("\n");
+
+  it("puts a heading in front of the list below it instead of leaving it as a chunk of its own", async () => {
+    const chunks = await markdown(`## Setup\n\n${list(12)}\n\n## Other\n\n${list(2)}`);
+    assert.ok(chunks.every((chunk) => chunk.pageContent !== "## Setup"));
+    const first = chunks.find((chunk) => chunk.pageContent.includes("- line 1 "))!;
+    assert.ok(first.pageContent.startsWith("## Setup\n\n- line 1 "));
+    assert.equal(first.metadata.section, "Setup");
+  });
+
+  it("puts an intro line in front of the first chunk of the list that follows", async () => {
+    const chunks = await markdown(`## Usage\n\nUsing the API:\n\n${list(12)}`);
+    const first = chunks.find((chunk) => chunk.pageContent.includes("- line 1 "))!;
+    assert.ok(first.pageContent.startsWith("## Usage"));
+    assert.ok(first.pageContent.includes("Using the API:\n\n- line 1 "));
+    assert.ok(chunks.every((chunk) => chunk.pageContent !== "Using the API:"));
+  });
+
+  it("puts a short last piece after the chunk before it and never moves it into the next section", async () => {
+    const chunks = await markdown(`## One\n\n${list(12)}\n\nThe end.\n\n## Two\n\n${list(2)}`);
+    const withEnd = chunks.find((chunk) => chunk.pageContent.includes("The end."))!;
+    assert.ok(withEnd.pageContent.length > "The end.".length);
+    assert.equal(withEnd.metadata.section, "One");
+    assert.ok(withEnd.pageContent.includes("- line 12 "));
+    const two = chunks.filter((chunk) => chunk.metadata.section === "Two");
+    assert.equal(two.length, 1);
+    assert.ok(!two[0].pageContent.includes("The end."));
+  });
+
+  it("gives both a short first and a short last piece to the long middle one", async () => {
+    const chunks = await markdown(`## One\n\nIntro:\n\n${list(12)}\n\nEnd.`);
+    assert.ok(chunks.every((chunk) => chunk.pageContent !== "Intro:" && chunk.pageContent !== "End."));
+    assert.ok(chunks.some((chunk) => chunk.pageContent.includes("Intro:\n\n- line 1 ")));
+    assert.ok(chunks.at(-1)!.pageContent.endsWith("End."));
+    assert.ok(chunks.every((chunk) => chunk.metadata.section === "One"));
+  });
+
+  it("leaves a short section that is a single piece as it is", async () => {
+    const chunks = await markdown(`## A\n\nShort note.\n\n## B\n\n${list(12)}`);
+    const a = chunks.filter((chunk) => chunk.metadata.section === "A");
+    assert.deepEqual(a.map((chunk) => chunk.pageContent), ["## A\n\nShort note."]);
+    assert.ok(chunks.filter((chunk) => chunk.metadata.section === "B").every((chunk) => !chunk.pageContent.includes("Short note.")));
+  });
+
+  it("keeps merging while the result is still short", async () => {
+    // "Intro" and "More" are each short and together still short (under 40 characters): both lead the list.
+    const chunks = await splitDocumentsInProcess(
+      [new Document({ pageContent: `Intro\n\nMore\n\n${list(12)}`, metadata: { chunking: "text" } })],
+      { chunkSize: 200, chunkOverlap: 0 },
+    );
+    assert.ok(chunks[0].pageContent.startsWith("Intro\n\nMore\n\n- line 1 "));
+    assert.ok(chunks.every((chunk) => chunk.pageContent !== "Intro" && chunk.pageContent !== "More"));
+  });
+
+  it("writes the overlapping text once when the short piece is the overlap plus a little more", async () => {
+    // 211 characters: the splitter gives 200 and then a piece of 31 (the 20 characters of overlap and the rest).
+    const words = Array.from({ length: 53 }, (_, i) => `w${String(i).padStart(2, "0")}`).join(" ");
+    const chunks = await splitDocumentsInProcess([new Document({ pageContent: words, metadata: { chunking: "text" } })], { chunkSize: 200, chunkOverlap: 20 });
+    assert.deepEqual(chunks.map((chunk) => chunk.pageContent), [words]);
+    assert.deepEqual((chunks[0].metadata.loc as { lines: unknown }).lines, { from: 1, to: 1 });
+  });
+
+  it("merges in text mode and gives the merged PDF chunk its pages", async () => {
+    // "Closing remarks here." (line 8) is a short paragraph at the end of page 1; page 2 starts at line 10.
+    const text = `${lines(6, "First").join("\n")}\n\nClosing remarks here.\n\n${lines(8, "Second").join("\n")}`;
+    const chunks = await splitDocumentsInProcess(
+      [new Document({ pageContent: text, metadata: { chunking: "text", pageStartLines: "1:1,10:2", sourcePath: "/d/h.pdf" } })],
+      { chunkSize: 200, chunkOverlap: 0 },
+    );
+    assert.ok(chunks.every((chunk) => chunk.pageContent !== "Closing remarks here."));
+    const merged = chunks.find((chunk) => chunk.pageContent.startsWith("Closing remarks here.\n\nSecond line 1 "))!;
+    assert.deepEqual((merged.metadata.loc as { lines: unknown }).lines, { from: 8, to: 15 });
+    assert.equal(merged.metadata.pageNumber, 1);
+    assert.equal(merged.metadata.pageEnd, 2);
+  });
+
+  it("leaves no chunk below a fifth of the chunk size or above 1.4 times it", async () => {
+    const section = (title: string, items: number) => `## ${title}\n\nAbout ${title}:\n\n${list(items)}\n\nDone.`;
+    const text = ["# Guide", "Welcome.", section("Install", 14), section("Use", 9)].join("\n\n");
+    const chunkSize = 200;
+    const chunks = await markdown(text, chunkSize, 40);
+    assert.ok(chunks.length > 4);
+    for (const chunk of chunks) {
+      // Only a section that is a single piece may stay short ("# Guide" with its welcome line).
+      const alone = chunks.filter((other) => other.metadata.section === chunk.metadata.section).length === 1;
+      if (!alone) assert.ok(chunk.pageContent.length >= chunkSize / 5, `too short: ${JSON.stringify(chunk.pageContent)}`);
+      assert.ok(chunk.pageContent.length <= chunkSize * 1.4 + 4, `too long: ${chunk.pageContent.length} characters`);
+    }
+  });
+
+  it("does not touch rows", async () => {
+    const rows = ["Code: A", "Code: B"];
+    const chunks = await splitDocumentsInProcess(
+      [new Document({ pageContent: rows.join("\n"), metadata: { chunking: "rows", rowNumbers: "1,2" } })],
+      { chunkSize: 400, chunkOverlap: 0 },
+    );
+    assert.equal(chunks.length, 1);
+    const tiny = await splitDocumentsInProcess(
+      [new Document({ pageContent: `${rows[0]}\nNotes: ${"word ".repeat(120).trim()}`, metadata: { chunking: "rows", rowNumbers: "1,2" } })],
+      { chunkSize: 400, chunkOverlap: 0 },
+    );
+    assert.equal(tiny[0].pageContent, rows[0], "a short row stays a chunk of its own");
+  });
+});
+
 describe("embedded titles", () => {
   it("are the words of the file name, then sheet and section", () => {
     assert.equal(chunkTitle({ sourcePath: "/data/c/employee-handbook_2026.docx", section: "Benefits > Leave" }), "employee handbook 2026 — Benefits > Leave");

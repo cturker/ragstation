@@ -9,7 +9,7 @@ import { RecursiveCharacterTextSplitter } from "@langchain/textsplitters";
  * Recorded in the index snapshot; an incremental re-index copies chunks only from an index built with the same
  * version. Raise it whenever a change would turn the same file into different chunks or metadata.
  */
-export const INDEX_FORMAT_VERSION = 2;
+export const INDEX_FORMAT_VERSION = 3;
 
 /**
  * Packages whose code turns a file into chunks: the splitter, the LangChain loaders and the parsers behind them.
@@ -82,6 +82,8 @@ const CHUNKING_ONLY_METADATA = ["chunking", "pageStartLines", "rowNumbers"] as c
  * - "markdown": the same splitter with Markdown separators (headings first); each chunk gets `section`.
  * - "rows": whole rows grouped up to the chunk size; each chunk gets `rowStart` / `rowEnd`.
  * A document with `pageStartLines` (a PDF) gives its chunks `pageNumber` and, across a page break, `pageEnd`.
+ * In "text" and "markdown" a piece shorter than a fifth of the chunk size joins its neighbour (absorbShortChunks);
+ * "rows" is left as it is.
  */
 export async function splitDocumentsInProcess(documents: Document[], options: ChunkingOptions): Promise<Document[]> {
   const chunks: Document[] = [];
@@ -93,7 +95,7 @@ export async function splitDocumentsInProcess(documents: Document[], options: Ch
     } else if (mode === "markdown") {
       parts = await splitMarkdown(document, options);
     } else {
-      parts = await new RecursiveCharacterTextSplitter(options).splitDocuments([document]);
+      parts = absorbShortChunks(await new RecursiveCharacterTextSplitter(options).splitDocuments([document]), options.chunkSize);
       if (typeof document.metadata.pageStartLines === "string") addPages(document.metadata.pageStartLines, parts);
     }
     for (const part of parts) {
@@ -108,6 +110,55 @@ export async function splitDocumentsInProcess(documents: Document[], options: Ch
 function chunkLines(chunk: Document): { from: number; to: number } | undefined {
   const lines = (chunk.metadata.loc as { lines?: { from?: unknown; to?: unknown } } | undefined)?.lines;
   return typeof lines?.from === "number" && typeof lines.to === "number" ? { from: lines.from, to: lines.to } : undefined;
+}
+
+/**
+ * Joins pieces shorter than a fifth of `chunkSize` to a neighbour: a short piece goes in front of the next one (and
+ * the result, if still short, keeps going), a short last piece goes after the one before it; a lone short piece stays.
+ * The splitter leaves such pieces on their own (a heading or an intro line next to a paragraph that is too long to
+ * fit), and they make poor search hits. A merged chunk can be longer than `chunkSize` (a short piece, a full chunk
+ * and a short last piece: up to about 1.4 times). It keeps the first piece's metadata, with `loc.lines` spanning
+ * both. Pure: `parts` is not changed.
+ */
+function absorbShortChunks(parts: Document[], chunkSize: number): Document[] {
+  const limit = chunkSize / 5;
+  const result: Document[] = [];
+  let pending: Document | undefined;
+  for (const part of parts) {
+    const current = pending ? joinChunks(pending, part) : part;
+    pending = current.pageContent.length < limit ? current : undefined;
+    if (!pending) result.push(current);
+  }
+  if (pending) {
+    const previous = result.pop();
+    result.push(previous ? joinChunks(previous, pending) : pending);
+  }
+  return result;
+}
+
+/**
+ * Two consecutive pieces as one. When their line ranges overlap (the splitter's chunk overlap), the longest end of
+ * `first` that `second` starts with, on word boundaries, is written once; otherwise a line break joins them, a blank
+ * line when the pieces were apart in the document.
+ */
+function joinChunks(first: Document, second: Document): Document {
+  const a = first.pageContent;
+  const b = second.pageContent;
+  const linesA = chunkLines(first);
+  const linesB = chunkLines(second);
+  let text: string | undefined;
+  if (linesA && linesB && linesB.from <= linesA.to) {
+    for (let length = Math.min(a.length, b.length); length > 0 && text === undefined; length -= 1) {
+      const start = a.length - length;
+      if ((start === 0 || /\s/.test(a[start - 1])) && (length === b.length || /\s/.test(b[length])) && a.endsWith(b.slice(0, length))) {
+        text = a + b.slice(length);
+      }
+    }
+  }
+  text ??= a + (linesA && linesB && linesB.from <= linesA.to + 1 ? "\n" : "\n\n") + b;
+  const metadata = { ...first.metadata };
+  if (linesA && linesB) metadata.loc = { ...(first.metadata.loc as object), lines: { from: linesA.from, to: linesB.to } };
+  return new Document({ pageContent: text, metadata });
 }
 
 /** "12:3" pairs (line a page starts on : page number) → the page of a chunk's first and last line. */
@@ -145,7 +196,8 @@ function plainHeading(text: string): string {
 /**
  * Markdown split at its headings first (outside code fences), then each section on its own with the Markdown
  * splitter, so a chunk never spans two sections and its `section` (the heading path, outermost first, joined with
- * " > ") is the one its text is really under. Its first chunk starts with the heading line.
+ * " > ") is the one its text is really under. Its first chunk starts with the heading line. Short pieces join their
+ * neighbour only inside their section (absorbShortChunks).
  */
 async function splitMarkdown(document: Document, options: ChunkingOptions): Promise<Document[]> {
   const sections: Array<{ path: string | undefined; lines: string[] }> = [{ path: undefined, lines: [] }];
@@ -175,7 +227,7 @@ async function splitMarkdown(document: Document, options: ChunkingOptions): Prom
       pageContent: text,
       metadata: section.path ? { ...metadata, section: section.path } : metadata,
     })]);
-    chunks.push(...parts);
+    chunks.push(...absorbShortChunks(parts, options.chunkSize));
   }
   return chunks;
 }
