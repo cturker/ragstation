@@ -158,6 +158,16 @@ describe("short pieces join their neighbour", () => {
     assert.deepEqual((chunks[0].metadata.loc as { lines: unknown }).lines, { from: 1, to: 1 });
   });
 
+  it("without an overlap joins pieces of one line with a space and keeps a word repeated at the cut", async () => {
+    const words = Array.from({ length: 53 }, (_, i) => `w${String(i).padStart(2, "0")}`).join(" ");
+    const joined = await splitDocumentsInProcess([new Document({ pageContent: words, metadata: { chunking: "text" } })], { chunkSize: 200, chunkOverlap: 0 });
+    assert.deepEqual(joined.map((chunk) => chunk.pageContent), [words]);
+    // The cut falls between the two "had": the second must not be taken for an overlap.
+    const repeated = `${"x ".repeat(97)}had had the tail`;
+    const kept = await splitDocumentsInProcess([new Document({ pageContent: repeated, metadata: { chunking: "text" } })], { chunkSize: 200, chunkOverlap: 0 });
+    assert.deepEqual(kept.map((chunk) => chunk.pageContent), [repeated]);
+  });
+
   it("merges in text mode and gives the merged PDF chunk its pages", async () => {
     // "Closing remarks here." (line 8) is a short paragraph at the end of page 1; page 2 starts at line 10.
     const text = `${lines(6, "First").join("\n")}\n\nClosing remarks here.\n\n${lines(8, "Second").join("\n")}`;

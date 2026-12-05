@@ -95,7 +95,7 @@ export async function splitDocumentsInProcess(documents: Document[], options: Ch
     } else if (mode === "markdown") {
       parts = await splitMarkdown(document, options);
     } else {
-      parts = absorbShortChunks(await new RecursiveCharacterTextSplitter(options).splitDocuments([document]), options.chunkSize);
+      parts = absorbShortChunks(await new RecursiveCharacterTextSplitter(options).splitDocuments([document]), options);
       if (typeof document.metadata.pageStartLines === "string") addPages(document.metadata.pageStartLines, parts);
     }
     for (const part of parts) {
@@ -120,42 +120,46 @@ function chunkLines(chunk: Document): { from: number; to: number } | undefined {
  * and a short last piece: up to about 1.4 times). It keeps the first piece's metadata, with `loc.lines` spanning
  * both. Pure: `parts` is not changed.
  */
-function absorbShortChunks(parts: Document[], chunkSize: number): Document[] {
-  const limit = chunkSize / 5;
+function absorbShortChunks(parts: Document[], options: ChunkingOptions): Document[] {
+  const limit = options.chunkSize / 5;
+  const join = (first: Document, second: Document) => joinChunks(first, second, options.chunkOverlap);
   const result: Document[] = [];
   let pending: Document | undefined;
   for (const part of parts) {
-    const current = pending ? joinChunks(pending, part) : part;
+    const current = pending ? join(pending, part) : part;
     pending = current.pageContent.length < limit ? current : undefined;
     if (!pending) result.push(current);
   }
   if (pending) {
     const previous = result.pop();
-    result.push(previous ? joinChunks(previous, pending) : pending);
+    result.push(previous ? join(previous, pending) : pending);
   }
   return result;
 }
 
 /**
- * Two consecutive pieces as one. When their line ranges overlap (the splitter's chunk overlap), the longest end of
- * `first` that `second` starts with, on word boundaries, is written once; otherwise a line break joins them, a blank
- * line when the pieces were apart in the document.
+ * Two consecutive pieces as one. When their line ranges overlap and the splitter had a chunk overlap, the longest end
+ * of `first` (at most `chunkOverlap` characters, on word boundaries) that `second` starts with is written once.
+ * Without such an overlap the pieces are joined as they stood in the document: a space on the same line, a line
+ * break on the next one, a blank line when they were further apart. Without an overlap no text is looked for, so a
+ * word the document really repeats at the cut ("had had") is kept.
  */
-function joinChunks(first: Document, second: Document): Document {
+function joinChunks(first: Document, second: Document, chunkOverlap: number): Document {
   const a = first.pageContent;
   const b = second.pageContent;
   const linesA = chunkLines(first);
   const linesB = chunkLines(second);
+  const sameLine = Boolean(linesA && linesB && linesB.from <= linesA.to);
   let text: string | undefined;
-  if (linesA && linesB && linesB.from <= linesA.to) {
-    for (let length = Math.min(a.length, b.length); length > 0 && text === undefined; length -= 1) {
+  if (sameLine && chunkOverlap > 0) {
+    for (let length = Math.min(a.length, b.length, chunkOverlap); length > 0 && text === undefined; length -= 1) {
       const start = a.length - length;
       if ((start === 0 || /\s/.test(a[start - 1])) && (length === b.length || /\s/.test(b[length])) && a.endsWith(b.slice(0, length))) {
         text = a + b.slice(length);
       }
     }
   }
-  text ??= a + (linesA && linesB && linesB.from <= linesA.to + 1 ? "\n" : "\n\n") + b;
+  text ??= a + (sameLine ? " " : linesA && linesB && linesB.from === linesA.to + 1 ? "\n" : "\n\n") + b;
   const metadata = { ...first.metadata };
   if (linesA && linesB) metadata.loc = { ...(first.metadata.loc as object), lines: { from: linesA.from, to: linesB.to } };
   return new Document({ pageContent: text, metadata });
@@ -227,7 +231,7 @@ async function splitMarkdown(document: Document, options: ChunkingOptions): Prom
       pageContent: text,
       metadata: section.path ? { ...metadata, section: section.path } : metadata,
     })]);
-    chunks.push(...absorbShortChunks(parts, options.chunkSize));
+    chunks.push(...absorbShortChunks(parts, options));
   }
   return chunks;
 }
