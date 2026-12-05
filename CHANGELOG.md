@@ -4,6 +4,12 @@ What each release changed. The Docker image `ghcr.io/kmkarakaya/ragstation:lates
 
 Before 1.0, a release may change the API or settings in ways that need action; its notes then say what to do (for example re-index a collection).
 
+## Unreleased
+
+When an answer runs across a chunk boundary, the chat model now also sees the passages around each one found (in the same file), so answers have fewer gaps. **To do after updating:** nothing; existing collections keep neighbouring passages off until an admin switches them on.
+
+- **Neighbouring passages in answers.** A switch per collection (`neighbourPassages`, with `neighbourWindow` 1-3 for how many passages on each side; the **Neighbouring passages** section of the collection's Settings tab), query only, applies at once, and is on for new collections (the setting *Neighbouring passages*, New collections, turns that off); existing collections keep answering from the passages found until it is switched on. `query` then carries `neighbours` (`applied`, `window`, `added`) and `timings.neighboursMs` (clients that read responses strictly should accept them); `sources` and `retrieve` are unchanged. Consecutive chunks become one passage, written without their overlap; with the setting `maxContextTokens` a neighbour is added only while there is room. On the test corpus with the built-in model the expected text is in the built context for 61/61 answerable questions with window 1 (the search table is unchanged: hit@1 92%, hit@5 100%); the mean context grows from 1584 to 2451 characters. Details: [docs/user_api_endpoints.md](docs/user_api_endpoints.md#neighbouring-passages), [docs/admin_api_endpoints.md](docs/admin_api_endpoints.md#neighbouring-passages).
+
 ## 0.9.0 (2026-12-06)
 
 Chunking no longer leaves chunks of their own that are just a heading or mostly repeat the one before; a piece shorter than a fifth of the chunk size, or one whose new text is shorter than that beyond the previous piece's overlap, joins its neighbour. **To do after updating:** re-index a collection to get the new chunks (it shows `reading_improved`; searches keep using the old index until then).

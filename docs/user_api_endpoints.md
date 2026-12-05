@@ -584,6 +584,7 @@ Notes:
 - `query.embeddingProvider` / `query.embeddingModel` are the effective embedding (the collection's active pair) used to retrieve the grounding context.
 - **Reranking.** When the collection has a reranker, see [Reranking](#reranking): each source may carry `rerankScore` and the response carries `rerank`.
 - **Hybrid search.** When the collection has hybrid search, see [Hybrid search](#hybrid-search): each source may carry `keywordRank` and the response carries `keyword`. The chat model never sees them; it only gets the passages.
+- **Neighbouring passages.** When the collection has them on, see [Neighbouring passages](#neighbouring-passages): the chat model also gets the passages around each one found, and the response carries `neighbours`.
 - `query.chatModel` / `query.chatServiceId` are the chat LLM that generated the answer.
 - The answer is grounded only in the retrieved context. Its character (tone, length, format, language; by default the language of the question) follows the collection's **system prompt**, set by admins (collection default, else the tenant's default, else the built-in prompt). This API neither shows nor changes it, and there is no per-request prompt. A custom prompt that drops the no-answer signal makes a "no answer" undetectable: the model then answers in its own words instead of the `422` below. See [The system prompt of answers](./admin_api_endpoints.md#the-system-prompt-of-answers).
 - The backend may return `422` even when the request is syntactically valid, because the model could not produce a grounded answer.
@@ -620,6 +621,17 @@ Hybrid search is a switch per collection ([Hybrid search](./admin_api_endpoints.
 - `query` gives the returned passages to the chat LLM as usual: the chat model never sees `keyword` or `keywordRank`.
 - `timings.keywordSearchMs` gives the keyword part (the keyword search, loading the passages only it found, the merge), next to `searchMs` for the vector search; it is there whenever hybrid search is on, also when the keyword search did not apply. There is no new stage in `text/event-stream` (`searching` covers both).
 
+### Neighbouring passages
+
+Neighbouring passages are a switch per collection ([Neighbouring passages](./admin_api_endpoints.md#neighbouring-passages)): the chunks just before and after each passage found, in the same file, are also given to the chat LLM, because an answer often continues across a chunk boundary. **New collections have it on** unless the admin chose otherwise (the setting *Neighbouring passages*, New collections); collections created before it existed keep it off until an admin switches it on. It applies at once, with no re-index.
+
+- Only `query` does this. `retrieve`, the ranking and `sources` do not change; `sources` lists the passages found, not the neighbours.
+- How it works: after the search (and the context cap), for each passage given to the model, the chunks up to `neighbourWindow` before and after it in the same file (default 1) are loaded from the vector store and added, nearest first and best passage first. Consecutive chunks become one passage for the model, written without their overlap, labelled with the file and the location range (for example pages 3-4).
+- With the setting `maxContextTokens` the passages found come first: a neighbour is only added while there is room. Without it every neighbour is added (with k 5 and window 1, at most 15 chunks).
+- The response carries `neighbours`: `{ "applied": true, "window": 1, "added": 4 }`. If loading them fails, the answer is still generated from the passages found, and `applied` is `false` with `reason: "fetch_failed"` (logged). A client can show or ignore this.
+- `timings.neighboursMs` gives the loading time. There is no new stage in `text/event-stream`.
+- Benefit and cost: fewer "no answer" replies when an answer runs across a chunk boundary; a longer prompt (more tokens, slightly slower answers).
+
 ### Request stages and timings
 
 Every `retrieve` and `query` response has `timings` (milliseconds), so a client can see where the time went:
@@ -631,6 +643,7 @@ Every `retrieve` and `query` response has `timings` (milliseconds), so a client 
 | `searchMs` | The vector search in Chroma |
 | `keywordSearchMs` | The keyword search, loading the passages only it found and merging the two rankings; only when the collection has hybrid search ([Hybrid search](#hybrid-search)) |
 | `rerankMs` | Scoring the passages with the reranker; only when the collection has one |
+| `neighboursMs` | Loading the neighbouring passages; `query` only, only when the collection has them on ([Neighbouring passages](#neighbouring-passages)) |
 | `generationQueueMs` | `query` only: waiting in RAGStation's queue for the chat service (more requests than its `maxParallelRequests`) |
 | `generationMs` | `query` only: generating the answer, as long as the LLM server takes (including any wait inside it) |
 | `totalMs` | The whole request, from its arrival: the collection and readiness checks before these stages included |

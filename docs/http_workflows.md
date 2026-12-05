@@ -292,6 +292,20 @@ Send-Json PATCH "$BASE_URL$PATCH_PATH" `
 
 A `retrieve` response of this collection then carries `keyword`, for example `{"applied":true,"matches":12,"weight":1}`. `applied: false` with a `reason` (`keyword_index_missing`: an index built before hybrid search needs one incremental re-index, no re-embedding) means the passages came from the vector search alone. All fields: [Hybrid search](./user_api_endpoints.md#hybrid-search) and [collection fields](./admin_api_endpoints.md#hybrid-search).
 
+### Widen or switch off neighbouring passages
+
+Neighbouring passages give the chat model the passages around each one found, in the same file; only `query` uses them. New collections have them on already with 1 passage on each side; this step widens the window or switches them off. It applies at once, with no re-index. `neighbourWindow` `null` means 1.
+
+```powershell
+$PATCH_PATH = "/v1/admin/collections/$COLLECTION_ID"
+$ACTION_TOKEN = New-ActionToken PATCH $PATCH_PATH
+Send-Json PATCH "$BASE_URL$PATCH_PATH" `
+  @{ neighbourWindow = 2 } `
+  -SignedIn -Token $ACTION_TOKEN
+```
+
+A `query` response of this collection then carries `neighbours`, for example `{"applied":true,"window":2,"added":4}`. With `neighbourPassages = $false` (same PATCH shape) the answers no longer get them. All fields: [Neighbouring passages](./user_api_endpoints.md#neighbouring-passages) and [collection fields](./admin_api_endpoints.md#neighbouring-passages).
+
 ### Inspect physical collection lifecycle visibility
 
 ```powershell

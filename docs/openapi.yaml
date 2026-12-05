@@ -3047,6 +3047,20 @@ components:
               type: number
             maxKeywordWeight:
               type: number
+        neighbourPassages:
+          type: object
+          description: >-
+            The limits of neighbourWindow, for forms to show. See the collection fields neighbourPassages and
+            neighbourWindow.
+          required: [defaultWindow, minWindow, maxWindow]
+          properties:
+            defaultWindow:
+              type: integer
+              description: Used when a collection's neighbourWindow is null.
+            minWindow:
+              type: integer
+            maxWindow:
+              type: integer
         builtinThreads:
           type: integer
           description: >-
@@ -4184,6 +4198,26 @@ components:
         weight:
           type: number
           description: The effective keywordWeight of the collection (1 when it is null).
+    NeighbourInfo:
+      type: object
+      description: >-
+        Only in query responses, only when the collection has neighbouring passages on. When loading them failed,
+        the answer was generated from the passages found and applied is false with a reason.
+      required: [applied, window, added]
+      properties:
+        applied:
+          type: boolean
+        window:
+          type: integer
+          description: Passages on each side (the collection's neighbourWindow; 1 when it is null).
+        added:
+          type: integer
+          minimum: 0
+          description: Neighbouring chunks added to the context (the passages found are not counted).
+        reason:
+          type: string
+          enum: [fetch_failed]
+          description: Only when applied is false.
     RetrievalTimings:
       type: object
       description: >-
@@ -4222,6 +4256,10 @@ components:
         - type: object
           required: [generationQueueMs, generationMs]
           properties:
+            neighboursMs:
+              type: integer
+              description: >-
+                Loading the neighbouring passages; query only, only when the collection has them on.
             generationQueueMs:
               type: integer
               description: Waiting for a free chat LLM slot.
@@ -4456,7 +4494,8 @@ components:
           type: array
           description: >
             Sources actually passed into generation. This may be a subset of the
-            broader retrieval result set due to context-budget trimming.
+            broader retrieval result set due to context-budget trimming. With neighbouring passages the model also
+            got the chunks around them; those are not listed.
           items:
             $ref: "#/components/schemas/RagSource"
         collectionId:
@@ -4469,6 +4508,8 @@ components:
           $ref: "#/components/schemas/RerankInfo"
         keyword:
           $ref: "#/components/schemas/KeywordInfo"
+        neighbours:
+          $ref: "#/components/schemas/NeighbourInfo"
         timings:
           $ref: "#/components/schemas/QueryTimings"
     CreateCollectionRequest:
@@ -4528,6 +4569,19 @@ components:
           description: >-
             How much the keyword ranking counts against the vector ranking; null = 1 (as much). Higher = keyword matches
             count more. Out of range is 400 INVALID_REQUEST_BODY. Applies at once.
+        neighbourPassages:
+          type: boolean
+          description: >-
+            The chunks around each passage found, in the same file, are also given to the chat model (query only;
+            the search, retrieve and sources do not change). Create: omitted = the server setting neighbourPassages
+            (New collections, on by default). Applies at once, never needs a re-index.
+        neighbourWindow:
+          type: [integer, "null"]
+          minimum: 1
+          maximum: 3
+          description: >-
+            Passages on each side of a passage found; null = 1 (the default). Out of range is 400 INVALID_REQUEST_BODY.
+            Applies at once.
         embeddingProvider:
           allOf:
             - $ref: "#/components/schemas/EmbeddingProvider"
@@ -4626,6 +4680,18 @@ components:
           description: >-
             How much the keyword ranking counts against the vector ranking; null = 1 (as much). Higher = keyword matches
             count more. Out of range is 400 INVALID_REQUEST_BODY. Applies at once.
+        neighbourPassages:
+          type: boolean
+          description: >-
+            The chunks around each passage found, in the same file, are also given to the chat model (query only;
+            the search, retrieve and sources do not change). Applies at once, never needs a re-index.
+        neighbourWindow:
+          type: [integer, "null"]
+          minimum: 1
+          maximum: 3
+          description: >-
+            Passages on each side of a passage found; null = 1 (the default). Out of range is 400 INVALID_REQUEST_BODY.
+            Applies at once.
         embeddingProvider:
           allOf:
             - $ref: "#/components/schemas/EmbeddingProvider"
@@ -4692,6 +4758,7 @@ components:
         - retrievalK
         - retrievalDistanceThreshold
         - hybridSearch
+        - neighbourPassages
         - createdBy
         - createdAt
         - updatedAt
@@ -4773,6 +4840,17 @@ components:
           description: >-
             How much the keyword ranking counts against the vector ranking; null = 1 (as much). Higher = keyword matches
             count more. Out of range is 400 INVALID_REQUEST_BODY. Applies at once.
+        neighbourPassages:
+          type: boolean
+          description: >-
+            The chunks around each passage found, in the same file, are also given to the chat model (query only;
+            the search, retrieve and sources do not change). Create: omitted = the server setting neighbourPassages
+            (New collections, on by default). Applies at once, never needs a re-index.
+        neighbourWindow:
+          type: [integer, "null"]
+          minimum: 1
+          maximum: 3
+          description: Passages on each side of a passage found; null = 1 (the default). Applies at once.
         rerankModelState:
           type: object
           description: Admin routes only, and only when rerankModel is set.
@@ -4900,7 +4978,7 @@ components:
       properties:
         collectionDefaults:
           type: object
-          required: [distanceMetric, chunkSize, chunkOverlap, retrievalK, retrievalDistanceThreshold, hybridSearch]
+          required: [distanceMetric, chunkSize, chunkOverlap, retrievalK, retrievalDistanceThreshold, hybridSearch, neighbourPassages]
           properties:
             distanceMetric:
               $ref: "#/components/schemas/DistanceMetric"
@@ -4913,6 +4991,8 @@ components:
             retrievalDistanceThreshold:
               type: number
             hybridSearch:
+              type: boolean
+            neighbourPassages:
               type: boolean
         modelDefaults:
           type: object
@@ -5761,6 +5841,7 @@ components:
             - retrievalDistanceThreshold
             - distanceMetric
             - hybridSearch
+            - neighbourPassages
             - temperature
             - maxTokens
             - maxContextTokens
