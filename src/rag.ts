@@ -2,7 +2,8 @@ import { Chroma } from "@langchain/community/vectorstores/chroma";
 import { Document } from "@langchain/core/documents";
 import { HumanMessage, SystemMessage } from "@langchain/core/messages";
 import { ChromaClient, type ChromaClientArgs } from "chromadb";
-import { assertChromaCollectionReadable, CHUNK_DISTANCE_KEY, queryChunksByIds } from "./collections/chromaCollections.js";
+import { assertChromaCollectionReadable, CHUNK_DISTANCE_KEY, getChunksByIndexes, queryChunksByIds } from "./collections/chromaCollections.js";
+import { buildNeighbourContext, NEIGHBOUR_WINDOW_DEFAULT, neighbourChunkIndexes } from "./neighbours.js";
 import {
   chatNotConfiguredMessage,
   classifyChatError,
@@ -129,6 +130,8 @@ export type RetrievalTimings = {
   keywordSearchMs?: number;
   /** Only when the collection has a reranker: waiting for it and scoring. */
   rerankMs?: number;
+  /** Loading the neighbouring passages (only when on). */
+  neighboursMs?: number;
   totalMs: number;
 };
 
@@ -186,6 +189,13 @@ export type HybridSettings = { weight: number | null };
 
 /** Loads chunks by id with their distance (tests inject a fake); defaults to Chroma (queryChunksByIds). */
 export type KeywordChunkFetcher = typeof queryChunksByIds;
+
+/** Loads chunks by chunkIndex (tests inject a fake); defaults to Chroma (getChunksByIndexes). */
+export type NeighbourChunkFetcher = typeof getChunksByIndexes;
+/** The collection's neighbouring passages (query only); window null = NEIGHBOUR_WINDOW_DEFAULT. */
+export type NeighbourSettings = { window: number | null };
+/** What the neighbouring passages did; only when the collection has them on. */
+export type NeighbourInfo = { applied: boolean; window: number; added: number; reason?: "fetch_failed" };
 
 export type RetrievalResult = {
   distanceScoreThreshold: number;
@@ -254,7 +264,7 @@ export function interruptionCause(error: unknown, clientSignal: AbortSignal | un
 
 /** The API error of an interrupted step, worded for its cause; details.cause names it. */
 export function interruptedError(
-  step: "Query embedding" | "Vector search" | "Reranking" | "Chat generation",
+  step: InterruptedStep,
   cause: InterruptionCause,
   stepTimeoutMs: number,
   details: Record<string, unknown>,
@@ -280,6 +290,9 @@ export function interruptedError(
 }
 
 type RagQueryErrorDetails = Record<string, unknown>;
+
+/** The steps an interruption can name. */
+type InterruptedStep = "Query embedding" | "Vector search" | "Reranking" | "Chat generation" | "Neighbouring passages";
 
 export class RagQueryError extends Error {
   readonly code: RagQueryErrorCode;
@@ -650,6 +663,20 @@ function portableSourcePath(value: unknown, roots: { projectRoot: string; source
   return typeof value === "string" ? publicSourcePath(value, roots) : undefined;
 }
 
+/** A stored chunk as a source (location fields, a path relative to the project or folder root). */
+function chunkToSource(doc: Document, runtimeConfig: ResolvedConfig, distanceScore?: number, keywordRank?: number): RagSource {
+  return {
+    documentId: doc.metadata.documentId as string | undefined,
+    sourcePath: portableSourcePath(doc.metadata.sourcePath, runtimeConfig),
+    sourceType: doc.metadata.sourceType as string | undefined,
+    chunkIndex: doc.metadata.chunkIndex as number | undefined,
+    ...(distanceScore !== undefined ? { distanceScore } : {}),
+    ...(keywordRank !== undefined ? { keywordRank } : {}),
+    content: doc.pageContent,
+    ...sourceLocation(doc.metadata),
+  };
+}
+
 function contentToString(content: unknown): string {
   if (typeof content === "string") {
     return content;
@@ -919,16 +946,7 @@ export async function retrieveSources(
       wrapNetworkError(error, "retrieval");
     }
 
-    const toSource = (doc: Document, distanceScore: number | undefined, keywordRank?: number): RagSource => ({
-      documentId: doc.metadata.documentId as string | undefined,
-      sourcePath: portableSourcePath(doc.metadata.sourcePath, options.runtimeConfig),
-      sourceType: doc.metadata.sourceType as string | undefined,
-      chunkIndex: doc.metadata.chunkIndex as number | undefined,
-      ...(distanceScore !== undefined ? { distanceScore } : {}),
-      ...(keywordRank !== undefined ? { keywordRank } : {}),
-      content: doc.pageContent,
-      ...sourceLocation(doc.metadata),
-    });
+    const toSource = (doc: Document, distanceScore: number | undefined, keywordRank?: number): RagSource => chunkToSource(doc, options.runtimeConfig, distanceScore, keywordRank);
     const vectorSorted = [...docsWithScores].sort((left, right) => left[1] - right[1]);
     let ranked: RagSource[];
     let keyword: KeywordInfo | undefined;
@@ -1133,6 +1151,9 @@ export async function answerQuestion(question: string, options: {
   hybrid?: HybridSettings;
   keywordIndex?: KeywordIndex;
   fetchKeywordChunks?: KeywordChunkFetcher;
+  /** The collection's neighbouring passages and the chunk loader (tests inject a fake). */
+  neighbours?: NeighbourSettings;
+  fetchNeighbourChunks?: NeighbourChunkFetcher;
   /** See retrieveSources: totalMs counts from the start of the HTTP request. */
   requestStartedAt?: number;
 }): Promise<{
@@ -1150,6 +1171,8 @@ export async function answerQuestion(question: string, options: {
   rerank?: RerankInfo;
   /** Only when the collection has hybrid search. */
   keyword?: KeywordInfo;
+  /** Only when the collection has neighbouring passages on. */
+  neighbours?: NeighbourInfo;
   /** Always set by answerQuestion (optional only so test doubles can leave it out). */
   timings?: QueryTimings;
 }> {
@@ -1251,7 +1274,50 @@ export async function answerQuestion(question: string, options: {
     `retrieval finished; retrievedSources=${retrievedSources.length}; generationSources=${sources.length}; elapsedMs=${Date.now() - startedAt}`,
   );
 
-  const systemPrompt = buildSystemPrompt(sources, instructions);
+  // Neighbouring passages (query only): the chunks around each passage found, in the same file, go into the
+  // context too; `sources` in the response stays the passages found. A failed load never fails the answer.
+  let contextSources = sources;
+  let neighbourInfo: NeighbourInfo | undefined;
+  let neighboursMs: number | undefined;
+  if (options.neighbours) {
+    const window = options.neighbours.window ?? NEIGHBOUR_WINDOW_DEFAULT;
+    const neighboursStartedAt = Date.now();
+    try {
+      const fetchChunks = options.fetchNeighbourChunks ?? getChunksByIndexes;
+      const fetched = await fetchChunks({
+        collectionName: options.collectionName,
+        chunkIndexes: neighbourChunkIndexes(sources, window),
+        runtimeConfig,
+        timeoutMs: runtimeConfig.ragTimeoutMs,
+        signal: options.abortSignal,
+      });
+      const budget = estimateGenerationContextCharBudget(runtimeConfig, instructions.length);
+      const used = sources.reduce((sum, source) => sum + formatContext([source]).length + 6, 0);
+      const built = buildNeighbourContext({
+        found: sources,
+        neighbours: fetched.map((doc) => chunkToSource(doc, runtimeConfig)),
+        window,
+        remainingChars: budget === null ? null : Math.max(0, budget - used),
+      });
+      contextSources = built.blocks;
+      neighbourInfo = { applied: true, window, added: built.added };
+    } catch (error) {
+      if (options.abortSignal?.aborted) {
+        const interrupted = interruptedError("Neighbouring passages", "client_closed", runtimeConfig.ragTimeoutMs, {
+          embeddingModel: settings.embeddingModel,
+          chatModel: settings.chatModel,
+        });
+        auditQueryFailure(interrupted);
+        throw interrupted;
+      }
+      logStep(`neighbouring passages not added: ${errorMessage(error)}; reqId=${options.context?.requestId || "-"}`);
+      neighbourInfo = { applied: false, window, added: 0, reason: "fetch_failed" };
+    }
+    neighboursMs = Date.now() - neighboursStartedAt;
+    if (options.audit) options.audit.neighbours = { applied: neighbourInfo.applied, window, added: neighbourInfo.added };
+  }
+
+  const systemPrompt = buildSystemPrompt(contextSources, instructions);
   // Created only when generation is actually needed (after the no-context checks).
   const model = createChatModel(runtimeConfig, { target: chatTarget });
 
@@ -1336,6 +1402,7 @@ export async function answerQuestion(question: string, options: {
       searchMs: retrieval.timings.searchMs,
       ...(retrieval.timings.keywordSearchMs !== undefined ? { keywordSearchMs: retrieval.timings.keywordSearchMs } : {}),
       ...(retrieval.timings.rerankMs !== undefined ? { rerankMs: retrieval.timings.rerankMs } : {}),
+      ...(neighboursMs !== undefined ? { neighboursMs } : {}),
       generationQueueMs: generationBeganAt - generationQueuedAt,
       generationMs: generationElapsedMs,
       totalMs,
@@ -1398,6 +1465,7 @@ export async function answerQuestion(question: string, options: {
       sources,
       ...(retrieval.rerank ? { rerank: retrieval.rerank } : {}),
       ...(retrieval.keyword ? { keyword: retrieval.keyword } : {}),
+      ...(neighbourInfo ? { neighbours: neighbourInfo } : {}),
       timings,
     };
   } catch (error) {
