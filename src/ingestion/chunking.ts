@@ -9,7 +9,7 @@ import { RecursiveCharacterTextSplitter } from "@langchain/textsplitters";
  * Recorded in the index snapshot; an incremental re-index copies chunks only from an index built with the same
  * version. Raise it whenever a change would turn the same file into different chunks or metadata.
  */
-export const INDEX_FORMAT_VERSION = 3;
+export const INDEX_FORMAT_VERSION = 4;
 
 /**
  * Packages whose code turns a file into chunks: the splitter, the LangChain loaders and the parsers behind them.
@@ -113,12 +113,14 @@ function chunkLines(chunk: Document): { from: number; to: number } | undefined {
 }
 
 /**
- * Joins pieces shorter than a fifth of `chunkSize` to a neighbour: a short piece goes in front of the next one (and
- * the result, if still short, keeps going), a short last piece goes after the one before it; a lone short piece stays.
- * The splitter leaves such pieces on their own (a heading or an intro line next to a paragraph that is too long to
- * fit), and they make poor search hits. A merged chunk can be longer than `chunkSize` (a short piece, a full chunk
- * and a short last piece: up to about 1.4 times). It keeps the first piece's metadata, with `loc.lines` spanning
- * both. Pure: `parts` is not changed.
+ * Joins pieces that add less than a fifth of `chunkSize` to a neighbour, because they make poor search hits:
+ * - A short piece (a heading or an intro line the splitter left next to a paragraph too long to fit) goes in front of
+ *   the next one, and the result, if still short, keeps going; a short last piece goes after the one before it; a
+ *   lone short piece stays.
+ * - A piece that is mostly the previous piece's overlap (the tail of a long line or paragraph, which repeats the end
+ *   of the piece before it) goes after that piece, its overlap written once.
+ * A merged chunk can be longer than `chunkSize` (up to about 1.6 times when all of these meet). It keeps the first
+ * piece's metadata, with `loc.lines` spanning both. Pure: `parts` is not changed.
  */
 function absorbShortChunks(parts: Document[], options: ChunkingOptions): Document[] {
   const limit = options.chunkSize / 5;
@@ -126,6 +128,14 @@ function absorbShortChunks(parts: Document[], options: ChunkingOptions): Documen
   const result: Document[] = [];
   let pending: Document | undefined;
   for (const part of parts) {
+    const previous = result.at(-1);
+    if (!pending && previous) {
+      const overlap = overlapLength(previous, part, options.chunkOverlap);
+      if (overlap > 0 && part.pageContent.length - overlap < limit) {
+        result[result.length - 1] = join(previous, part);
+        continue;
+      }
+    }
     const current = pending ? join(pending, part) : part;
     pending = current.pageContent.length < limit ? current : undefined;
     if (!pending) result.push(current);
@@ -138,28 +148,40 @@ function absorbShortChunks(parts: Document[], options: ChunkingOptions): Documen
 }
 
 /**
- * Two consecutive pieces as one. When their line ranges overlap and the splitter had a chunk overlap, the longest end
- * of `first` (at most `chunkOverlap` characters, on word boundaries) that `second` starts with is written once.
- * Without such an overlap the pieces are joined as they stood in the document: a space on the same line, a line
- * break on the next one, a blank line when they were further apart. Without an overlap no text is looked for, so a
- * word the document really repeats at the cut ("had had") is kept.
+ * How many characters at the start of `second` repeat the end of `first` (the splitter's chunk overlap): the longest
+ * end of `first`, at most `chunkOverlap` characters and on word boundaries, that `second` starts with. 0 when the
+ * pieces share no line or the splitter had no overlap: then no text is looked for, so a word the document really
+ * repeats at the cut ("had had") is kept.
+ */
+function overlapLength(first: Document, second: Document, chunkOverlap: number): number {
+  const linesA = chunkLines(first);
+  const linesB = chunkLines(second);
+  if (chunkOverlap <= 0 || !linesA || !linesB || linesB.from > linesA.to) return 0;
+  const a = first.pageContent;
+  const b = second.pageContent;
+  for (let length = Math.min(a.length, b.length, chunkOverlap); length > 0; length -= 1) {
+    const start = a.length - length;
+    if ((start === 0 || /\s/.test(a[start - 1])) && (length === b.length || /\s/.test(b[length])) && a.endsWith(b.slice(0, length))) {
+      return length;
+    }
+  }
+  return 0;
+}
+
+/**
+ * Two consecutive pieces as one: their overlap (overlapLength) is written once; without one they are joined as they
+ * stood in the document: a space on the same line, a line break on the next one, a blank line when further apart.
  */
 function joinChunks(first: Document, second: Document, chunkOverlap: number): Document {
   const a = first.pageContent;
   const b = second.pageContent;
   const linesA = chunkLines(first);
   const linesB = chunkLines(second);
+  const overlap = overlapLength(first, second, chunkOverlap);
   const sameLine = Boolean(linesA && linesB && linesB.from <= linesA.to);
-  let text: string | undefined;
-  if (sameLine && chunkOverlap > 0) {
-    for (let length = Math.min(a.length, b.length, chunkOverlap); length > 0 && text === undefined; length -= 1) {
-      const start = a.length - length;
-      if ((start === 0 || /\s/.test(a[start - 1])) && (length === b.length || /\s/.test(b[length])) && a.endsWith(b.slice(0, length))) {
-        text = a + b.slice(length);
-      }
-    }
-  }
-  text ??= a + (sameLine ? " " : linesA && linesB && linesB.from === linesA.to + 1 ? "\n" : "\n\n") + b;
+  const text = overlap > 0
+    ? a + b.slice(overlap)
+    : a + (sameLine ? " " : linesA && linesB && linesB.from === linesA.to + 1 ? "\n" : "\n\n") + b;
   const metadata = { ...first.metadata };
   if (linesA && linesB) metadata.loc = { ...(first.metadata.loc as object), lines: { from: linesA.from, to: linesB.to } };
   return new Document({ pageContent: text, metadata });

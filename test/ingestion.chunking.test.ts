@@ -168,6 +168,35 @@ describe("short pieces join their neighbour", () => {
     assert.deepEqual(kept.map((chunk) => chunk.pageContent), [repeated]);
   });
 
+  it("puts a last piece that is mostly the previous piece's overlap after that piece", async () => {
+    // 223 characters on one line at 200/80: the splitter gives 199 and a last piece of 103, of which only 24 are new.
+    const words = Array.from({ length: 56 }, (_, i) => `w${String(i).padStart(2, "0")}`).join(" ");
+    const chunks = await splitDocumentsInProcess([new Document({ pageContent: words, metadata: { chunking: "text" } })], { chunkSize: 200, chunkOverlap: 80 });
+    assert.deepEqual(chunks.map((chunk) => chunk.pageContent), [words]);
+    assert.deepEqual((chunks[0].metadata.loc as { lines: unknown }).lines, { from: 1, to: 1 });
+  });
+
+  it("keeps a last piece that adds enough new text as a chunk of its own", async () => {
+    // 255 characters at 200/80: the last piece has 56 new characters, more than a fifth of 200.
+    const words = Array.from({ length: 64 }, (_, i) => `w${String(i).padStart(2, "0")}`).join(" ");
+    const chunks = await splitDocumentsInProcess([new Document({ pageContent: words, metadata: { chunking: "text" } })], { chunkSize: 200, chunkOverlap: 80 });
+    assert.equal(chunks.length, 2);
+    assert.ok(chunks[1].pageContent.endsWith("w63"));
+  });
+
+  it("puts the tail of a long Markdown table row after the piece before it, inside its section", async () => {
+    const cells = Array.from({ length: 50 }, (_, i) => `c${String(i).padStart(2, "0")}`).join(" ");
+    const text = `## Troubleshooting\n\n| Problem | Fix |\n| --- | --- |\n| Slow | ${cells} |\n\n## Next\n\n${lines(3, "Next").join("\n")}`;
+    const chunks = await splitDocumentsInProcess([new Document({ pageContent: text, metadata: { chunking: "markdown" } })], { chunkSize: 200, chunkOverlap: 80 });
+    const trouble = chunks.filter((chunk) => chunk.metadata.section === "Troubleshooting");
+    assert.ok(trouble.at(-1)!.pageContent.endsWith("c49 |"));
+    for (const chunk of trouble) {
+      for (const cell of ["c10", "c30", "c49"]) assert.ok(chunk.pageContent.split(cell).length <= 2, `${cell} written once per chunk`);
+    }
+    assert.ok(trouble.every((chunk, i) => i === 0 || !chunk.pageContent.startsWith("c")), "no chunk starts in the middle of the row with mostly repeated text");
+    assert.ok(chunks.filter((chunk) => chunk.metadata.section === "Next").every((chunk) => !chunk.pageContent.includes("c49")));
+  });
+
   it("merges in text mode and gives the merged PDF chunk its pages", async () => {
     // "Closing remarks here." (line 8) is a short paragraph at the end of page 1; page 2 starts at line 10.
     const text = `${lines(6, "First").join("\n")}\n\nClosing remarks here.\n\n${lines(8, "Second").join("\n")}`;
