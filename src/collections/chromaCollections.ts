@@ -237,6 +237,42 @@ export async function queryChunksByIds(input: {
   return docs;
 }
 
+/**
+ * Loads the chunks with these chunkIndex values from a physical collection (any file; the caller keeps those of the
+ * right file): text and stored metadata, no vectors. chunkIndex is unique within a physical collection.
+ */
+export async function getChunksByIndexes(input: {
+  collectionName: string;
+  chunkIndexes: number[];
+  runtimeConfig: ResolvedConfig;
+  timeoutMs?: number;
+  signal?: AbortSignal;
+}): Promise<Document[]> {
+  if (input.chunkIndexes.length === 0) return [];
+  const client = new ChromaClient(chromaClientParams(input.runtimeConfig));
+  const timeoutMs = input.timeoutMs ?? input.runtimeConfig.ragTimeoutMs;
+  const collection = await withTimeoutAndAbort({
+    promise: client.getCollection({ name: input.collectionName }),
+    timeoutMs,
+    label: `Chroma getCollection ${input.collectionName}`,
+    abortSignal: input.signal,
+  });
+  const result = await withTimeoutAndAbort({
+    promise: collection.get({
+      where: { chunkIndex: { $in: input.chunkIndexes } } as any,
+      include: ["documents", "metadatas"] as any,
+    }),
+    timeoutMs,
+    label: `Chroma get neighbouring chunks in ${input.collectionName}`,
+    abortSignal: input.signal,
+  });
+  return result.ids.map((id, index) => new Document({
+    id,
+    pageContent: result.documents?.[index] ?? "",
+    metadata: { ...((result.metadatas?.[index] ?? {}) as Record<string, unknown>) },
+  }));
+}
+
 /** One stored chunk of an index, as listed for an incremental re-index: id and metadata only (no text, no vector). */
 export type IndexedChunk = {
   id: string;
