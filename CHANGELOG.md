@@ -4,7 +4,7 @@ What each release changed. The Docker image `ghcr.io/kmkarakaya/ragstation:lates
 
 Before 1.0, a release may change the API or settings in ways that need action; its notes then say what to do (for example re-index a collection).
 
-## Unreleased
+## 0.9.0 (2026-12-06)
 
 Chunking no longer leaves chunks of their own that are just a heading or mostly repeat the one before; a piece shorter than a fifth of the chunk size, or one whose new text is shorter than that beyond the previous piece's overlap, joins its neighbour. **To do after updating:** re-index a collection to get the new chunks (it shows `reading_improved`; searches keep using the old index until then).
 
