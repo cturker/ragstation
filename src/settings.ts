@@ -132,6 +132,12 @@ export const SETTING_DEFINITIONS: readonly SettingDefinition[] = [
     schema: z.boolean(),
   },
   {
+    key: "neighbourPassages", group: "collections", type: "boolean",
+    label: "Neighbouring passages",
+    description: "On: a new collection that does not choose also gives the chat model the passages just before and after each passage found, in the same file. Answers (Query) only; search results do not change. Applies at once, never needs a re-index.",
+    schema: z.boolean(),
+  },
+  {
     key: "distanceMetric", group: "collections", type: "choice", options: DISTANCE_METRICS,
     label: "Distance metric",
     description: "How the vector store measures distance (l2, cosine or ip); fixed for a collection's index.",
@@ -305,6 +311,7 @@ export function applySettings(runtimeConfig: ResolvedConfig, values: SettingValu
     retrievalK: values.retrievalK,
     retrievalDistanceThreshold: values.retrievalDistanceThreshold,
     hybridSearch: values.hybridSearch,
+    neighbourPassages: values.neighbourPassages,
     timeoutMs: values.stepTimeoutMs,
   };
   runtimeConfig.chunkSize = values.chunkSize;

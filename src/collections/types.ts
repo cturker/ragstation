@@ -149,6 +149,13 @@ export type RagCollection = {
    */
   hybridSearch: boolean;
   keywordWeight: number | null;
+  /**
+   * Neighbouring passages (query time only, never a re-index): the passages around each passage found, in the same
+   * file, go into the context too.
+   * neighbourWindow: passages on each side, null = 1 (NEIGHBOUR_WINDOW_DEFAULT).
+   */
+  neighbourPassages: boolean;
+  neighbourWindow: number | null;
   /** Embedding the active index was built with; queries must use it. */
   activeEmbeddingProvider?: EmbeddingProvider;
   activeEmbeddingModel?: string;
@@ -348,6 +355,8 @@ export type CreateCollectionInput = {
   rerankMinScore?: number | null;
   hybridSearch?: boolean;
   keywordWeight?: number | null;
+  neighbourPassages?: boolean;
+  neighbourWindow?: number | null;
 };
 
 export type UpdateCollectionPatch = {
@@ -374,6 +383,9 @@ export type UpdateCollectionPatch = {
   hybridSearch?: RagCollection["hybridSearch"];
   /** null: back to the default weight. */
   keywordWeight?: RagCollection["keywordWeight"];
+  neighbourPassages?: RagCollection["neighbourPassages"];
+  /** null: back to the default window. */
+  neighbourWindow?: RagCollection["neighbourWindow"];
   activeEmbeddingProvider?: RagCollection["activeEmbeddingProvider"] | null;
   activeEmbeddingModel?: RagCollection["activeEmbeddingModel"] | null;
   activeEmbeddingServiceId?: RagCollection["activeEmbeddingServiceId"] | null;

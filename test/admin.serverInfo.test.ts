@@ -112,6 +112,7 @@ describe("server facts for API clients", () => {
       maxCandidates: 50,
     });
     assert.deepEqual(body.hybridSearch, { defaultKeywordWeight: 1, minKeywordWeight: 0.1, maxKeywordWeight: 10 });
+    assert.deepEqual(body.neighbourPassages, { defaultWindow: 1, minWindow: 1, maxWindow: 3 });
     assert.match(body.generation.note, /LLM server/);
     assert.match(body.generation.note, /maxParallelRequests/);
     const ollama = body.servicePresets.find((preset: any) => preset.id === "ollama");

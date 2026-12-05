@@ -6,7 +6,7 @@ import { HttpError } from "./errors.js";
 import { config, MAX_RETRIEVAL_K, type ResolvedConfig } from "../config.js";
 import type { RequestContext } from "./requestContext.js";
 import { requireVisibleRagCollection, resolveReadableCollection } from "../collections/resolveReadableCollection.js";
-import { retrieveSources, answerQuestion, type RagAuditDetails, type HybridSettings, type RerankSettings } from "../rag.js";
+import { retrieveSources, answerQuestion, type RagAuditDetails, type HybridSettings, type NeighbourSettings, type RerankSettings } from "../rag.js";
 import { auditSafeText } from "../observability/auditThrottle.js";
 import { activeEmbeddingTarget } from "../embeddings/index.js";
 import { resolveEmbeddingTarget } from "../embeddings/services.js";
@@ -278,6 +278,7 @@ export function createRagRouter(deps: AppDependencies, runtimeConfig: ResolvedCo
         retrievalDistanceThreshold: collection.retrievalDistanceThreshold,
         ...collectionRerank(collection),
         ...collectionHybrid(collection),
+        ...collectionNeighbours(collection),
         keywordIndex: deps.keywordIndex,
         context,
         abortSignal,
@@ -319,4 +320,9 @@ function collectionRerank(collection: RagCollection): { rerank?: RerankSettings 
 /** The collection's hybrid search settings for retrieveSources / answerQuestion; none when it has it off. */
 function collectionHybrid(collection: RagCollection): { hybrid?: HybridSettings } {
   return collection.hybridSearch ? { hybrid: { weight: collection.keywordWeight } } : {};
+}
+
+/** The collection's neighbouring passages for answerQuestion (query only); none when it has them off. */
+function collectionNeighbours(collection: RagCollection): { neighbours?: NeighbourSettings } {
+  return collection.neighbourPassages ? { neighbours: { window: collection.neighbourWindow } } : {};
 }

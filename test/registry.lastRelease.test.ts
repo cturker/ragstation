@@ -25,6 +25,8 @@ const ADDED_COLUMNS: Array<[table: string, column: string]> = [
   ["collections", "rerank_min_score"],
   ["collections", "hybrid_search"],
   ["collections", "keyword_weight"],
+  ["collections", "neighbour_passages"],
+  ["collections", "neighbour_window"],
   ["operational_logs", "access_key_id"],
   ["operational_logs", "client_ip"],
 ];
