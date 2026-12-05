@@ -104,7 +104,7 @@ export const SETTING_DEFINITIONS: readonly SettingDefinition[] = [
   {
     key: "chunkSize", group: "collections", type: "integer", unit: "characters", min: 50, max: 20_000,
     label: "Chunk size",
-    description: "Characters per chunk of a document.",
+    description: "Characters per chunk of a document (the most; a piece shorter than a fifth of it joins its neighbour, so a chunk can be somewhat longer).",
     schema: int(50, 20_000),
   },
   {
