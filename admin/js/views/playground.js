@@ -1,5 +1,5 @@
 import { apiStreamRequest, collectionQueryUrl, collectionRetrieveUrl, normalizeError } from "../api.js";
-import { SLOW_SERVER_TEXT, appendJsonDetails, clearNode, createEl, createMetaItem, formatMetric, renderErrorBox, setButtonLoading, showToast, startSlowNotice } from "../dom.js";
+import { SLOW_SERVER_TEXT, appendChildren, appendJsonDetails, clearNode, createEl, createMetaItem, formatMetric, renderErrorBox, setButtonLoading, showToast, startSlowNotice } from "../dom.js";
 import { elements, state } from "../state.js";
 import { chatServiceName } from "./chatSettings.js";
 import { providerName } from "./editor.js";
@@ -26,6 +26,7 @@ const STAGE_TEXT = {
     embedding: "Embedding the question…",
     searching: "Searching the collection…",
     reranking: "Reranking the passages…",
+    neighbours: "Loading the neighbouring passages…",
     generation_queued: "Waiting for the chat LLM: other answers are being generated…",
     generating: "Generating the answer…",
 };
@@ -56,12 +57,66 @@ const TIMING_LABELS = [
     ["totalMs", "total"],
 ];
 
-export function formatTimings(timings) {
+/**
+ * The timing steps the server reported, in its order, as segments of one bar: each its share of the total
+ * (totalMs) or of the largest step when the server reported none. The total itself is not a segment: the
+ * bar adds up to it. Colours are inline styles, so the chart needs no Tailwind classes of its own.
+ */
+export function timingBars(timings) {
     if (!timings || typeof timings !== "object") return null;
-    const parts = TIMING_LABELS
-        .filter(([key]) => Number.isFinite(timings[key]))
-        .map(([key, label]) => `${label} ${timings[key]} ms`);
-    return parts.length > 0 ? parts.join(" · ") : null;
+    const entries = TIMING_LABELS.filter(([key]) => key !== "totalMs" && Number.isFinite(timings[key]));
+    if (entries.length === 0) return null;
+    const values = entries.map(([key]) => timings[key]);
+    const total = Number.isFinite(timings.totalMs) ? timings.totalMs : 0;
+    const largest = Math.max(...values);
+    const scale = total > 0 ? total : largest;
+    const rows = entries.map(([key, label]) => {
+        const width = scale > 0 ? Math.max(1, Math.round((timings[key] / scale) * 100)) : 0;
+        return { key, label, ms: timings[key], width, color: TIMING_COLORS[key] };
+    });
+    return { rows, scale, isTotal: total > 0, total, widest: largest };
+}
+
+/** One colour per timing, so the same step keeps its colour in every bar chart. */
+const TIMING_COLORS = {
+    queueMs: "#cbd5e1",
+    embeddingMs: "#6366f1",
+    searchMs: "#0ea5e9",
+    keywordSearchMs: "#14b8a6",
+    rerankMs: "#8b5cf6",
+    neighboursMs: "#10b981",
+    generationQueueMs: "#fbbf24",
+    generationMs: "#d946ef",
+};
+
+/** The Timings card: every step as one segment of a single bar, each its share of the total (or of the largest step). */
+export function createTimingsItem(timings) {
+    const bars = timingBars(timings);
+    if (!bars) return null;
+    const item = createEl("div", "rounded border border-slate-100 bg-white p-3 sm:col-span-2");
+    item.appendChild(createEl("div", "text-[10px] font-bold uppercase tracking-wider text-slate-500", "Timings"));
+    // One bar, the steps as segments in one line: each holds its share of the width, the colour names the step.
+    const track = createEl("div", "mt-2 flex h-3 w-full gap-px overflow-hidden rounded bg-slate-100");
+    bars.rows.forEach((row) => {
+        const segment = createEl("div", "h-full min-w-px");
+        segment.style.width = `${row.width}%`;
+        segment.style.backgroundColor = row.color;
+        segment.title = `${row.label} ${row.ms} ms`;
+        track.appendChild(segment);
+    });
+    const legend = createEl("div", "mt-2 flex flex-wrap gap-x-3 gap-y-1 text-xs tabular-nums text-slate-600");
+    bars.rows.forEach((row) => {
+        const swatch = createEl("span", "inline-block h-2 w-2 shrink-0 rounded-sm");
+        swatch.style.backgroundColor = row.color;
+        const entry = createEl("span", "inline-flex items-center gap-1");
+        entry.appendChild(swatch);
+        entry.appendChild(document.createTextNode(`${row.label} ${row.ms} ms`));
+        legend.appendChild(entry);
+    });
+    const note = bars.isTotal
+        ? `The bar adds up to the total (${bars.total} ms), which counts from the request's arrival.`
+        : `Share of the longest step (${bars.widest} ms); the server reported no total.`;
+    return appendChildren(item, [track, legend, createEl("p", "mt-2 text-[10px] text-slate-400", note)]);
 }
 
 const RERANK_REASON_TEXT = {
@@ -107,8 +162,8 @@ function appendTimings(meta, data) {
     if (rerank) meta.appendChild(createMetaItem("Reranking", rerank, "sm:col-span-2"));
     const neighbours = describeNeighbours(data?.neighbours);
     if (neighbours) meta.appendChild(createMetaItem("Neighbouring passages", neighbours, "sm:col-span-2"));
-    const text = formatTimings(data?.timings);
-    if (text) meta.appendChild(createMetaItem("Timings", text, "sm:col-span-2"));
+    const timingsItem = createTimingsItem(data?.timings);
+    if (timingsItem) meta.appendChild(timingsItem);
 }
 
 /** "page 3-4", "slide 7", "sheet Offices, rows 2-21", "section A > B": the location fields the API returned for a source. */
