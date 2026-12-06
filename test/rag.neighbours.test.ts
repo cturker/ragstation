@@ -93,6 +93,18 @@ describe("neighbouring passages in answerQuestion", () => {
     assert.deepEqual(asked, [[40, 42]]);
   });
 
+  it("reports the neighbours stage to stage listeners before the load", async (t) => {
+    mockVector(t, [hit("a", 41, 0.1, FOUND_TEXT)]);
+    t.mock.method(ChatOpenAICompletions.prototype, "invoke", async () => ({ content: "An answer." }) as any);
+    const stages: string[] = [];
+    await answerQuestion("how many days", {
+      ...base, ...CHAT, runtimeConfig: config, neighbours: { window: null },
+      onStage: (event) => { stages.push(event.stage); },
+      fetchNeighbourChunks: async () => [neighbour(42, NEIGHBOUR_TEXT)],
+    });
+    assert.deepEqual(stages, ["searching", "neighbours", "generating"]);
+  });
+
   it("a failed load never fails the answer: neighbours reports fetch_failed", async (t) => {
     mockVector(t, [hit("a", 41, 0.1, FOUND_TEXT)]);
     t.mock.method(ChatOpenAICompletions.prototype, "invoke", async () => ({ content: "An answer." }) as any);
@@ -165,6 +177,17 @@ describe("neighbouring passages in retrieveSources", () => {
       fetchNeighbourChunks: async (input) => { asked.push([...input.chunkIndexes]); return []; },
     });
     assert.deepEqual(asked, [[39, 40, 42, 43]]);
+  });
+
+  it("reports the neighbours stage to stage listeners before the load", async (t) => {
+    mockVector(t, [hit("a", 41, 0.1, FOUND_TEXT)]);
+    const stages: string[] = [];
+    await retrieveSources("how many days", {
+      ...base, runtimeConfig: config, neighbours: { window: null },
+      onStage: (event) => { stages.push(event.stage); },
+      fetchNeighbourChunks: async () => [neighbour(42, NEIGHBOUR_TEXT)],
+    });
+    assert.deepEqual(stages, ["searching", "neighbours"]);
   });
 
   it("a failed load never fails the search: neighbours reports fetch_failed and there is no context", async (t) => {

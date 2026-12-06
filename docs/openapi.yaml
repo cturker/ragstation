@@ -4336,10 +4336,11 @@ components:
       properties:
         stage:
           type: string
-          enum: [queued, embedding, searching, reranking, generation_queued, generating]
+          enum: [queued, embedding, searching, reranking, neighbours, generation_queued, generating]
           description: >-
             queued: waiting before the query embedding starts; embedding; searching: the vector search;
             reranking: scoring the passages (only when the collection has a reranker);
+            neighbours: loading the neighbouring passages (only when the collection has them on);
             generation_queued: waiting for a chat LLM slot (query only); generating (query only).
         waitingFor:
           type: string

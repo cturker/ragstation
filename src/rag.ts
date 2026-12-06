@@ -112,10 +112,18 @@ export function describeSourceLocation(location: SourceLocation): string | undef
 
 /**
  * Where a retrieve or query is (streamed to clients that ask for text/event-stream):
- * queued (waiting before the query embedding starts), embedding, searching (Chroma), generation_queued
+ * queued (waiting before the query embedding starts), embedding, searching (Chroma), reranking,
+ * neighbours (loading the neighbouring passages, only when the collection has them on), generation_queued
  * (waiting for a chat LLM slot), generating.
  */
-export type RequestStage = "queued" | "embedding" | "searching" | "reranking" | "generation_queued" | "generating";
+export type RequestStage =
+  | "queued"
+  | "embedding"
+  | "searching"
+  | "reranking"
+  | "neighbours"
+  | "generation_queued"
+  | "generating";
 /**
  * What a queued request waits for: an indexing batch on the same embedding model, other searches or answers,
  * or the built-in model loading (first use after a start; the first use ever also downloads it).
@@ -1203,6 +1211,7 @@ export async function retrieveSources(
     let neighbourContext: ContextPassage[] | undefined;
     let neighboursMs: number | undefined;
     if (options.neighbours && sources.length > 0) {
+      reportStage({ stage: "neighbours" });
       try {
         const added = await addNeighbouringPassages({
           sources,
@@ -1428,6 +1437,7 @@ export async function answerQuestion(question: string, options: {
   let neighbourContext: ContextPassage[] | undefined;
   let neighboursMs: number | undefined;
   if (options.neighbours) {
+    reportStage({ stage: "neighbours" });
     const budget = estimateGenerationContextCharBudget(runtimeConfig, instructions.length);
     const used = sources.reduce((sum, source) => sum + formatContext([source]).length + 6, 0);
     try {

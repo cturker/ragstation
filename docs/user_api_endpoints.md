@@ -692,7 +692,7 @@ event: result
 data: { ...the same body as the JSON response... }
 ```
 
-- `stage` is `queued` (waiting before the query embedding starts), `embedding`, `searching`, `reranking` (scoring the passages; only when the collection has a reranker), `generation_queued` (waiting for a chat LLM slot, `query` only) or `generating` (`query` only). Stages arrive in this order and only when they happen: a request that does not wait gets no `queued` event.
+- `stage` is `queued` (waiting before the query embedding starts), `embedding`, `searching`, `reranking` (scoring the passages; only when the collection has a reranker), `neighbours` (loading the neighbouring passages; only when the collection has them on), `generation_queued` (waiting for a chat LLM slot, `query` only) or `generating` (`query` only). Stages arrive in this order and only when they happen: a request that does not wait gets no `queued` event.
 - `waitingFor` is only on `queued` / `generation_queued`: `indexing` (the embedding model is busy with an index job's batch), `other_requests` (other searches or answers hold the slots) or `model_loading` (the built-in model is loading; on its very first use it is also downloaded). It never names other collections or tenants.
 - A client that disconnects, or a search that times out, leaves the queue: its search is never embedded (how searches are queued and merged: [concurrency.md](./concurrency.md#what-you-can-rely-on)).
 - The last event is exactly one `result` (the JSON response body) or one `error` (the same error envelope as in JSON mode; its `status` field is the HTTP status the JSON mode would have used).
