@@ -96,8 +96,8 @@ export function describeKeyword(keyword) {
 /** "N added (W on each side)" or "not added: ..." from the response's neighbours block; null when the collection has them off. */
 export function describeNeighbours(neighbours) {
     if (!neighbours || typeof neighbours !== "object") return null;
-    if (neighbours.applied) return `${neighbours.added} added (${neighbours.window} on each side)`;
-    return "not added: the neighbouring passages could not be loaded";
+    if (neighbours.applied) return `${neighbours.added} chunks added (${neighbours.window} on each side)`;
+    return "not added: the neighbouring chunks could not be loaded";
 }
 
 function appendTimings(meta, data) {
@@ -122,10 +122,10 @@ export function describeSourceLocation(source) {
     return parts.join(", ");
 }
 
-/** The chunk number; with neighbouring passages also the chunk range of the context passage that holds it: "180 · sent with 179–181". */
+/** The chunk number; with neighbouring passages also the chunk range of the context passage that holds it: "180 · in context 179–181". */
 export function describeChunk(source) {
     if (Number.isFinite(source.contextChunkStart) && Number.isFinite(source.contextChunkEnd)) {
-        return `${source.chunkIndex} · sent with ${source.contextChunkStart}–${source.contextChunkEnd}`;
+        return `${source.chunkIndex} · in context ${source.contextChunkStart}–${source.contextChunkEnd}`;
     }
     return source.chunkIndex;
 }
@@ -181,7 +181,7 @@ function describeChunkRange(passage) {
         : `chunks ${passage.chunkStart}–${passage.chunkEnd}`;
 }
 
-/** One passage of the response's `context` (a found passage with its neighbours) as a collapsed card. */
+/** One context passage in the response: a found passage merged with its neighbouring chunks. */
 export function renderContextPassage(passage, index) {
     const details = createEl("details", "rounded-lg border border-slate-200 bg-white p-3");
     const location = describeSourceLocation(passage);
@@ -195,8 +195,9 @@ export function renderContextPassage(passage, index) {
 }
 
 /**
- * The response's `context` (only when the collection has neighbouring passages and they were applied): in Retrieve the
- * passages found with their neighbours, in Query exactly what the chat model got. Nothing is added otherwise.
+ * The response's `context` (only when the collection has neighbouring passages and they were applied): context
+ * passages — each a found passage merged with its neighbouring chunks. In Retrieve they are the passages with their
+ * neighbours; in Query exactly what the chat model got. Nothing is added otherwise.
  */
 export function renderContextSection(parent, data, title) {
     const passages = Array.isArray(data?.context) ? data.context : [];
@@ -206,7 +207,7 @@ export function renderContextSection(parent, data, title) {
     ), 0);
     const section = createEl("div", "space-y-3");
     section.appendChild(createEl("h4", "text-sm font-bold text-slate-800", title));
-    section.appendChild(createEl("p", "text-xs text-slate-500", `${passages.length} ${passages.length === 1 ? "passage" : "passages"}, ${chunks} ${chunks === 1 ? "chunk" : "chunks"}`));
+    section.appendChild(createEl("p", "text-xs text-slate-500", `${passages.length} ${passages.length === 1 ? "context passage" : "context passages"}, ${chunks} ${chunks === 1 ? "chunk" : "chunks"}`));
     passages.forEach((passage, index) => section.appendChild(renderContextPassage(passage, index)));
     parent.appendChild(section);
 }
@@ -235,7 +236,7 @@ export function renderRetrieveResult(data) {
     appendTimings(meta, data);
     container.appendChild(meta);
     renderSourceList(container, data?.sources);
-    renderContextSection(container, data, "Passages with their neighbours");
+    renderContextSection(container, data, "Context passages");
     appendJsonDetails(container, "Technical details (JSON)", data);
     elements.pgResult.appendChild(container);
 }

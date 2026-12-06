@@ -482,12 +482,12 @@ A collection can search by keywords as well as by meaning. Next to the vector se
 
 ## Neighbouring passages
 
-A collection can also return each passage found together with the passages around it, in the same file, because an answer often continues across a chunk boundary. It applies to `retrieve` and `query` (the response gets `context`; `query` gives it to the chat model): the search ranking and `sources` never change. Both fields are optional on create and `PATCH`, apply at once and never need a re-index:
+A collection can also return each passage found together with the chunks around it, in the same file, as context passages (the response gets `context`; `query` gives it to the chat model), because an answer often continues across a chunk boundary. It applies to `retrieve` and `query`: the passages found, their order and their scores never change. The terms (chunk, passage found, neighbouring chunks, context passage) are in [Terms](./user_api_endpoints.md#terms). Both fields are optional on create and `PATCH`, apply at once and never need a re-index:
 
 | Field | Meaning |
 | --- | --- |
 | `neighbourPassages` | `true` or `false`. Left out on create = the setting `neighbourPassages` (group *New collections*, **on** by default; also `GET /v1/admin/config/defaults` `collectionDefaults.neighbourPassages`). Collections that existed before neighbouring passages have `false` until it is switched on. |
-| `neighbourWindow` | 1-3 passages on each side of a passage found; `null` = 1 (the default). Outside the range is `400 INVALID_REQUEST_BODY`. The limits are in `GET /v1/admin/server-info` `neighbourPassages`. |
+| `neighbourWindow` | 1-3 chunks on each side of a passage found; `null` = 1 (the default). Outside the range is `400 INVALID_REQUEST_BODY`. The limits are in `GET /v1/admin/server-info` `neighbourPassages`. |
 
 - Switching neighbouring passages on or off, or changing `neighbourWindow`, never needs a re-index. `neighbourWindow` can be set while they are off; it is kept.
 - How it works, how the context limit interacts with it and what the response carries: [user_api_endpoints.md](./user_api_endpoints.md#neighbouring-passages).

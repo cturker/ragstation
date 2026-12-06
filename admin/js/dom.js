@@ -411,7 +411,7 @@ export const VALIDATION_FIELD_LABELS = {
     hybridSearch: "Hybrid search",
     keywordWeight: "Keyword weight",
     neighbourPassages: "Neighbouring passages",
-    neighbourWindow: "Passages on each side",
+    neighbourWindow: "Chunks on each side",
     embeddingProvider: "Embedding provider",
     embeddingModel: "Embedding model",
     embeddingServiceId: "Embedding service",

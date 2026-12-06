@@ -1,6 +1,6 @@
 import type { RagSource } from "./rag.js";
 
-/** Passages on each side of a found passage (collection field neighbourWindow; null = the default). */
+/** Chunks on each side of a found passage (collection field neighbourWindow; null = the default). */
 export const NEIGHBOUR_WINDOW_DEFAULT = 1;
 export const NEIGHBOUR_WINDOW_MIN = 1;
 export const NEIGHBOUR_WINDOW_MAX = 3;
@@ -81,11 +81,11 @@ function blockOf(run: Entry[]): { block: RagSource; rank: number } {
 }
 
 /**
- * The context for the chat LLM: the found passages (best first) with their neighbours in the same file.
+ * The context for the chat LLM: the found passages (best first) with their neighbouring chunks in the same file.
  * Neighbours are added nearest first (distance 1 for every found passage, then distance 2, ...), the one before
  * then the one after, only next to a chunk already in, and only while `remainingChars` allows (null = no limit).
  * Consecutive chunks of a file become one block, joined without their overlap; blocks keep the order of their best
- * found passage. `added` counts the neighbours added. `ranges` is aligned with `found`: the chunkIndex range of
+ * found passage. `added` counts the neighbouring chunks added. `ranges` is aligned with `found`: the chunkIndex range of
  * the block that holds each found passage when that block covers more than the passage itself, else null.
  * `blockRanges` is aligned with `blocks`: the first and last chunkIndex of each block (also a block of one
  * passage), null for a found passage without a chunk index.

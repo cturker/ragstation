@@ -1045,7 +1045,7 @@
 
                     <section id="editNeighbourPassagesSection" class="space-y-3 border-t border-slate-100 pt-4">
                         <h4 class="text-xs font-bold text-indigo-600 uppercase tracking-wider">Neighbouring passages</h4>
-                        <p class="text-xs text-slate-500">Retrieve and Query also return the passages just before and after each passage found, in the same file, because an answer often continues across a passage boundary; Query gives them to the language model. The passages found and their order do not change. Benefit: fewer "no answer" replies and fewer half answers. Drawback: a longer prompt for Query, so answers take a little longer and use more tokens (this matters with paid services); with a context limit (Settings, Answers) a neighbour is only added while there is room. It applies at once, with no re-index.</p>
+                        <p class="text-xs text-slate-500">Retrieve and Query also return the chunks just before and after each passage found, in the same file, merged into context passages, because an answer often continues into the next chunk; Query gives them to the language model. The passages found and their order do not change. Benefit: fewer "no answer" replies and fewer half answers. Drawback: a longer prompt for Query, so answers take a little longer and use more tokens (this matters with paid services); with a context limit (Settings, Answers) a neighbour is only added while there is room. It applies at once, with no re-index.</p>
                         <div class="grid grid-cols-1 gap-4 md:grid-cols-2">
                             <div class="md:col-span-2">
                                 <label class="flex items-center gap-2 text-sm text-slate-700" for="editNeighbourPassages">
@@ -1054,9 +1054,9 @@
                                 </label>
                             </div>
                             <div>
-                                <label class="block text-xs font-medium text-slate-500 mb-1" for="editNeighbourWindow">Passages on each side</label>
+                                <label class="block text-xs font-medium text-slate-500 mb-1" for="editNeighbourWindow">Chunks on each side</label>
                                 <input type="number" min="1" max="3" step="1" id="editNeighbourWindow" class="w-full p-2 border border-slate-200 rounded-lg text-sm">
-                                <p class="mt-1 text-xs text-slate-500">Empty means the default (1: one before and one after). 2 or 3 help when chunks are small, and use more tokens.</p>
+                                <p class="mt-1 text-xs text-slate-500">Empty means the default (1: one chunk before and one after). 2 or 3 help when chunks are small, and use more tokens.</p>
                             </div>
                         </div>
                     </section>

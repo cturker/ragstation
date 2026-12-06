@@ -294,7 +294,7 @@ A `retrieve` response of this collection then carries `keyword`, for example `{"
 
 ### Widen or switch off neighbouring passages
 
-Neighbouring passages return each passage found together with the passages around it, in the same file (`context`); both `retrieve` and `query` use them, and `query` gives them to the chat model. New collections have them on already with 1 passage on each side; this step widens the window or switches them off. It applies at once, with no re-index. `neighbourWindow` `null` means 1.
+Neighbouring passages return each passage found together with the chunks around it, in the same file, merged into context passages (`context`); both `retrieve` and `query` use them, and `query` gives them to the chat model. New collections have them on already with 1 chunk on each side; this step widens the window or switches them off. It applies at once, with no re-index. `neighbourWindow` `null` means 1.
 
 ```powershell
 $PATCH_PATH = "/v1/admin/collections/$COLLECTION_ID"

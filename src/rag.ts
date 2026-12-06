@@ -65,7 +65,7 @@ export type RagSource = SourceLocation & {
   keywordRank?: number;
   /**
    * With neighbouring passages only: the chunkIndex range of the context passage (see ContextPassage) that holds
-   * this one (its neighbours, or found passages next to it, joined to it). Absent when it stands alone.
+   * this one (its neighbouring chunks, or adjacent passages found, joined to it). Absent when it stands alone.
    */
   contextChunkStart?: number;
   contextChunkEnd?: number;
@@ -204,7 +204,7 @@ export type NeighbourSettings = { window: number | null };
 export type NeighbourInfo = { applied: boolean; window: number; added: number; reason?: "fetch_failed" };
 
 /**
- * One passage of the context with neighbours: a found passage together with the passages just before and after it
+ * One passage of the context with its neighbours: a found passage merged with the chunks just before and after it
  * in the same file (a run of consecutive chunks, joined without their overlap). chunkStart/chunkEnd are the first
  * and last chunkIndex of the run; absent for a source without a chunk index.
  */

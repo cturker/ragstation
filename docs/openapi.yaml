@@ -4224,7 +4224,7 @@ components:
     ContextPassage:
       type: object
       description: >-
-        One passage of context: a passage found merged with the chunks just before and after it in the same file
+        One context passage: a passage found merged with the chunks just before and after it in the same file
         (consecutive chunks joined without their overlap). In query it is what the chat model got.
       required: [content]
       properties:
@@ -4238,12 +4238,12 @@ components:
           type: integer
           minimum: 0
           description: >-
-            The first chunkIndex of the passage. Equal to chunkEnd for a passage that got no neighbours. Absent for a
+            The first chunkIndex of the context passage. Equal to chunkEnd when no neighbouring chunk was added. Absent for a
             source without chunkIndex.
         chunkEnd:
           type: integer
           minimum: 0
-          description: The last chunkIndex of the passage. Absent for a source without chunkIndex.
+          description: The last chunkIndex of the context passage. Absent for a source without chunkIndex.
         content:
           type: string
           description: The merged text.
@@ -4272,7 +4272,7 @@ components:
           type: boolean
         window:
           type: integer
-          description: Passages on each side (the collection's neighbourWindow; 1 when it is null).
+          description: Chunks on each side (the collection's neighbourWindow; 1 when it is null).
         added:
           type: integer
           minimum: 0
@@ -4649,7 +4649,7 @@ components:
           minimum: 1
           maximum: 3
           description: >-
-            Passages on each side of a passage found; null = 1 (the default). Out of range is 400 INVALID_REQUEST_BODY.
+            Chunks on each side of a passage found; null = 1 (the default). Out of range is 400 INVALID_REQUEST_BODY.
             Applies at once.
         embeddingProvider:
           allOf:
@@ -4759,7 +4759,7 @@ components:
           minimum: 1
           maximum: 3
           description: >-
-            Passages on each side of a passage found; null = 1 (the default). Out of range is 400 INVALID_REQUEST_BODY.
+            Chunks on each side of a passage found; null = 1 (the default). Out of range is 400 INVALID_REQUEST_BODY.
             Applies at once.
         embeddingProvider:
           allOf:
@@ -4919,7 +4919,7 @@ components:
           type: [integer, "null"]
           minimum: 1
           maximum: 3
-          description: Passages on each side of a passage found; null = 1 (the default). Applies at once.
+          description: Chunks on each side of a passage found; null = 1 (the default). Applies at once.
         rerankModelState:
           type: object
           description: Admin routes only, and only when rerankModel is set.
