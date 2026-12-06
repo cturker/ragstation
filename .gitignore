@@ -14,6 +14,10 @@ data/*.sqlite
 # Local files (load test output)
 .local/
 
+# Evaluation reports and their charts (written by hand, not part of the repository)
+evaluation_report.md
+evaluation_assets/
+
 # OS generated files
 .DS_Store
 Thumbs.db
