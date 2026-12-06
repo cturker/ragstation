@@ -4,7 +4,7 @@ What each release changed. The Docker image `ghcr.io/kmkarakaya/ragstation:lates
 
 Before 1.0, a release may change the API or settings in ways that need action; its notes then say what to do (for example re-index a collection).
 
-## Unreleased
+## 0.10.0 (2026-12-06)
 
 When an answer runs across a chunk boundary, search and answers now also return the chunks around each passage found (in the same file; the chat model sees them), so answers have fewer gaps. **To do after updating:** nothing; existing collections keep neighbouring passages off until an admin switches them on.
 
