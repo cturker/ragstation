@@ -164,13 +164,17 @@ export function renderSourceFields(source, index) {
 
 export function renderSourceList(parent, sources) {
     const list = Array.isArray(sources) ? sources : [];
+    const section = createEl("div", "space-y-3");
+    section.appendChild(createEl("h4", "text-sm font-bold text-slate-800", "Passages found"));
+    section.appendChild(createEl("p", "text-xs text-slate-500",
+        "The chunks the search returned for your question, best first, with their scores: the citations. Their neighbours are in the context passages below."));
     if (list.length === 0) {
-        parent.appendChild(createEl("p", "text-sm text-slate-500 italic", "No sources returned."));
+        section.appendChild(createEl("p", "text-sm text-slate-500 italic", "No sources returned."));
+        parent.appendChild(section);
         return;
     }
-    const wrapper = createEl("div", "space-y-3");
-    list.forEach((source, index) => wrapper.appendChild(renderSourceFields(source, index)));
-    parent.appendChild(wrapper);
+    list.forEach((source, index) => section.appendChild(renderSourceFields(source, index)));
+    parent.appendChild(section);
 }
 
 /** "chunks 179–181", "chunk 180" or "" from a context passage's chunkStart / chunkEnd. */
@@ -196,10 +200,10 @@ export function renderContextPassage(passage, index) {
 
 /**
  * The response's `context` (only when the collection has neighbouring passages and they were applied): context
- * passages — each a found passage merged with its neighbouring chunks. In Retrieve they are the passages with their
- * neighbours; in Query exactly what the chat model got. Nothing is added otherwise.
+ * passages — each one or more passages found merged with their neighbouring chunks. In Retrieve they are the
+ * passages with their neighbours; in Query exactly what the chat model got. Nothing is added otherwise.
  */
-export function renderContextSection(parent, data, title) {
+export function renderContextSection(parent, data, title, explanation) {
     const passages = Array.isArray(data?.context) ? data.context : [];
     if (passages.length === 0) return;
     const chunks = passages.reduce((sum, passage) => (
@@ -207,7 +211,8 @@ export function renderContextSection(parent, data, title) {
     ), 0);
     const section = createEl("div", "space-y-3");
     section.appendChild(createEl("h4", "text-sm font-bold text-slate-800", title));
-    section.appendChild(createEl("p", "text-xs text-slate-500", `${passages.length} ${passages.length === 1 ? "context passage" : "context passages"}, ${chunks} ${chunks === 1 ? "chunk" : "chunks"}`));
+    section.appendChild(createEl("p", "text-xs text-slate-500",
+        `${passages.length} ${passages.length === 1 ? "context passage" : "context passages"}, ${chunks} ${chunks === 1 ? "chunk" : "chunks"}. ${explanation}`));
     passages.forEach((passage, index) => section.appendChild(renderContextPassage(passage, index)));
     parent.appendChild(section);
 }
@@ -236,7 +241,8 @@ export function renderRetrieveResult(data) {
     appendTimings(meta, data);
     container.appendChild(meta);
     renderSourceList(container, data?.sources);
-    renderContextSection(container, data, "Context passages");
+    renderContextSection(container, data, "Context passages",
+        "Each passage found, merged with the chunks just before and after it in the same file (the overlapping text written once). Give these, not the passages found, to your own language model.");
     appendJsonDetails(container, "Technical details (JSON)", data);
     elements.pgResult.appendChild(container);
 }
@@ -260,7 +266,8 @@ export function renderQueryResult(data) {
     appendTimings(meta, data);
     container.appendChild(meta);
     renderSourceList(container, data?.sources);
-    renderContextSection(container, data, "Context sent to the model");
+    renderContextSection(container, data, "Context sent to the model",
+        "Each passage found, merged with the chunks just before and after it in the same file (the overlapping text written once). This is exactly the text the chat model read.");
     appendJsonDetails(container, "Technical details (JSON)", data);
     elements.pgResult.appendChild(container);
 }
