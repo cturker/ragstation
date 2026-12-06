@@ -520,6 +520,7 @@ Notes:
 - `k` is optional (1-50) and defaults to the collection's configured `retrievalK` (also at most 50). A larger value is `400 INVALID_REQUEST_BODY`.
 - `sourceCount` equals `sources.length`.
 - **What the distance threshold removed.** `thresholdLeftOut` (always present, in `retrieve` and `query`) counts the passages that would have been in the result but were farther than `distanceScoreThreshold`. That means the passages within the first `k`, or, when the collection has a reranker, within its candidate pool. With [hybrid search](#hybrid-search) "would have been in the result" is in fused order. Repeated texts are not counted. `0` means the threshold removed nothing. When it is above 0, `nearestLeftOutDistance` is the distance of the nearest passage that was left out: a threshold of at least this value brings one more passage back. A client can use these to tell "the threshold is too strict" from "the documents have nothing on this".
+- **Neighbouring passages.** When the collection has them on, see [Neighbouring passages](#neighbouring-passages): the response also carries `context` (each passage found merged with the passages around it; give this to your own LLM when present) and `neighbours`; `sources` do not change.
 - `retrieve.sources` is the threshold-filtered retrieval result set returned by the backend for evidence browsing. A passage whose text repeats a better-ranked one (for example the same document uploaded twice) is left out, and the next one takes its place, so the `k` results are not copies of each other.
 - **Where a passage is in its file.** A source carries the location fields its format has, and no others:
 
@@ -584,6 +585,7 @@ Notes:
 - `query.embeddingProvider` / `query.embeddingModel` are the effective embedding (the collection's active pair) used to retrieve the grounding context.
 - **Reranking.** When the collection has a reranker, see [Reranking](#reranking): each source may carry `rerankScore` and the response carries `rerank`.
 - **Hybrid search.** When the collection has hybrid search, see [Hybrid search](#hybrid-search): each source may carry `keywordRank` and the response carries `keyword`. The chat model never sees them; it only gets the passages.
+- **Neighbouring passages.** When the collection has them on, see [Neighbouring passages](#neighbouring-passages): the response carries `context` (what the chat model got: each passage found with the passages around it) and `neighbours`.
 - `query.chatModel` / `query.chatServiceId` are the chat LLM that generated the answer.
 - The answer is grounded only in the retrieved context. Its character (tone, length, format, language; by default the language of the question) follows the collection's **system prompt**, set by admins (collection default, else the tenant's default, else the built-in prompt). This API neither shows nor changes it, and there is no per-request prompt. A custom prompt that drops the no-answer signal makes a "no answer" undetectable: the model then answers in its own words instead of the `422` below. See [The system prompt of answers](./admin_api_endpoints.md#the-system-prompt-of-answers).
 - The backend may return `422` even when the request is syntactically valid, because the model could not produce a grounded answer.
@@ -620,6 +622,42 @@ Hybrid search is a switch per collection ([Hybrid search](./admin_api_endpoints.
 - `query` gives the returned passages to the chat LLM as usual: the chat model never sees `keyword` or `keywordRank`.
 - `timings.keywordSearchMs` gives the keyword part (the keyword search, loading the passages only it found, the merge), next to `searchMs` for the vector search; it is there whenever hybrid search is on, also when the keyword search did not apply. There is no new stage in `text/event-stream` (`searching` covers both).
 
+### Neighbouring passages
+
+Neighbouring passages are a switch per collection ([Neighbouring passages](./admin_api_endpoints.md#neighbouring-passages)): each passage found is also returned together with the chunks just before and after it, in the same file, because an answer often continues across a chunk boundary. **New collections have it on** unless the admin chose otherwise (the setting *Neighbouring passages*, New collections); collections created before it existed keep it off until an admin switches it on. It applies at once, with no re-index. Both `retrieve` and `query` do this: `query` gives the result to the chat LLM, and an app that calls `retrieve` and uses its own LLM has the same chunk-boundary problem.
+
+#### Terms
+
+The response uses four terms:
+
+- **chunk**: the raw unit a file is cut into when it is indexed, and what the vector store holds. Its `chunkIndex` is its position in the current index; one file's chunks are consecutive, but the numbers can change after a re-index, so do not store them as permanent ids.
+- **passage found**: one entry of `sources` — a chunk as a search result, with its scores (`distanceScore`, and `keywordRank` / `rerankScore` when they apply).
+- **neighbouring chunks**: the chunks within `neighbourWindow` before and after a passage found, in the same file. They are not search results: they get no scores, are not filtered by the distance threshold and do not count towards `k`.
+- **context passage**: one entry of `context`: one or more passages found, merged with their neighbouring chunks into a run of consecutive chunks of one file (the overlapping text written once). It has no score and no `chunkIndex`; it has `chunkStart` and `chunkEnd` instead.
+
+- `sources` do not change: they list the passages found, in the same order and number, and stay the citations. The result of neighbouring passages is the extra field `context`; **an app that gives passages to its own LLM should give it `context` (not `sources`) whenever the response has it.** In `query`, `context` is exactly what the chat model got.
+- How it works: it is the last step. The search, the distance threshold, the reranker and `k` pick the passages found as before; neighbouring chunks do not count towards `k`, get no distance or rerank score and pass no threshold, they are only added around passages that passed every filter (in `query`, those left after the context cap). Then, for each passage found, the chunks up to `neighbourWindow` before and after it in the same file (default 1) are loaded from the vector store and added, nearest first and best passage first. Consecutive chunks are merged into one context passage, written without their overlap.
+- `context` is an array, in the order of the best passage found in each, one item per context passage. An item has `sourcePath`, `sourceType`, `documentId`, `content` (the merged text), `chunkStart` and `chunkEnd` (the first and last `chunkIndex` of the context passage; equal when no neighbouring chunk was added; both absent for a source without `chunkIndex`), and the location fields of the format (for example `pageNumber` and `pageEnd`, see [where a passage is in its file](#post-v1ragcollectionscollectionidretrieve)). A merged block takes its page range and its row range from the chunks it covers (the first chunk's `pageNumber`/`rowStart`, the last one's `pageEnd`/`rowEnd`), and its `slideNumber`, `sheet` and `section` from its best passage found. `chunkIndex` 180 found with 179 and 181 added:
+
+  ```json
+  {
+    "sourcePath": "data/collections/history-1a2b3c4d5e/handbook.pdf",
+    "sourceType": "pdf",
+    "documentId": "file:5c1d0e9a77b2:0",
+    "chunkStart": 179,
+    "chunkEnd": 181,
+    "content": "The merged text of chunks 179, 180 and 181...",
+    "pageNumber": 3,
+    "pageEnd": 4
+  }
+  ```
+- To see which context passage holds a source, a source whose passage was merged with others carries `contextChunkStart` and `contextChunkEnd`: the `chunkIndex` range of that context passage (the same as `chunkStart` and `chunkEnd` of its `context` item). They are absent when the passage stayed alone, and when the collection has neighbouring passages off or loading them failed.
+- In `query` with the setting `maxContextTokens` the passages found come first: a neighbouring chunk is only added while there is room. Otherwise (and always in `retrieve`, which has no chat model) every neighbouring chunk is added: with k = 5 and neighbourWindow 1, up to 10 neighbouring chunks are added and the context holds at most 15 chunks.
+- The response carries `neighbours`: `{ "applied": true, "window": 1, "added": 4 }` (`added` counts neighbouring chunks), only for a collection with neighbouring passages on. If loading them fails, the request does not fail: `retrieve` returns the passages found and `query` answers from them, there is no `context`, and `applied` is `false` with `reason: "fetch_failed"` (logged). A client can show or ignore this.
+- `timings.neighboursMs` gives the loading time. There is no new stage in `text/event-stream`.
+- A client that reads responses strictly should accept `context`, `neighbours` and `contextChunkStart`/`contextChunkEnd`.
+- Benefit and cost: fewer "no answer" replies when an answer runs across a chunk boundary; a longer `context` (and, in `query`, a longer prompt: more tokens, slightly slower answers).
+
 ### Request stages and timings
 
 Every `retrieve` and `query` response has `timings` (milliseconds), so a client can see where the time went:
@@ -631,6 +669,7 @@ Every `retrieve` and `query` response has `timings` (milliseconds), so a client 
 | `searchMs` | The vector search in Chroma |
 | `keywordSearchMs` | The keyword search, loading the passages only it found and merging the two rankings; only when the collection has hybrid search ([Hybrid search](#hybrid-search)) |
 | `rerankMs` | Scoring the passages with the reranker; only when the collection has one |
+| `neighboursMs` | Loading the neighbouring passages; only when the collection has them on ([Neighbouring passages](#neighbouring-passages)) |
 | `generationQueueMs` | `query` only: waiting in RAGStation's queue for the chat service (more requests than its `maxParallelRequests`) |
 | `generationMs` | `query` only: generating the answer, as long as the LLM server takes (including any wait inside it) |
 | `totalMs` | The whole request, from its arrival: the collection and readiness checks before these stages included |

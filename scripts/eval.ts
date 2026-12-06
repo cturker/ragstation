@@ -12,7 +12,9 @@
  *
  * Usage: npm run eval -- [--chunk-size N] [--chunk-overlap N] [--k N] [--threshold X] [--corpus DIR] [--questions FILE]
  *        [--no-titles] [--no-dedupe] [--embedding-model ID] [--rerank] [--rerank-model ID] [--candidates N] [--min-score X]
- *        [--hybrid] [--keyword-weight N]
+ *        [--hybrid] [--keyword-weight N] [--neighbours N]
+ * --neighbours N  also report whether the expected text is in the context /query builds: the passages found plus N
+ *                 chunks on each side (1-3), joined as buildNeighbourContext does. Does not change the search.
  * --hybrid        hybrid search as the server does it: the vector candidates are fused with a BM25 keyword search (an
  *                 in-memory SQLite FTS5 index, the server's keywordIndex module) by weighted Reciprocal Rank Fusion, then
  *                 repeats left out, the distance threshold, the reranker pool and k, in retrieveSources' order.
@@ -32,7 +34,8 @@ import { documentEmbeddingBatchSize } from "../src/embeddings/index.js";
 import { chunkTitle, splitDocumentsInProcess } from "../src/ingestion/chunking.js";
 import { CHUNK_DISTANCE_KEY } from "../src/collections/chromaCollections.js";
 import { fuseWithKeywords, KEYWORD_WEIGHT_DEFAULT, KEYWORD_WEIGHT_MAX, KEYWORD_WEIGHT_MIN, SqliteKeywordIndex, SqliteKeywordRetriever, type KeywordOutcome } from "../src/keywordIndex/index.js";
-import { overFetchCount, removeOverlappingSources } from "../src/rag.js";
+import { overFetchCount, removeOverlappingSources, sourceLocation } from "../src/rag.js";
+import { buildNeighbourContext } from "../src/neighbours.js";
 import { loadRerankModelWithTransformers } from "../src/reranking/builtinReranker.js";
 import { builtinRerankModelIds, DEFAULT_BUILTIN_RERANK_MODEL, DEFAULT_RERANK_CANDIDATES, getBuiltinRerankModelSpec } from "../src/reranking/models.js";
 import { loadFileDocuments, sourceTypeForExtension } from "../src/ingestion/pipeline.js";
@@ -84,6 +87,12 @@ type QuestionResult = {
   bestDistance: number | null;
   /** The best passage's rerank score (--rerank only). */
   bestRerankScore?: number | null;
+  /** The expected text is in the context /query would build (--neighbours only). */
+  contextHit: boolean | null;
+  /** The characters of that context (found passages plus neighbours). */
+  contextChars: number | null;
+  /** The characters of the passages found, without the neighbours. */
+  foundChars: number;
   /** What the keyword search did (--hybrid only). */
   keyword?: KeywordOutcome;
   /** No-answer questions: the best distance is above the threshold, so nothing would be passed on. */
@@ -165,6 +174,7 @@ async function main(): Promise<void> {
       "chunk-overlap": { type: "string" },
       k: { type: "string" },
       threshold: { type: "string" },
+      neighbours: { type: "string" },
       corpus: { type: "string" },
       questions: { type: "string" },
       "no-titles": { type: "boolean" },
@@ -189,6 +199,11 @@ async function main(): Promise<void> {
   const chunkOverlap = number("chunk-overlap", SETTING_DEFAULTS.chunkOverlap);
   const k = number("k", SETTING_DEFAULTS.retrievalK);
   const threshold = number("threshold", SETTING_DEFAULTS.retrievalDistanceThreshold);
+  // --neighbours N: also report whether the expected text is in the context /query builds (the passages found plus N on each side).
+  const neighbourWindow = values.neighbours === undefined ? null : number("neighbours", 1);
+  if (neighbourWindow !== null && (!Number.isInteger(neighbourWindow) || neighbourWindow < 1 || neighbourWindow > 3)) {
+    throw new Error(`--neighbours must be 1, 2 or 3, got ${values.neighbours}.`);
+  }
   // Models an admin added (Retrieval models) are read from the registry, so they can be evaluated too.
   const config = loadConfig();
   if (fs.existsSync(config.registryPath)) {
@@ -355,6 +370,23 @@ async function main(): Promise<void> {
     const ranked = pool.slice(0, k);
     const expect = item.expect;
     const needle = expect ? normalise(expect.contains) : "";
+    // As answerQuestion does with neighbouring passages (no context limit): in the eval the array index is the chunkIndex.
+    let contextHit: boolean | null = null;
+    let contextChars: number | null = null;
+    if (neighbourWindow !== null) {
+      const asSource = (index: number) => ({
+        sourcePath: chunks[index].sourcePath, chunkIndex: index, content: chunks[index].text, ...sourceLocation(chunks[index].metadata),
+      });
+      const neighbours: ReturnType<typeof asSource>[] = [];
+      for (const c of ranked) {
+        for (let index = c.index - neighbourWindow; index <= c.index + neighbourWindow; index += 1) {
+          if (index >= 0 && index < chunks.length && chunks[index].sourcePath === c.chunk.sourcePath) neighbours.push(asSource(index));
+        }
+      }
+      const { blocks } = buildNeighbourContext({ found: ranked.map((c) => asSource(c.index)), neighbours, window: neighbourWindow, remainingChars: null });
+      contextHit = expect !== null && blocks.some((block) => String(block.sourcePath).replace(/\\/g, "/").endsWith(expect.file) && normalise(block.content).includes(needle));
+      contextChars = blocks.reduce((sum, block) => sum + block.content.length, 0);
+    }
     const retrieved: Retrieved[] = ranked.map(({ chunk, distance, rerankScore }) => ({
       file: chunk.file,
       distance,
@@ -384,6 +416,9 @@ async function main(): Promise<void> {
       locationCorrect: expect && firstHit ? checkLocation(expect, firstHit.chunk.metadata) : null,
       bestDistance,
       bestRerankScore: ranked[0]?.rerankScore ?? null,
+      contextHit,
+      contextChars,
+      foundChars: ranked.reduce((sum, c) => sum + c.chunk.text.length, 0),
       correctRejection: expect === null ? bestDistance === null || bestDistance > threshold : null,
       ...(keyword ? { keyword } : {}),
       retrieved,
@@ -429,6 +464,10 @@ async function main(): Promise<void> {
   }
   console.log(`\nNo-answer questions: ${rejected}/${noAnswer.length} correctly rejected (best distance > ${threshold}); mean best distance ${fixed(noAnswerMeanBest)}`);
   console.log(`Answerable questions: mean distance of the first hit ${fixed(overall.meanHitDistance)}`);
+  if (neighbourWindow !== null) {
+    const ctx = answerable.filter((r) => r.contextHit).length;
+    console.log(`Neighbours (window ${neighbourWindow}): expected text in the context for ${ctx}/${answerable.length} answerable questions (hit@${k} ${overall.hitK}/${answerable.length}); mean context ${fixed(mean(results.map((r) => r.contextChars!)), 0)} chars (passages found only: ${fixed(mean(results.map((r) => r.foundChars)), 0)})`);
+  }
   if (rerank) {
     const scores = (subset: QuestionResult[]) => subset.map((r) => r.bestRerankScore).filter((v): v is number => v !== null);
     const answerableScores = scores(answerable);
@@ -466,6 +505,7 @@ async function main(): Promise<void> {
     startedAt: new Date().toISOString(),
     parameters: {
       chunkSize, chunkOverlap, k, threshold, model: embeddingModel,
+      ...(neighbourWindow !== null ? { neighbours: neighbourWindow } : {}),
       ...(hybrid ? { hybrid: true, keywordWeight } : {}),
       ...(rerank ? { rerankModel, rerankCandidates, minScore, rerankMsPerQuestion: Math.round(rerankMs / results.length) } : {}),
     },

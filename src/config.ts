@@ -137,6 +137,7 @@ export const SETTING_DEFAULTS = {
   retrievalK: 5,
   retrievalDistanceThreshold: 1.2,
   hybridSearch: true,
+  neighbourPassages: true,
   distanceMetric: "l2" as DistanceMetric,
   temperature: null as number | null,
   maxTokens: null as number | null,
@@ -165,6 +166,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, cwd = process.c
     retrievalK: defaults.retrievalK,
     retrievalDistanceThreshold: defaults.retrievalDistanceThreshold,
     hybridSearch: defaults.hybridSearch,
+    neighbourPassages: defaults.neighbourPassages,
     timeoutMs: defaults.stepTimeoutMs,
   };
 

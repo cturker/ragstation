@@ -65,6 +65,8 @@ export type CollectionValidationDraft = {
   rerankMinScore?: number | null;
   hybridSearch?: boolean;
   keywordWeight?: number | null;
+  neighbourPassages?: boolean;
+  neighbourWindow?: number | null;
   changedFields: string[];
   activePhysicalCollection?: string;
   activeVersion?: string;
@@ -97,6 +99,8 @@ const IMMEDIATE_FIELDS = new Set([
   "rerankMinScore",
   "hybridSearch",
   "keywordWeight",
+  "neighbourPassages",
+  "neighbourWindow",
 ]);
 
 const REINDEX_FIELDS = new Set([
@@ -128,6 +132,8 @@ const VALIDATION_FIELD_ORDER = [
   "rerankMinScore",
   "hybridSearch",
   "keywordWeight",
+  "neighbourPassages",
+  "neighbourWindow",
   "embeddingProvider",
   "embeddingModel",
   "embeddingServiceId",
@@ -139,7 +145,7 @@ function buildImpact(draft: CollectionValidationDraft): CollectionValidationImpa
   const reindexFields = changedFields.filter((field) => REINDEX_FIELDS.has(field));
 
   if (draft.mode === "create") {
-    const createImmediate = ["displayName", "description", ...RERANK_FIELDS, "hybridSearch", "keywordWeight"];
+    const createImmediate = ["displayName", "description", ...RERANK_FIELDS, "hybridSearch", "keywordWeight", "neighbourPassages", "neighbourWindow"];
     const createImmediateFields = changedFields.filter((field) => createImmediate.includes(field));
     const createReindexFields = changedFields.filter((field) => !createImmediate.includes(field));
     return {
@@ -198,6 +204,8 @@ export function buildCreateCollectionInput(
     rerankMinScore: input.rerankMinScore,
     hybridSearch: input.hybridSearch ?? runtimeConfig.collectionDefaults.hybridSearch,
     keywordWeight: input.keywordWeight,
+    neighbourPassages: input.neighbourPassages ?? runtimeConfig.collectionDefaults.neighbourPassages,
+    neighbourWindow: input.neighbourWindow,
     distanceMetric: input.distanceMetric ?? runtimeConfig.collectionDefaults.distanceMetric,
     chunkSize: input.chunkSize ?? runtimeConfig.collectionDefaults.chunkSize,
     chunkOverlap: input.chunkOverlap ?? runtimeConfig.collectionDefaults.chunkOverlap,
@@ -230,6 +238,8 @@ export function buildCreateValidationDraft(
     if (RERANK_FIELDS.includes(field)) return input[field as keyof CreateCollectionInput] != null;
     if (field === "hybridSearch") return input.hybridSearch === true;
     if (field === "keywordWeight") return input.keywordWeight != null;
+    if (field === "neighbourPassages") return input.neighbourPassages === true;
+    if (field === "neighbourWindow") return input.neighbourWindow != null;
     return true;
   });
 
@@ -250,6 +260,8 @@ export function buildCreateValidationDraft(
     rerankMinScore: input.rerankMinScore ?? null,
     hybridSearch: input.hybridSearch ?? false,
     keywordWeight: input.keywordWeight ?? null,
+    neighbourPassages: input.neighbourPassages ?? false,
+    neighbourWindow: input.neighbourWindow ?? null,
     changedFields,
   };
 }
@@ -275,6 +287,8 @@ function buildChangedFields(collection: RagCollection, patch: UpdateCollectionPa
   }
   if (patch.hybridSearch !== undefined && patch.hybridSearch !== collection.hybridSearch) changed.push("hybridSearch");
   if (patch.keywordWeight !== undefined && patch.keywordWeight !== collection.keywordWeight) changed.push("keywordWeight");
+  if (patch.neighbourPassages !== undefined && patch.neighbourPassages !== collection.neighbourPassages) changed.push("neighbourPassages");
+  if (patch.neighbourWindow !== undefined && patch.neighbourWindow !== collection.neighbourWindow) changed.push("neighbourWindow");
   pushIfChanged("embeddingProvider", collection.embeddingProvider);
   pushIfChanged("embeddingModel", collection.embeddingModel);
   if (patch.embeddingServiceId !== undefined) {
@@ -329,6 +343,8 @@ export function buildUpdateValidationDraft(
     rerankMinScore: patch.rerankMinScore !== undefined ? patch.rerankMinScore : collection.rerankMinScore ?? null,
     hybridSearch: patch.hybridSearch ?? collection.hybridSearch,
     keywordWeight: patch.keywordWeight !== undefined ? patch.keywordWeight : collection.keywordWeight,
+    neighbourPassages: patch.neighbourPassages ?? collection.neighbourPassages,
+    neighbourWindow: patch.neighbourWindow !== undefined ? patch.neighbourWindow : collection.neighbourWindow,
     changedFields,
     activePhysicalCollection: collection.activePhysicalCollection,
     activeVersion: collection.activeVersion,

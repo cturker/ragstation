@@ -86,6 +86,7 @@ import { forgetEmbeddingService, setServiceDocumentLimit } from "../embeddings/s
 import { builtinModelRuntimeStates } from "../embeddings/builtin.js";
 import { rerankRuntimeStates } from "../reranking/builtinReranker.js";
 import { KEYWORD_WEIGHT_DEFAULT, KEYWORD_WEIGHT_MAX, KEYWORD_WEIGHT_MIN } from "../keywordIndex/index.js";
+import { NEIGHBOUR_WINDOW_DEFAULT, NEIGHBOUR_WINDOW_MAX, NEIGHBOUR_WINDOW_MIN } from "../neighbours.js";
 import { externalEmbeddingQueueStates } from "../embeddings/index.js";
 import { waitingForSlotMessage } from "../indexing/jobRunner.js";
 import { LLM_CONCURRENCY_NOTE } from "../chat.js";
@@ -119,6 +120,7 @@ export function changedCollectionFields(before: RagCollection, after: RagCollect
     "displayName", "description", "status", "embeddingProvider", "embeddingModel", "embeddingServiceId",
     "distanceMetric", "chromaCollectionConfiguration", "chunkSize", "chunkOverlap", "retrievalK", "retrievalDistanceThreshold",
     "systemPrompt", "sourceFolder", "rerankModel", "rerankCandidates", "rerankMinScore", "hybridSearch", "keywordWeight",
+    "neighbourPassages", "neighbourWindow",
   ];
   return fields.filter((field) => JSON.stringify(before[field] ?? null) !== JSON.stringify(after[field] ?? null));
 }
@@ -127,7 +129,7 @@ export function changedCollectionFields(before: RagCollection, after: RagCollect
 const AUDITED_COLLECTION_VALUES = [
   "displayName", "embeddingProvider", "embeddingModel", "embeddingServiceId", "distanceMetric",
   "chunkSize", "chunkOverlap", "retrievalK", "retrievalDistanceThreshold", "rerankModel", "rerankCandidates", "rerankMinScore",
-  "hybridSearch", "keywordWeight",
+  "hybridSearch", "keywordWeight", "neighbourPassages", "neighbourWindow",
 ] as const satisfies ReadonlyArray<keyof RagCollection>;
 
 /**
@@ -576,6 +578,7 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
         retrievalK: runtimeConfig.collectionDefaults.retrievalK,
         retrievalDistanceThreshold: runtimeConfig.collectionDefaults.retrievalDistanceThreshold,
         hybridSearch: runtimeConfig.collectionDefaults.hybridSearch,
+        neighbourPassages: runtimeConfig.collectionDefaults.neighbourPassages,
       },
       // The embedding of a NEW collection that names none: the built-in model. Others come from /embedding-services.
       modelDefaults: {
@@ -976,6 +979,12 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
           defaultKeywordWeight: KEYWORD_WEIGHT_DEFAULT,
           minKeywordWeight: KEYWORD_WEIGHT_MIN,
           maxKeywordWeight: KEYWORD_WEIGHT_MAX,
+        },
+        // The allowed range of a collection's neighbourWindow (neighbouring passages).
+        neighbourPassages: {
+          defaultWindow: NEIGHBOUR_WINDOW_DEFAULT,
+          minWindow: NEIGHBOUR_WINDOW_MIN,
+          maxWindow: NEIGHBOUR_WINDOW_MAX,
         },
       });
     } catch (error) {

@@ -96,6 +96,9 @@ describe("sqlite collection registry", () => {
     // Hybrid search is off unless the create names it.
     assert.equal(collection.hybridSearch, false);
     assert.equal(collection.keywordWeight, null);
+    // Neighbouring passages: off unless the create names it; window null = the default.
+    assert.equal(collection.neighbourPassages, false);
+    assert.equal(collection.neighbourWindow, null);
     assert.equal(collection.distanceMetric, "l2");
     assert.deepEqual(collection.chromaCollectionConfiguration, {
       hnsw: {
@@ -202,9 +205,22 @@ describe("sqlite collection registry", () => {
     const weightCleared = await registry.updateCollection(context, collection.id, { keywordWeight: null });
     assert.equal(weightCleared.keywordWeight, null);
 
+    assert.equal(unranked.neighbourPassages, false);
+    assert.equal(unranked.neighbourWindow, null);
+    const neighbours = await registry.updateCollection(context, collection.id, { neighbourPassages: true, neighbourWindow: 3 });
+    assert.equal(neighbours.neighbourPassages, true);
+    assert.equal(neighbours.neighbourWindow, 3);
+    assert.equal((await registry.getVisibleCollection(context, collection.id))?.neighbourPassages, true);
+    // The window is kept while neighbouring passages are off; null goes back to the default window.
+    const neighboursOff = await registry.updateCollection(context, collection.id, { neighbourPassages: false });
+    assert.equal(neighboursOff.neighbourPassages, false);
+    assert.equal(neighboursOff.neighbourWindow, 3);
+    const windowCleared = await registry.updateCollection(context, collection.id, { neighbourWindow: null });
+    assert.equal(windowCleared.neighbourWindow, null);
+
     const noOp = await registry.updateCollection(context, collection.id, {});
-    assert.equal(noOp.updatedAt, weightCleared.updatedAt);
-    assert.deepEqual(noOp, weightCleared);
+    assert.equal(noOp.updatedAt, windowCleared.updatedAt);
+    assert.deepEqual(noOp, windowCleared);
   });
 
   it("stores hybrid search on create", async () => {
@@ -212,6 +228,13 @@ describe("sqlite collection registry", () => {
     assert.equal(hybridCreated.hybridSearch, true);
     assert.equal(hybridCreated.keywordWeight, 3);
     assert.equal((await registry.getVisibleCollection(context, hybridCreated.id))?.keywordWeight, 3);
+  });
+
+  it("stores neighbouring passages on create", async () => {
+    const neighbourCreated = await registry.createCollection(context, { ...collectionInput, displayName: "Neighbours", neighbourPassages: true, neighbourWindow: 2 });
+    assert.equal(neighbourCreated.neighbourPassages, true);
+    assert.equal(neighbourCreated.neighbourWindow, 2);
+    assert.equal((await registry.getVisibleCollection(context, neighbourCreated.id))?.neighbourWindow, 2);
   });
 
   it("stores a collection's source folder on create and update, null for uploads", async () => {

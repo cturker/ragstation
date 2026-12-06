@@ -146,6 +146,14 @@ describe("document management model", () => {
     assert.equal(buildCreateCollectionInput({ displayName: "Plain", keywordWeight: 2 }, hybridOn).keywordWeight, 2);
   });
 
+  it("a create that names no neighbourPassages takes the setting; a named value wins", () => {
+    assert.equal(buildCreateCollectionInput({ displayName: "Plain" }, runtimeConfig).neighbourPassages, runtimeConfig.collectionDefaults.neighbourPassages);
+    const neighboursOn = { ...runtimeConfig, collectionDefaults: { ...runtimeConfig.collectionDefaults, neighbourPassages: true } };
+    assert.equal(buildCreateCollectionInput({ displayName: "Plain" }, neighboursOn).neighbourPassages, true);
+    assert.equal(buildCreateCollectionInput({ displayName: "Plain", neighbourPassages: false }, neighboursOn).neighbourPassages, false);
+    assert.equal(buildCreateCollectionInput({ displayName: "Plain", neighbourWindow: 2 }, neighboursOn).neighbourWindow, 2);
+  });
+
   it("on create, the hybrid search fields are immediate like the rerank fields", async () => {
     const draft = buildCreateValidationDraft(buildCreateCollectionInput({ displayName: "Hybrid", hybridSearch: true, keywordWeight: 2, chunkSize: 800 }, runtimeConfig));
     const result = await validateCollectionDraft(draft, runtimeConfig, undefined, undefined, healthChecks);
@@ -153,6 +161,16 @@ describe("document management model", () => {
     assert.ok(result.impact.immediateFields.includes("keywordWeight"));
     assert.ok(!result.impact.reindexFields.includes("hybridSearch"));
     assert.ok(!result.impact.reindexFields.includes("keywordWeight"));
+    assert.ok(result.impact.reindexFields.includes("chunkSize"));
+  });
+
+  it("on create, the neighbouring passages fields are immediate, not reindex", async () => {
+    const draft = buildCreateValidationDraft(buildCreateCollectionInput({ displayName: "Neighbours", neighbourPassages: true, neighbourWindow: 2, chunkSize: 800 }, runtimeConfig));
+    const result = await validateCollectionDraft(draft, runtimeConfig, undefined, undefined, healthChecks);
+    assert.ok(result.impact.immediateFields.includes("neighbourPassages"));
+    assert.ok(result.impact.immediateFields.includes("neighbourWindow"));
+    assert.ok(!result.impact.reindexFields.includes("neighbourPassages"));
+    assert.ok(!result.impact.reindexFields.includes("neighbourWindow"));
     assert.ok(result.impact.reindexFields.includes("chunkSize"));
   });
 

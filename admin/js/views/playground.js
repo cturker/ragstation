@@ -50,6 +50,7 @@ const TIMING_LABELS = [
     ["searchMs", "vector search"],
     ["keywordSearchMs", "keyword search"],
     ["rerankMs", "rerank"],
+    ["neighboursMs", "neighbours"],
     ["generationQueueMs", "chat queue"],
     ["generationMs", "generation"],
     ["totalMs", "total"],
@@ -92,11 +93,20 @@ export function describeKeyword(keyword) {
     return `not applied${reason ? `: ${reason}` : ""}`;
 }
 
+/** "N added (W on each side)" or "not added: ..." from the response's neighbours block; null when the collection has them off. */
+export function describeNeighbours(neighbours) {
+    if (!neighbours || typeof neighbours !== "object") return null;
+    if (neighbours.applied) return `${neighbours.added} chunks added (${neighbours.window} on each side)`;
+    return "not added: the neighbouring chunks could not be loaded";
+}
+
 function appendTimings(meta, data) {
     const keyword = describeKeyword(data?.keyword);
     if (keyword) meta.appendChild(createMetaItem("Keyword search", keyword, "sm:col-span-2"));
     const rerank = describeRerank(data?.rerank);
     if (rerank) meta.appendChild(createMetaItem("Reranking", rerank, "sm:col-span-2"));
+    const neighbours = describeNeighbours(data?.neighbours);
+    if (neighbours) meta.appendChild(createMetaItem("Neighbouring passages", neighbours, "sm:col-span-2"));
     const text = formatTimings(data?.timings);
     if (text) meta.appendChild(createMetaItem("Timings", text, "sm:col-span-2"));
 }
@@ -110,6 +120,14 @@ export function describeSourceLocation(source) {
     if (source.rowStart) parts.push(source.rowEnd && source.rowEnd !== source.rowStart ? `rows ${source.rowStart}-${source.rowEnd}` : `row ${source.rowStart}`);
     if (source.section) parts.push(`section ${source.section}`);
     return parts.join(", ");
+}
+
+/** The chunk number; with neighbouring passages also the chunk range of the context passage that holds it: "180 · in context 179–181". */
+export function describeChunk(source) {
+    if (Number.isFinite(source.contextChunkStart) && Number.isFinite(source.contextChunkEnd)) {
+        return `${source.chunkIndex} · in context ${source.contextChunkStart}–${source.contextChunkEnd}`;
+    }
+    return source.chunkIndex;
 }
 
 export function renderSourceFields(source, index) {
@@ -128,7 +146,7 @@ export function renderSourceFields(source, index) {
         ["Source path", source.sourcePath],
         ["Source type", source.sourceType],
         ["Location", location],
-        ["Chunk", source.chunkIndex],
+        ["Chunk", describeChunk(source)],
         ["Distance", formatMetric(source.distanceScore)],
         ["Keyword rank", source.keywordRank],
         ["Rerank score", formatMetric(source.rerankScore)],
@@ -146,13 +164,57 @@ export function renderSourceFields(source, index) {
 
 export function renderSourceList(parent, sources) {
     const list = Array.isArray(sources) ? sources : [];
+    const section = createEl("div", "space-y-3");
+    section.appendChild(createEl("h4", "text-sm font-bold text-slate-800", "Passages found"));
+    section.appendChild(createEl("p", "text-xs text-slate-500",
+        "The chunks the search returned for your question, best first, with their scores: the citations. Their neighbours are in the context passages below."));
     if (list.length === 0) {
-        parent.appendChild(createEl("p", "text-sm text-slate-500 italic", "No sources returned."));
+        section.appendChild(createEl("p", "text-sm text-slate-500 italic", "No sources returned."));
+        parent.appendChild(section);
         return;
     }
-    const wrapper = createEl("div", "space-y-3");
-    list.forEach((source, index) => wrapper.appendChild(renderSourceFields(source, index)));
-    parent.appendChild(wrapper);
+    list.forEach((source, index) => section.appendChild(renderSourceFields(source, index)));
+    parent.appendChild(section);
+}
+
+/** "chunks 179–181", "chunk 180" or "" from a context passage's chunkStart / chunkEnd. */
+function describeChunkRange(passage) {
+    if (!Number.isFinite(passage.chunkStart) || !Number.isFinite(passage.chunkEnd)) return "";
+    return passage.chunkStart === passage.chunkEnd
+        ? `chunk ${passage.chunkStart}`
+        : `chunks ${passage.chunkStart}–${passage.chunkEnd}`;
+}
+
+/** One context passage in the response: a found passage merged with its neighbouring chunks. */
+export function renderContextPassage(passage, index) {
+    const details = createEl("details", "rounded-lg border border-slate-200 bg-white p-3");
+    const location = describeSourceLocation(passage);
+    const place = [passage.sourcePath || passage.documentId || `Passage ${index + 1}`, location].filter(Boolean).join(" / ");
+    const range = describeChunkRange(passage);
+    details.appendChild(createEl("summary", "cursor-pointer break-all-words text-sm font-semibold text-slate-700", range ? `${place} · ${range}` : place));
+    if (passage.content) {
+        details.appendChild(createEl("div", "mt-3 whitespace-pre-wrap break-all-words rounded bg-slate-50 p-3 text-xs leading-relaxed text-slate-600", passage.content));
+    }
+    return details;
+}
+
+/**
+ * The response's `context` (only when the collection has neighbouring passages and they were applied): context
+ * passages — each one or more passages found merged with their neighbouring chunks. In Retrieve they are the
+ * passages with their neighbours; in Query exactly what the chat model got. Nothing is added otherwise.
+ */
+export function renderContextSection(parent, data, title, explanation) {
+    const passages = Array.isArray(data?.context) ? data.context : [];
+    if (passages.length === 0) return;
+    const chunks = passages.reduce((sum, passage) => (
+        Number.isFinite(passage.chunkStart) && Number.isFinite(passage.chunkEnd) ? sum + passage.chunkEnd - passage.chunkStart + 1 : sum
+    ), 0);
+    const section = createEl("div", "space-y-3");
+    section.appendChild(createEl("h4", "text-sm font-bold text-slate-800", title));
+    section.appendChild(createEl("p", "text-xs text-slate-500",
+        `${passages.length} ${passages.length === 1 ? "context passage" : "context passages"}, ${chunks} ${chunks === 1 ? "chunk" : "chunks"}. ${explanation}`));
+    passages.forEach((passage, index) => section.appendChild(renderContextPassage(passage, index)));
+    parent.appendChild(section);
 }
 
 // Passages the distance threshold removed: "0", "N (nearest X)", or "-" when the server did not report it.
@@ -179,6 +241,8 @@ export function renderRetrieveResult(data) {
     appendTimings(meta, data);
     container.appendChild(meta);
     renderSourceList(container, data?.sources);
+    renderContextSection(container, data, "Context passages",
+        "Each passage found, merged with the chunks just before and after it in the same file (the overlapping text written once). Give these, not the passages found, to your own language model.");
     appendJsonDetails(container, "Technical details (JSON)", data);
     elements.pgResult.appendChild(container);
 }
@@ -202,6 +266,8 @@ export function renderQueryResult(data) {
     appendTimings(meta, data);
     container.appendChild(meta);
     renderSourceList(container, data?.sources);
+    renderContextSection(container, data, "Context sent to the model",
+        "Each passage found, merged with the chunks just before and after it in the same file (the overlapping text written once). This is exactly the text the chat model read.");
     appendJsonDetails(container, "Technical details (JSON)", data);
     elements.pgResult.appendChild(container);
 }

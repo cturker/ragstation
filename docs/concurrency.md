@@ -55,6 +55,7 @@ RAGStation serves many collections, tenants and users from one backend process, 
 - **Adding a retrieval model.** A model added under **Retrieval models** ([API](./admin_api_endpoints.md#retrieval-models)) is downloaded and tested in the background in its own worker thread (an embedding model is loaded up to three times to compare poolings, one load at a time, and closed afterwards). It costs CPU and memory while it runs but never blocks searches. Each load is bounded (30 minutes) and a download can be cancelled.
 - One Chroma readability check per retrieve/query (not two).
 - **Hybrid search adds no queue.** It is on for new collections, so this is the usual cost of a search. Keyword writes (indexing) and keyword searches are synchronous SQLite calls on the main thread (milliseconds per slice of 64 chunks on small and medium collections; not measured on very large ones, where a search with many words can take longer and holds up other requests for that time; each response shows this cost in `timings.keywordSearchMs`). While `npm run index` (a separate process) writes to the same file, a search waits for the write to finish (at most 5 s, then the search falls back to vector only with reason `failed`); a hybrid search costs one extra Chroma query for the passages only the keyword search found (none when the vector search already returned them all).
+- **Neighbouring passages add no queue.** One read from the vector store per search or answer request.
 
 ## Reranking
 

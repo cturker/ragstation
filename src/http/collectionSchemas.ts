@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { MAX_RETRIEVAL_K } from "../config.js";
 import { KEYWORD_WEIGHT_MAX, KEYWORD_WEIGHT_MIN } from "../keywordIndex/limits.js";
+import { NEIGHBOUR_WINDOW_MAX, NEIGHBOUR_WINDOW_MIN } from "../neighbours.js";
 import { EMBEDDING_PROVIDERS } from "../embeddings/models.js";
 import { MAX_SYSTEM_PROMPT_CHARS } from "../systemPrompts.js";
 import {
@@ -24,6 +25,9 @@ const rerankMinScoreSchema = z.number().min(0).max(1);
 /** Hybrid search (query time only): the keyword ranking's weight in the fusion; null = the default weight. */
 const keywordWeightSchema = z.number().min(KEYWORD_WEIGHT_MIN).max(KEYWORD_WEIGHT_MAX);
 
+/** Neighbouring passages (query time only): passages on each side of a passage found; null = the default window. */
+const neighbourWindowSchema = z.number().int().min(NEIGHBOUR_WINDOW_MIN).max(NEIGHBOUR_WINDOW_MAX);
+
 export const collectionCreateSchema = z.object({
   displayName: z.string().trim().min(1),
   description: z.string().optional(),
@@ -44,6 +48,8 @@ export const collectionCreateSchema = z.object({
   rerankMinScore: rerankMinScoreSchema.nullable().optional(),
   hybridSearch: z.boolean().optional(),
   keywordWeight: keywordWeightSchema.nullable().optional(),
+  neighbourPassages: z.boolean().optional(),
+  neighbourWindow: neighbourWindowSchema.nullable().optional(),
 }).strict();
 
 export const collectionUpdateSchema = z.object({
@@ -66,4 +72,6 @@ export const collectionUpdateSchema = z.object({
   rerankMinScore: rerankMinScoreSchema.nullable().optional(),
   hybridSearch: z.boolean().optional(),
   keywordWeight: keywordWeightSchema.nullable().optional(),
+  neighbourPassages: z.boolean().optional(),
+  neighbourWindow: neighbourWindowSchema.nullable().optional(),
 }).strict();

@@ -225,6 +225,7 @@ describe("indexing jobs", () => {
         id: "col-1",
         tenantId: "tenant-x",
         hybridSearch: false, keywordWeight: null,
+        neighbourPassages: false, neighbourWindow: null,
         displayName: "Test",
         status: "indexing",
         sourceFolder: null,

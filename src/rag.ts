@@ -2,7 +2,8 @@ import { Chroma } from "@langchain/community/vectorstores/chroma";
 import { Document } from "@langchain/core/documents";
 import { HumanMessage, SystemMessage } from "@langchain/core/messages";
 import { ChromaClient, type ChromaClientArgs } from "chromadb";
-import { assertChromaCollectionReadable, CHUNK_DISTANCE_KEY, queryChunksByIds } from "./collections/chromaCollections.js";
+import { assertChromaCollectionReadable, CHUNK_DISTANCE_KEY, getChunksByIndexes, queryChunksByIds } from "./collections/chromaCollections.js";
+import { buildNeighbourContext, NEIGHBOUR_WINDOW_DEFAULT, neighbourChunkIndexes } from "./neighbours.js";
 import {
   chatNotConfiguredMessage,
   classifyChatError,
@@ -62,6 +63,12 @@ export type RagSource = SourceLocation & {
   rerankScore?: number;
   /** 1 = best keyword match; only when the collection has hybrid search and the keyword search found this passage. */
   keywordRank?: number;
+  /**
+   * With neighbouring passages only: the chunkIndex range of the context passage (see ContextPassage) that holds
+   * this one (its neighbouring chunks, or adjacent passages found, joined to it). Absent when it stands alone.
+   */
+  contextChunkStart?: number;
+  contextChunkEnd?: number;
   content: string;
 };
 
@@ -129,6 +136,8 @@ export type RetrievalTimings = {
   keywordSearchMs?: number;
   /** Only when the collection has a reranker: waiting for it and scoring. */
   rerankMs?: number;
+  /** Loading the neighbouring passages (only when the collection has them on). */
+  neighboursMs?: number;
   totalMs: number;
 };
 
@@ -187,6 +196,109 @@ export type HybridSettings = { weight: number | null };
 /** Loads chunks by id with their distance (tests inject a fake); defaults to Chroma (queryChunksByIds). */
 export type KeywordChunkFetcher = typeof queryChunksByIds;
 
+/** Loads chunks by chunkIndex (tests inject a fake); defaults to Chroma (getChunksByIndexes). */
+export type NeighbourChunkFetcher = typeof getChunksByIndexes;
+/** The collection's neighbouring passages; window null = NEIGHBOUR_WINDOW_DEFAULT. */
+export type NeighbourSettings = { window: number | null };
+/** What the neighbouring passages did; only when the collection has them on. */
+export type NeighbourInfo = { applied: boolean; window: number; added: number; reason?: "fetch_failed" };
+
+/**
+ * One passage of the context with its neighbours: a found passage merged with the chunks just before and after it
+ * in the same file (a run of consecutive chunks, joined without their overlap). chunkStart/chunkEnd are the first
+ * and last chunkIndex of the run; absent for a source without a chunk index.
+ */
+export type ContextPassage = SourceLocation & {
+  sourcePath?: string;
+  sourceType?: string;
+  documentId?: string;
+  chunkStart?: number;
+  chunkEnd?: number;
+  content: string;
+};
+
+/** What addNeighbouringPassages made of the sources found. */
+export type NeighbouringPassages = {
+  /** What the chat model reads: the context passages (the found sources when nothing was added). */
+  contextSources: RagSource[];
+  /** The found sources, each with the chunk range of the context passage that holds it. */
+  responseSources: RagSource[];
+  /** Only when applied. */
+  context: ContextPassage[] | undefined;
+  info: NeighbourInfo;
+  ms: number;
+};
+
+/**
+ * Loads the chunks around each source found (same file, chunkIndex within the window) and merges each run of
+ * consecutive chunks into one passage. A failed load never fails the request (info.reason fetch_failed, sources
+ * unchanged); only the client's own abort is rethrown. remainingChars null = no limit (retrieve has no answer budget).
+ */
+export async function addNeighbouringPassages(input: {
+  sources: RagSource[];
+  window: number | null;
+  collectionName: string;
+  runtimeConfig: ResolvedConfig;
+  remainingChars: number | null;
+  fetchChunks?: NeighbourChunkFetcher;
+  signal?: AbortSignal;
+  /** For the log line only. */
+  requestId?: string;
+}): Promise<NeighbouringPassages> {
+  const { sources, runtimeConfig } = input;
+  const window = input.window ?? NEIGHBOUR_WINDOW_DEFAULT;
+  const startedAt = Date.now();
+  try {
+    const fetchChunks = input.fetchChunks ?? getChunksByIndexes;
+    const fetched = await fetchChunks({
+      collectionName: input.collectionName,
+      chunkIndexes: neighbourChunkIndexes(sources, window),
+      runtimeConfig,
+      timeoutMs: runtimeConfig.ragTimeoutMs,
+      signal: input.signal,
+    });
+    const built = buildNeighbourContext({
+      found: sources,
+      neighbours: fetched.map((doc) => chunkToSource(doc, runtimeConfig)),
+      window,
+      remainingChars: input.remainingChars,
+    });
+    // Each found passage shows which chunks of its file are in the context with it.
+    const responseSources = sources.map((source, index) => {
+      const range = built.ranges[index];
+      return range ? { ...source, contextChunkStart: range.start, contextChunkEnd: range.end } : source;
+    });
+    const context = built.blocks.map((block, index): ContextPassage => {
+      const range = built.blockRanges[index];
+      return {
+        ...(block.sourcePath !== undefined ? { sourcePath: block.sourcePath } : {}),
+        ...(block.sourceType !== undefined ? { sourceType: block.sourceType } : {}),
+        ...(block.documentId !== undefined ? { documentId: block.documentId } : {}),
+        ...(range ? { chunkStart: range.start, chunkEnd: range.end } : {}),
+        ...sourceLocation({ ...block }),
+        content: block.content,
+      };
+    });
+    return {
+      contextSources: built.blocks,
+      responseSources,
+      context,
+      info: { applied: true, window, added: built.added },
+      ms: Date.now() - startedAt,
+    };
+  } catch (error) {
+    if (input.signal?.aborted) throw error;
+    logStep(`neighbouring passages not added: ${errorMessage(error)}; reqId=${input.requestId || "-"}`);
+    return {
+      contextSources: sources,
+      responseSources: sources,
+      context: undefined,
+      info: { applied: false, window, added: 0, reason: "fetch_failed" },
+      ms: Date.now() - startedAt,
+    };
+  }
+}
+
 export type RetrievalResult = {
   distanceScoreThreshold: number;
   /**
@@ -202,6 +314,10 @@ export type RetrievalResult = {
   rerank?: RerankInfo;
   /** Only when the collection has hybrid search. */
   keyword?: KeywordInfo;
+  /** Only when the collection has neighbouring passages on. */
+  neighbours?: NeighbourInfo;
+  /** Only when neighbouring passages were applied: the found passages with their neighbours (see ContextPassage). */
+  context?: ContextPassage[];
   /** Always set by retrieveSources (optional only so test doubles can leave it out). */
   timings?: RetrievalTimings;
 };
@@ -254,7 +370,7 @@ export function interruptionCause(error: unknown, clientSignal: AbortSignal | un
 
 /** The API error of an interrupted step, worded for its cause; details.cause names it. */
 export function interruptedError(
-  step: "Query embedding" | "Vector search" | "Reranking" | "Chat generation",
+  step: InterruptedStep,
   cause: InterruptionCause,
   stepTimeoutMs: number,
   details: Record<string, unknown>,
@@ -280,6 +396,9 @@ export function interruptedError(
 }
 
 type RagQueryErrorDetails = Record<string, unknown>;
+
+/** The steps an interruption can name. */
+type InterruptedStep = "Query embedding" | "Vector search" | "Reranking" | "Chat generation" | "Neighbouring passages";
 
 export class RagQueryError extends Error {
   readonly code: RagQueryErrorCode;
@@ -650,6 +769,20 @@ function portableSourcePath(value: unknown, roots: { projectRoot: string; source
   return typeof value === "string" ? publicSourcePath(value, roots) : undefined;
 }
 
+/** A stored chunk as a source (location fields, a path relative to the project or folder root). */
+function chunkToSource(doc: Document, runtimeConfig: ResolvedConfig, distanceScore?: number, keywordRank?: number): RagSource {
+  return {
+    documentId: doc.metadata.documentId as string | undefined,
+    sourcePath: portableSourcePath(doc.metadata.sourcePath, runtimeConfig),
+    sourceType: doc.metadata.sourceType as string | undefined,
+    chunkIndex: doc.metadata.chunkIndex as number | undefined,
+    ...(distanceScore !== undefined ? { distanceScore } : {}),
+    ...(keywordRank !== undefined ? { keywordRank } : {}),
+    content: doc.pageContent,
+    ...sourceLocation(doc.metadata),
+  };
+}
+
 function contentToString(content: unknown): string {
   if (typeof content === "string") {
     return content;
@@ -807,6 +940,9 @@ export async function retrieveSources(
     keywordIndex?: KeywordIndex;
     /** Loads the keyword hits the vector search did not return (tests inject a fake); defaults to Chroma. */
     fetchKeywordChunks?: KeywordChunkFetcher;
+    /** The collection's neighbouring passages and the chunk loader (tests inject a fake); absent = none. */
+    neighbours?: NeighbourSettings;
+    fetchNeighbourChunks?: NeighbourChunkFetcher;
   },
 ): Promise<RetrievalResult & { timings: RetrievalTimings }> {
   const runtimeConfig = options.runtimeConfig;
@@ -919,16 +1055,7 @@ export async function retrieveSources(
       wrapNetworkError(error, "retrieval");
     }
 
-    const toSource = (doc: Document, distanceScore: number | undefined, keywordRank?: number): RagSource => ({
-      documentId: doc.metadata.documentId as string | undefined,
-      sourcePath: portableSourcePath(doc.metadata.sourcePath, options.runtimeConfig),
-      sourceType: doc.metadata.sourceType as string | undefined,
-      chunkIndex: doc.metadata.chunkIndex as number | undefined,
-      ...(distanceScore !== undefined ? { distanceScore } : {}),
-      ...(keywordRank !== undefined ? { keywordRank } : {}),
-      content: doc.pageContent,
-      ...sourceLocation(doc.metadata),
-    });
+    const toSource = (doc: Document, distanceScore: number | undefined, keywordRank?: number): RagSource => chunkToSource(doc, options.runtimeConfig, distanceScore, keywordRank);
     const vectorSorted = [...docsWithScores].sort((left, right) => left[1] - right[1]);
     let ranked: RagSource[];
     let keyword: KeywordInfo | undefined;
@@ -1068,6 +1195,38 @@ export async function retrieveSources(
       }
     }
 
+    const rerankFinishedAt = Date.now();
+
+    // Neighbouring passages: the chunks around each passage found, in the same file. `sources` stays the passages
+    // found (each with its context range); `context` holds the merged passages. A failed load never fails the search.
+    let neighbourInfo: NeighbourInfo | undefined;
+    let neighbourContext: ContextPassage[] | undefined;
+    let neighboursMs: number | undefined;
+    if (options.neighbours && sources.length > 0) {
+      try {
+        const added = await addNeighbouringPassages({
+          sources,
+          window: options.neighbours.window,
+          collectionName: options.collectionName,
+          runtimeConfig,
+          remainingChars: null,
+          fetchChunks: options.fetchNeighbourChunks,
+          signal: options.abortSignal,
+          requestId: options.context?.requestId,
+        });
+        sources = added.responseSources;
+        neighbourInfo = added.info;
+        neighbourContext = added.context;
+        neighboursMs = added.ms;
+      } catch {
+        // Only the client's own abort is rethrown by addNeighbouringPassages.
+        throw interruptedError("Neighbouring passages", "client_closed", runtimeConfig.ragTimeoutMs, embeddingDetails);
+      }
+      if (options.audit) {
+        options.audit.neighbours = { applied: neighbourInfo.applied, window: neighbourInfo.window, added: neighbourInfo.added };
+      }
+    }
+
     const finishedAt = Date.now();
     const retrievalMs = finishedAt - retrievalStartedAt;
     const totalMs = finishedAt - startedAt;
@@ -1076,7 +1235,8 @@ export async function retrieveSources(
       embeddingMs: embeddingFinishedAt - embeddingBeganAt,
       searchMs: (searchFinishedAt - searchStartedAt) - (keywordSearchMs ?? 0),
       ...(keywordSearchMs !== undefined ? { keywordSearchMs } : {}),
-      ...(options.rerank ? { rerankMs: finishedAt - searchFinishedAt } : {}),
+      ...(options.rerank ? { rerankMs: rerankFinishedAt - searchFinishedAt } : {}),
+      ...(neighboursMs !== undefined ? { neighboursMs } : {}),
       totalMs,
     };
 
@@ -1097,6 +1257,8 @@ export async function retrieveSources(
       sources,
       ...(rerank ? { rerank } : {}),
       ...(keyword ? { keyword } : {}),
+      ...(neighbourInfo ? { neighbours: neighbourInfo } : {}),
+      ...(neighbourContext ? { context: neighbourContext } : {}),
       timings,
     };
   } catch (error) {
@@ -1133,6 +1295,9 @@ export async function answerQuestion(question: string, options: {
   hybrid?: HybridSettings;
   keywordIndex?: KeywordIndex;
   fetchKeywordChunks?: KeywordChunkFetcher;
+  /** The collection's neighbouring passages and the chunk loader (tests inject a fake). */
+  neighbours?: NeighbourSettings;
+  fetchNeighbourChunks?: NeighbourChunkFetcher;
   /** See retrieveSources: totalMs counts from the start of the HTTP request. */
   requestStartedAt?: number;
 }): Promise<{
@@ -1150,6 +1315,10 @@ export async function answerQuestion(question: string, options: {
   rerank?: RerankInfo;
   /** Only when the collection has hybrid search. */
   keyword?: KeywordInfo;
+  /** Only when the collection has neighbouring passages on. */
+  neighbours?: NeighbourInfo;
+  /** Only when neighbouring passages were applied: exactly the passages the chat model read. */
+  context?: ContextPassage[];
   /** Always set by answerQuestion (optional only so test doubles can leave it out). */
   timings?: QueryTimings;
 }> {
@@ -1251,7 +1420,47 @@ export async function answerQuestion(question: string, options: {
     `retrieval finished; retrievedSources=${retrievedSources.length}; generationSources=${sources.length}; elapsedMs=${Date.now() - startedAt}`,
   );
 
-  const systemPrompt = buildSystemPrompt(sources, instructions);
+  // Neighbouring passages: the chunks around each passage found, in the same file, go into the context too;
+  // `sources` in the response stays the passages found. A failed load never fails the answer.
+  let contextSources = sources;
+  let responseSources = sources;
+  let neighbourInfo: NeighbourInfo | undefined;
+  let neighbourContext: ContextPassage[] | undefined;
+  let neighboursMs: number | undefined;
+  if (options.neighbours) {
+    const budget = estimateGenerationContextCharBudget(runtimeConfig, instructions.length);
+    const used = sources.reduce((sum, source) => sum + formatContext([source]).length + 6, 0);
+    try {
+      const added = await addNeighbouringPassages({
+        sources,
+        window: options.neighbours.window,
+        collectionName: options.collectionName,
+        runtimeConfig,
+        remainingChars: budget === null ? null : Math.max(0, budget - used),
+        fetchChunks: options.fetchNeighbourChunks,
+        signal: options.abortSignal,
+        requestId: options.context?.requestId,
+      });
+      contextSources = added.contextSources;
+      responseSources = added.responseSources;
+      neighbourInfo = added.info;
+      neighbourContext = added.context;
+      neighboursMs = added.ms;
+    } catch {
+      // Only the client's own abort is rethrown by addNeighbouringPassages.
+      const interrupted = interruptedError("Neighbouring passages", "client_closed", runtimeConfig.ragTimeoutMs, {
+        embeddingModel: settings.embeddingModel,
+        chatModel: settings.chatModel,
+      });
+      auditQueryFailure(interrupted);
+      throw interrupted;
+    }
+    if (options.audit) {
+      options.audit.neighbours = { applied: neighbourInfo.applied, window: neighbourInfo.window, added: neighbourInfo.added };
+    }
+  }
+
+  const systemPrompt = buildSystemPrompt(contextSources, instructions);
   // Created only when generation is actually needed (after the no-context checks).
   const model = createChatModel(runtimeConfig, { target: chatTarget });
 
@@ -1336,6 +1545,7 @@ export async function answerQuestion(question: string, options: {
       searchMs: retrieval.timings.searchMs,
       ...(retrieval.timings.keywordSearchMs !== undefined ? { keywordSearchMs: retrieval.timings.keywordSearchMs } : {}),
       ...(retrieval.timings.rerankMs !== undefined ? { rerankMs: retrieval.timings.rerankMs } : {}),
+      ...(neighboursMs !== undefined ? { neighboursMs } : {}),
       generationQueueMs: generationBeganAt - generationQueuedAt,
       generationMs: generationElapsedMs,
       totalMs,
@@ -1395,9 +1605,11 @@ export async function answerQuestion(question: string, options: {
       chatServiceId: chatTarget.connection.serviceId,
       distanceScoreThreshold: retrieval.distanceScoreThreshold,
       ...leftOutFields,
-      sources,
+      sources: responseSources,
       ...(retrieval.rerank ? { rerank: retrieval.rerank } : {}),
       ...(retrieval.keyword ? { keyword: retrieval.keyword } : {}),
+      ...(neighbourInfo ? { neighbours: neighbourInfo } : {}),
+      ...(neighbourContext ? { context: neighbourContext } : {}),
       timings,
     };
   } catch (error) {

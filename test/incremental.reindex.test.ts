@@ -196,6 +196,7 @@ const baseCollection = (folder: string): RagCollection => {
   id,
   tenantId: "default",
   hybridSearch: false, keywordWeight: null,
+  neighbourPassages: false, neighbourWindow: null,
   displayName: "Incremental",
   status: "ready",
   sourceFolder: null,

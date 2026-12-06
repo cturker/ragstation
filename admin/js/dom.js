@@ -410,6 +410,8 @@ export const VALIDATION_FIELD_LABELS = {
     rerankMinScore: "Minimum rerank score",
     hybridSearch: "Hybrid search",
     keywordWeight: "Keyword weight",
+    neighbourPassages: "Neighbouring passages",
+    neighbourWindow: "Chunks on each side",
     embeddingProvider: "Embedding provider",
     embeddingModel: "Embedding model",
     embeddingServiceId: "Embedding service",

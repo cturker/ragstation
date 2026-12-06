@@ -386,6 +386,8 @@ export async function loadConfigDefaults() {
                 chunkOverlap: Number.isFinite(data?.collectionDefaults?.chunkOverlap) ? data.collectionDefaults.chunkOverlap : "",
                 retrievalK: Number.isFinite(data?.collectionDefaults?.retrievalK) ? data.collectionDefaults.retrievalK : "",
                 retrievalDistanceThreshold: Number.isFinite(data?.collectionDefaults?.retrievalDistanceThreshold) ? data.collectionDefaults.retrievalDistanceThreshold : "",
+                hybridSearch: data?.collectionDefaults?.hybridSearch === true,
+                neighbourPassages: data?.collectionDefaults?.neighbourPassages === true,
             },
             modelDefaults: {
                 embeddingProvider: typeof data?.modelDefaults?.embeddingProvider === "string" ? data.modelDefaults.embeddingProvider : "",
@@ -403,6 +405,7 @@ export async function loadConfigDefaults() {
 
     if (token === loadTokens.configDefaults) {
         syncHybridCreateDefault();
+        syncNeighbourCreateDefault();
         syncConfigDefaultsPanel();
         renderChatLlmStatus();
     }
@@ -463,6 +466,7 @@ export function clearEditorForm() {
     elements.editId.value = "";
     syncRerankFields(null);
     syncHybridFields(null);
+    syncNeighbourFields(null);
     syncSourceFields(null);
 
     syncModelDiscoveryPanel();
@@ -570,6 +574,38 @@ export function syncHybridCreateDefault() {
     checkbox.checked = state.configDefaults?.collectionDefaults?.hybridSearch === true;
 }
 
+/** The limits of the neighbour window come from GET /v1/admin/server-info (neighbourPassages); the panel keeps no copy. */
+export function syncNeighbourOptions() {
+    const window = elements.editNeighbourWindow;
+    const neighbours = state.serverInfo?.neighbourPassages;
+    if (!window || !neighbours) return;
+    if (Number.isFinite(neighbours.minWindow)) window.min = String(neighbours.minWindow);
+    if (Number.isFinite(neighbours.maxWindow)) window.max = String(neighbours.maxWindow);
+    window.placeholder = Number.isFinite(neighbours.defaultWindow) ? `Default: ${neighbours.defaultWindow}` : "";
+}
+
+/** Fills the neighbouring passages fields from a collection (null: a new collection, which starts from the server default until the person changes it). */
+export function syncNeighbourFields(collection) {
+    const checkbox = elements.editNeighbourPassages;
+    if (!checkbox) return;
+    syncNeighbourOptions();
+    if (collection) {
+        checkbox.checked = collection.neighbourPassages === true;
+        delete checkbox.dataset.touched;
+    } else {
+        delete checkbox.dataset.touched;
+        checkbox.checked = state.configDefaults?.collectionDefaults?.neighbourPassages === true;
+    }
+    if (elements.editNeighbourWindow) elements.editNeighbourWindow.value = collection?.neighbourWindow ?? "";
+}
+
+/** A new collection shows the server default until the person touches the box (the defaults may arrive late). */
+export function syncNeighbourCreateDefault() {
+    const checkbox = elements.editNeighbourPassages;
+    if (!checkbox || elements.editId?.value || checkbox.dataset.touched === "1") return;
+    checkbox.checked = state.configDefaults?.collectionDefaults?.neighbourPassages === true;
+}
+
 /** Same box as the reranker's: what it means on the left, a badge on the right. Only a collection with an index has one. */
 function renderKeywordIndexStatus(collection) {
     const box = elements.editKeywordIndexStatus;
@@ -670,6 +706,7 @@ export function setupEditorTab(collection) {
     elements.editRetrievalDistanceThreshold.value = collection.retrievalDistanceThreshold ?? "";
     syncRerankFields(collection);
     syncHybridFields(collection);
+    syncNeighbourFields(collection);
     syncSourceFields(collection);
     if (elements.editEmbeddingProvider) {
         elements.editEmbeddingProvider.value = collection.embeddingProvider || "";
@@ -719,6 +756,8 @@ export function readEditorValues() {
         rerankMinScore: readOptionalNumber(EDIT_FIELD_IDS.rerankMinScore),
         hybridSearch: document.getElementById(EDIT_FIELD_IDS.hybridSearch)?.checked === true,
         keywordWeight: readOptionalNumber(EDIT_FIELD_IDS.keywordWeight),
+        neighbourPassages: document.getElementById(EDIT_FIELD_IDS.neighbourPassages)?.checked === true,
+        neighbourWindow: readOptionalNumber(EDIT_FIELD_IDS.neighbourWindow),
         embeddingProvider: readTrimmed(EDIT_FIELD_IDS.embeddingProvider),
         embeddingServiceId: readTrimmed(EDIT_FIELD_IDS.embeddingServiceId),
         embeddingModel: readTrimmed(EDIT_FIELD_IDS.embeddingModel),
@@ -735,7 +774,7 @@ export function validateCollectionForm(mode) {
     if (mode === "create" && sourceFolderChoiceMissing()) {
         errors.push("Choose the server folder, or choose Upload documents.");
     }
-    for (const field of ["chunkSize", "chunkOverlap", "retrievalK", "retrievalDistanceThreshold", "rerankCandidates", "rerankMinScore", "keywordWeight"]) {
+    for (const field of ["chunkSize", "chunkOverlap", "retrievalK", "retrievalDistanceThreshold", "rerankCandidates", "rerankMinScore", "keywordWeight", "neighbourWindow"]) {
         if (Number.isNaN(values[field])) errors.push(`${formatValidationFieldLabel(field)} must be a number.`);
     }
     return errors;
@@ -769,6 +808,9 @@ export function buildCollectionPayload(mode) {
         // Left untouched, a new collection takes the server default (the setting Hybrid search).
         if (elements.editHybridSearch?.dataset.touched === "1") payload.hybridSearch = values.hybridSearch;
         addIfNumber(payload, "keywordWeight", values.keywordWeight);
+        // Same for neighbouring passages: left untouched, the new collection takes the server default.
+        if (elements.editNeighbourPassages?.dataset.touched === "1") payload.neighbourPassages = values.neighbourPassages;
+        addIfNumber(payload, "neighbourWindow", values.neighbourWindow);
         addIfText(payload, "embeddingProvider", values.embeddingProvider);
         addIfText(payload, "embeddingModel", values.embeddingModel);
         if (selectedEmbeddingProvider() === "openai-compatible") addIfText(payload, "embeddingServiceId", values.embeddingServiceId);
@@ -808,6 +850,9 @@ export function buildCollectionPayload(mode) {
     // Hybrid search: a changed box is sent as it is; an emptied weight goes back to the default (null).
     if (values.hybridSearch !== initial.hybridSearch) payload.hybridSearch = values.hybridSearch;
     if (!Number.isNaN(values.keywordWeight) && values.keywordWeight !== initial.keywordWeight) payload.keywordWeight = values.keywordWeight ?? null;
+    // Neighbouring passages: same; an emptied window goes back to the default (null).
+    if (values.neighbourPassages !== initial.neighbourPassages) payload.neighbourPassages = values.neighbourPassages;
+    if (!Number.isNaN(values.neighbourWindow) && values.neighbourWindow !== initial.neighbourWindow) payload.neighbourWindow = values.neighbourWindow ?? null;
 
     return payload;
 }

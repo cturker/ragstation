@@ -1733,6 +1733,57 @@ describe("v1 admin and rag api endpoints", () => {
     assert.equal((await send("POST", "/v1/admin/collections", { displayName: "Hybrid Bad", embeddingProvider: "builtin", keywordWeight: 99 })).status, 400);
   });
 
+  it("neighbouring passages settings: create default, PATCH round trip, range, immediate", async () => {
+    const send = (method: string, path: string, body: unknown) => request(path, {
+      method,
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    const createResponse = await send("POST", "/v1/admin/collections", { displayName: "Neighbour Settings Collection", embeddingProvider: "builtin" });
+    const created = await createResponse.json() as any;
+    assert.equal(createResponse.status, 201);
+    const url = `/v1/admin/collections/${created.collection.id}`;
+
+    const fresh = (await (await request(url)).json() as any).collection;
+    // A create that names no neighbourPassages takes the setting, which is on by default.
+    assert.equal(fresh.neighbourPassages, true);
+    assert.equal(fresh.neighbourWindow, null);
+
+    const impact = await (await send("POST", `${url}/validate`, { neighbourPassages: false, neighbourWindow: 2 })).json() as any;
+    assert.equal(impact.impact.reindexRequired, false);
+    assert.deepEqual(impact.impact.immediateFields, ["neighbourPassages", "neighbourWindow"]);
+
+    const patched = await send("PATCH", url, { neighbourPassages: true, neighbourWindow: 2 });
+    const patchedBody = await patched.json() as any;
+    assert.equal(patched.status, 200);
+    assert.equal(patchedBody.collection.neighbourPassages, true);
+    assert.equal(patchedBody.collection.neighbourWindow, 2);
+
+    // Window null = the default (1); off keeps the window.
+    const windowNull = await (await send("PATCH", url, { neighbourWindow: null })).json() as any;
+    assert.equal(windowNull.collection.neighbourWindow, null);
+    const off = await (await send("PATCH", url, { neighbourPassages: false, neighbourWindow: 3 })).json() as any;
+    assert.equal(off.collection.neighbourPassages, false);
+    assert.equal(off.collection.neighbourWindow, 3);
+
+    for (const bad of [{ neighbourWindow: 0 }, { neighbourWindow: 4 }, { neighbourWindow: 1.5 }, { neighbourWindow: "2" }, { neighbourPassages: "yes" }]) {
+      const response = await send("PATCH", url, bad);
+      assert.equal(response.status, 400);
+      assert.equal(((await response.json()) as any).code, "INVALID_REQUEST_BODY");
+    }
+
+    // Never in the public collection view.
+    const publicBody = await (await request(`/v1/rag/collections/${created.collection.id}`, { headers: { "x-tenant-id": "default", "x-user-id": "local-dev" } })).json() as any;
+    assert.equal(publicBody.collection.neighbourPassages, undefined);
+
+    // Create with explicit values.
+    const explicit = await (await send("POST", "/v1/admin/collections", { displayName: "Neighbour Explicit", embeddingProvider: "builtin", neighbourPassages: false, neighbourWindow: 3 })).json() as any;
+    const explicitBody = (await (await request(`/v1/admin/collections/${explicit.collection.id}`)).json() as any).collection;
+    assert.equal(explicitBody.neighbourPassages, false);
+    assert.equal(explicitBody.neighbourWindow, 3);
+    assert.equal((await send("POST", "/v1/admin/collections", { displayName: "Neighbour Bad", embeddingProvider: "builtin", neighbourWindow: 9 })).status, 400);
+  });
+
   it("hybrid search: the retrieve and query handlers get the collection's hybrid settings and the keyword index", async () => {
     const send = (method: string, path: string, body: unknown) => request(path, {
       method,
@@ -1772,6 +1823,43 @@ describe("v1 admin and rag api endpoints", () => {
       await send("POST", `/v1/rag/collections/${id}/query`, { question: "q" });
       assert.deepEqual(answerCalls.at(-1)?.hybrid, { weight: null });
       assert.equal(answerCalls.at(-1)?.keywordIndex, keywordIndex);
+    } finally {
+      resolveReadableCollectionOverride = undefined;
+    }
+  });
+
+  it("neighbouring passages: both handlers get the collection's neighbours", async () => {
+    const send = (method: string, path: string, body: unknown) => request(path, {
+      method,
+      headers: { "content-type": "application/json", "x-tenant-id": "default", "x-user-id": "local-dev" },
+      body: JSON.stringify(body),
+    });
+    const created = await (await send("POST", "/v1/admin/collections", { displayName: "Neighbour Handler Collection", embeddingProvider: "builtin", neighbourPassages: false })).json() as any;
+    const id = created.collection.id as string;
+    const ctx = { tenantId: "default", userId: "local-dev", requestId: "neighbour-handler" };
+    const physical = "rag_default_neighbour_handler_v1";
+    await registry.updateCollection(ctx, id, {
+      status: "ready",
+      activePhysicalCollection: physical,
+      activeVersion: "v1",
+      activeEmbeddingProvider: "builtin",
+      activeEmbeddingModel: builtinEmbeddingModelIds()[0],
+    });
+    readablePhysicalCollections.set(physical, 3);
+    resolveReadableCollectionOverride = async (req, deps) => {
+      const collection = await deps.registry.getVisibleCollection(ctx, req.params.collectionId as string);
+      assert.ok(collection);
+      return collection;
+    };
+
+    try {
+      retrieveCalls.length = 0;
+      answerCalls.length = 0;
+      await send("PATCH", `/v1/admin/collections/${id}`, { neighbourPassages: true, neighbourWindow: 2 });
+      await send("POST", `/v1/rag/collections/${id}/retrieve`, { question: "q" });
+      assert.deepEqual(retrieveCalls.at(-1)?.neighbours, { window: 2 });
+      await send("POST", `/v1/rag/collections/${id}/query`, { question: "q" });
+      assert.deepEqual(answerCalls.at(-1)?.neighbours, { window: 2 });
     } finally {
       resolveReadableCollectionOverride = undefined;
     }
@@ -1851,6 +1939,7 @@ describe("v1 admin and rag api endpoints", () => {
       retrievalK: config.collectionDefaults.retrievalK,
       retrievalDistanceThreshold: config.collectionDefaults.retrievalDistanceThreshold,
       hybridSearch: true,
+      neighbourPassages: true,
     });
     // New collections use the built-in model unless they name an embedding service.
     assert.deepEqual(body.modelDefaults, {

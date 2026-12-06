@@ -49,7 +49,8 @@ Example response:
     "chunkOverlap": 200,
     "retrievalK": 5,
     "retrievalDistanceThreshold": 1.2,
-    "hybridSearch": true
+    "hybridSearch": true,
+    "neighbourPassages": true
   },
   "modelDefaults": {
     "embeddingProvider": "builtin",
@@ -108,6 +109,11 @@ Server facts a client needs to build its UI, so it never keeps its own copy of t
     "minKeywordWeight": 0.1,
     "maxKeywordWeight": 10
   },
+  "neighbourPassages": {
+    "defaultWindow": 1,
+    "minWindow": 1,
+    "maxWindow": 3
+  },
   "sourceFolders": { "configured": true },
   "builtinThreads": 6
 }
@@ -119,6 +125,7 @@ Server facts a client needs to build its UI, so it never keeps its own copy of t
 - `generation.note` states the limit of answer generation, for clients to show: the LLM runs outside RAGStation.
 - `reranking` gives the limits of `rerankCandidates`. The rerankers a collection can choose are in [`GET /v1/admin/models`](#get-v1adminmodels) (`rerankModels`), because they change while a client is open. See [Reranking](#reranking).
 - `hybridSearch` gives the limits of `keywordWeight`, for forms. See [Hybrid search](#hybrid-search).
+- `neighbourPassages` gives the limits of `neighbourWindow`, for forms. See [Neighbouring passages](#neighbouring-passages).
 - `sourceFolders.configured` is `true` when the machine setting `RAG_SOURCE_FOLDERS_DIR` is set (see [configuration](./configuration.md)): collections can then read a [server folder](#server-folders). A create form hides the folder choice when it is `false`.
 - `builtinThreads` is the built-in model's CPU threads (the effective number; a machine setting, `RAG_EMBEDDING_BUILTIN_THREADS`, see [configuration](./configuration.md)). The server-wide limits (queue wait, index jobs at once, requests per minute, ...) and the public API settings are in [`GET /v1/admin/settings`](#server-settings), not here.
 - `servicePresets` are starting points for `POST /v1/admin/embedding-services` and `POST /v1/admin/chat-services` (`kinds` says which fit). Their URLs assume the backend runs in Docker and the service on the same computer; outside Docker use `localhost`.
@@ -385,6 +392,7 @@ Optional:
 - `retrievalDistanceThreshold`
 - `rerankModel`, `rerankCandidates`, `rerankMinScore` (see [Reranking](#reranking))
 - `hybridSearch`, `keywordWeight` (see [Hybrid search](#hybrid-search))
+- `neighbourPassages`, `neighbourWindow` (see [Neighbouring passages](#neighbouring-passages))
 - `embeddingProvider`: `builtin` or `openai-compatible`
 - `embeddingServiceId`: `openai-compatible` only; the id of one of the tenant's embedding services
 - `embeddingModel`
@@ -427,6 +435,7 @@ Immediate fields:
 - `retrievalDistanceThreshold`
 - `rerankModel`, `rerankCandidates`, `rerankMinScore` (see [Reranking](#reranking); never touch the index)
 - `hybridSearch`, `keywordWeight` (see [Hybrid search](#hybrid-search); never touch the index)
+- `neighbourPassages`, `neighbourWindow` (see [Neighbouring passages](#neighbouring-passages); never touch the index)
 - `systemPrompt` (see [The system prompt of answers](#the-system-prompt-of-answers); it never touches the index)
 
 Reindex-bound fields:
@@ -441,7 +450,7 @@ Reindex-bound fields:
 
 If any reindex-bound field changes, the backend persists the configuration but expects a reindex before the indexed snapshot fully matches the desired settings.
 
-This classification applies to `PATCH` (update). On **create**, only `displayName`, `description`, the rerank fields (`rerankModel`, `rerankCandidates`, `rerankMinScore`) and the hybrid search fields (`hybridSearch`, `keywordWeight`) are treated as immediate; every other field (including `retrievalK`, `retrievalDistanceThreshold`, and `distanceMetric`) is reported under `impact.reindexFields`, because a new collection must be indexed before any indexed setting takes effect.
+This classification applies to `PATCH` (update). On **create**, only `displayName`, `description`, the rerank fields (`rerankModel`, `rerankCandidates`, `rerankMinScore`), the hybrid search fields (`hybridSearch`, `keywordWeight`) and the neighbouring passages fields (`neighbourPassages`, `neighbourWindow`) are treated as immediate; every other field (including `retrievalK`, `retrievalDistanceThreshold`, and `distanceMetric`) is reported under `impact.reindexFields`, because a new collection must be indexed before any indexed setting takes effect.
 
 ## Reranking
 
@@ -470,6 +479,18 @@ A collection can search by keywords as well as by meaning. Next to the vector se
 - Admin responses for a collection with an active index include `keywordIndex`: `"ready"` or `"missing"`, also while `hybridSearch` is `false`, so a form can tell whether switching it on works at once. A `missing` keyword index does not change `indexState`. An index without a keyword index (`missing`, for example one built before this version): searches then run on vectors only and the response says so (`keyword.applied: false`, `reason: keyword_index_missing`) until the next re-index. An incremental re-index builds it without embedding anything again, so it is cheap.
 - Switching hybrid search on or off, or changing `keywordWeight`, never needs a re-index; only a `missing` keyword index does. The keyword index is built for every index, also while hybrid search is off, so switching it on works at once. `keywordWeight` can be set while hybrid search is off; it is kept.
 - How a hybrid search runs, how words are matched and what the response carries: [user_api_endpoints.md](./user_api_endpoints.md#hybrid-search).
+
+## Neighbouring passages
+
+A collection can also return each passage found together with the chunks around it, in the same file, as context passages (the response gets `context`; `query` gives it to the chat model), because an answer often continues across a chunk boundary. It applies to `retrieve` and `query`: the passages found, their order and their scores never change. The terms (chunk, passage found, neighbouring chunks, context passage) are in [Terms](./user_api_endpoints.md#terms). Both fields are optional on create and `PATCH`, apply at once and never need a re-index:
+
+| Field | Meaning |
+| --- | --- |
+| `neighbourPassages` | `true` or `false`. Left out on create = the setting `neighbourPassages` (group *New collections*, **on** by default; also `GET /v1/admin/config/defaults` `collectionDefaults.neighbourPassages`). Collections that existed before neighbouring passages have `false` until it is switched on. |
+| `neighbourWindow` | 1-3 chunks on each side of a passage found; `null` = 1 (the default). Outside the range is `400 INVALID_REQUEST_BODY`. The limits are in `GET /v1/admin/server-info` `neighbourPassages`. |
+
+- Switching neighbouring passages on or off, or changing `neighbourWindow`, never needs a re-index. `neighbourWindow` can be set while they are off; it is kept.
+- How it works, how the context limit interacts with it and what the response carries: [user_api_endpoints.md](./user_api_endpoints.md#neighbouring-passages).
 
 ## Live Read Model vs Desired Model
 
@@ -717,6 +738,7 @@ Example response:
         "topDistance": 0.41,
         "rerank": { "model": "Horizon-Labs/multilingual-reranker-small", "applied": true, "candidates": 10 },
         "keyword": { "applied": true, "matches": 12 },
+        "neighbours": { "applied": true, "window": 1, "added": 3 },
         "answered": true,
         "chatServiceId": "chat_1",
         "chatModel": "llama3.1",
@@ -750,6 +772,7 @@ Notes:
 - `timings`, `k`, `retrievedCount`, `sourceCount`, `topDistance`, `topRerankScore`, `stream`.
 - `rerank`: `{ model, applied, reason, candidates, error? }`.
 - `keyword`: `{ applied, reason?, matches, error? }`, only for a collection with hybrid search (`error` with `reason: "failed"`).
+- `neighbours`: `{ applied, window, added }`, only for a retrieve or query of a collection with neighbouring passages on (`applied: false` when loading them failed).
 - `answered`: `true`, or `false` when the documents did not hold the answer. Such a row is `succeeded` with no `errorCode`: the request worked and nothing was made up. The client still got `422`; the code is in `noAnswerReason` (`NO_RELEVANT_CONTEXT` or `ANSWER_NOT_IN_RETRIEVED_CONTEXT`).
 - `chatServiceId`, `chatModel`, and `tokens` (`{ input, output, total }`) when the model's usage report gives them.
 - On a failure: `cause`, `stage` and `waitedMs`. The row's `message` is the error the client got (left out for `INTERNAL_ERROR`).
@@ -768,7 +791,7 @@ Notes:
 **Changes record values, never secrets.** Update rows say what changed and from what to what; lists, objects and secrets are never written as values:
 
 - `settings_update`: `details.changedSettings` (the keys) and `details.changes` (`{ key: { from, to } }`, effective values; a reset records the default; a value saved unchanged is not listed).
-- `collection_update`: `details.changedFields` and `details.changes` with from/to for the short fields (`displayName`, embedding provider, model and service, `distanceMetric`, `chunkSize`, `chunkOverlap`, `retrievalK`, `retrievalDistanceThreshold`, the rerank fields, `hybridSearch`, `keywordWeight`). `description` and `systemPrompt` are only listed as changed; no `sourceFolder` values.
+- `collection_update`: `details.changedFields` and `details.changes` with from/to for the short fields (`displayName`, embedding provider, model and service, `distanceMetric`, `chunkSize`, `chunkOverlap`, `retrievalK`, `retrievalDistanceThreshold`, the rerank fields, `hybridSearch`, `keywordWeight`, `neighbourPassages`, `neighbourWindow`). `description` and `systemPrompt` are only listed as changed; no `sourceFolder` values.
 - `embedding_service_update` and `chat_service_update`: `changedFields` and `changes` for `displayName`, `baseUrl` (without user, password, query or fragment) and `maxParallelRequests`. The API key is only listed as `changed` or `removed`.
 - `chat_settings_update`: `changedFields` and from/to of `{ serviceId, model }`. `chat_system_prompt_update`: only that it changed.
 

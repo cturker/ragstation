@@ -239,6 +239,24 @@ describe("settings API (GET/PUT /v1/admin/settings)", () => {
     assert.equal(runtimeConfig.collectionDefaults.hybridSearch, true);
   });
 
+  it("neighbourPassages is on by default, in New collections, and a change reaches the create defaults at once", async () => {
+    assert.equal(SETTING_DEFAULTS.neighbourPassages, true);
+    const definition = SETTING_DEFINITIONS.find((entry) => entry.key === "neighbourPassages");
+    assert.deepEqual([definition?.group, definition?.type, definition?.label], ["collections", "boolean", "Neighbouring passages"]);
+    await start();
+    const admin = await login("admin");
+    const read = await call("GET", "/v1/admin/settings", undefined, { cookie: admin });
+    assert.ok(read.body.groups.find((group: any) => group.id === "collections").settings.some((entry: any) => entry.key === "neighbourPassages"));
+    assert.equal((await call("GET", "/v1/admin/config/defaults", undefined, { cookie: admin })).body.collectionDefaults.neighbourPassages, true);
+
+    await put(admin, { neighbourPassages: false });
+    assert.equal(runtimeConfig.collectionDefaults.neighbourPassages, false);
+    assert.equal((await call("GET", "/v1/admin/config/defaults", undefined, { cookie: admin })).body.collectionDefaults.neighbourPassages, false);
+    assert.equal((await put(admin, { neighbourPassages: "yes" })).status, 400);
+    await put(admin, { neighbourPassages: null });
+    assert.equal(runtimeConfig.collectionDefaults.neighbourPassages, true);
+  });
+
   it("checkForUpdates is on by default, in Housekeeping, and server-info.release follows it at once", async () => {
     await start();
     const admin = await login("admin");
