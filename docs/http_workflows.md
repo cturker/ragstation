@@ -294,7 +294,7 @@ A `retrieve` response of this collection then carries `keyword`, for example `{"
 
 ### Widen or switch off neighbouring passages
 
-Neighbouring passages give the chat model the passages around each one found, in the same file; only `query` uses them. New collections have them on already with 1 passage on each side; this step widens the window or switches them off. It applies at once, with no re-index. `neighbourWindow` `null` means 1.
+Neighbouring passages return each passage found together with the passages around it, in the same file (`context`); both `retrieve` and `query` use them, and `query` gives them to the chat model. New collections have them on already with 1 passage on each side; this step widens the window or switches them off. It applies at once, with no re-index. `neighbourWindow` `null` means 1.
 
 ```powershell
 $PATCH_PATH = "/v1/admin/collections/$COLLECTION_ID"
@@ -304,7 +304,7 @@ Send-Json PATCH "$BASE_URL$PATCH_PATH" `
   -SignedIn -Token $ACTION_TOKEN
 ```
 
-A `query` response of this collection then carries `neighbours`, for example `{"applied":true,"window":2,"added":4}`. With `neighbourPassages = $false` (same PATCH shape) the answers no longer get them. All fields: [Neighbouring passages](./user_api_endpoints.md#neighbouring-passages) and [collection fields](./admin_api_endpoints.md#neighbouring-passages).
+A `retrieve` or `query` response of this collection then carries `context` and `neighbours`, for example `{"applied":true,"window":2,"added":4}`. With `neighbourPassages = $false` (same PATCH shape) the answers no longer get them. All fields: [Neighbouring passages](./user_api_endpoints.md#neighbouring-passages) and [collection fields](./admin_api_endpoints.md#neighbouring-passages).
 
 ### Inspect physical collection lifecycle visibility
 

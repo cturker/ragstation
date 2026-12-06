@@ -85,14 +85,22 @@ function blockOf(run: Entry[]): { block: RagSource; rank: number } {
  * Neighbours are added nearest first (distance 1 for every found passage, then distance 2, ...), the one before
  * then the one after, only next to a chunk already in, and only while `remainingChars` allows (null = no limit).
  * Consecutive chunks of a file become one block, joined without their overlap; blocks keep the order of their best
- * found passage. `added` counts the neighbours added.
+ * found passage. `added` counts the neighbours added. `ranges` is aligned with `found`: the chunkIndex range of
+ * the block that holds each found passage when that block covers more than the passage itself, else null.
+ * `blockRanges` is aligned with `blocks`: the first and last chunkIndex of each block (also a block of one
+ * passage), null for a found passage without a chunk index.
  */
 export function buildNeighbourContext(input: {
   found: RagSource[];
   neighbours: RagSource[];
   window: number;
   remainingChars: number | null;
-}): { blocks: RagSource[]; added: number } {
+}): {
+  blocks: RagSource[];
+  added: number;
+  ranges: Array<{ start: number; end: number } | null>;
+  blockRanges: Array<{ start: number; end: number } | null>;
+} {
   const candidates = new Map<string, IndexedSource>();
   for (const neighbour of input.neighbours) {
     if (isIndexed(neighbour)) candidates.set(keyOf(neighbour.sourcePath, neighbour.chunkIndex), neighbour);
@@ -131,20 +139,35 @@ export function buildNeighbourContext(input: {
     if (list) list.push(entry);
     else byFile.set(entry.source.sourcePath, [entry]);
   }
-  const blocks = [...unindexed];
+  type BlockRange = { start: number; end: number } | null;
+  const blocks: Array<{ block: RagSource; rank: number; range: BlockRange }> = unindexed.map((entry) => ({ ...entry, range: null }));
+  const ranges: BlockRange[] = input.found.map(() => null);
+  const closeRun = (run: Entry[]) => {
+    const range = { start: run[0]!.source.chunkIndex, end: run[run.length - 1]!.source.chunkIndex };
+    blocks.push({ ...blockOf(run), range });
+    if (run.length < 2) return;
+    for (const entry of run) {
+      if (entry.rank !== null) ranges[entry.rank] = range;
+    }
+  };
   for (const list of byFile.values()) {
     list.sort((left, right) => left.source.chunkIndex - right.source.chunkIndex);
     let run: Entry[] = [];
     for (const entry of list) {
       const previous = run[run.length - 1];
       if (previous && entry.source.chunkIndex !== previous.source.chunkIndex + 1) {
-        blocks.push(blockOf(run));
+        closeRun(run);
         run = [];
       }
       run.push(entry);
     }
-    if (run.length > 0) blocks.push(blockOf(run));
+    if (run.length > 0) closeRun(run);
   }
   blocks.sort((left, right) => left.rank - right.rank);
-  return { blocks: blocks.map((entry) => entry.block), added };
+  return {
+    blocks: blocks.map((entry) => entry.block),
+    added,
+    ranges,
+    blockRanges: blocks.map((entry) => entry.range),
+  };
 }

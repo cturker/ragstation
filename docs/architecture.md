@@ -491,7 +491,7 @@ Implementation in the repo:
 - Retrieval is done over the Chroma vector store in [src/rag.ts](../src/rag.ts).
 - The `createVectorStore({ collectionName, runtimeConfig, embeddingProvider, embeddingModel })` function creates the Chroma client through LangChain.
 - The retrieval step is a similarity search, optionally merged with a keyword search ([hybrid search](#hybrid-search)), with an optional rerank of its top passages.
-- `/query` optionally adds the chunks around each passage found, in the same file, to the context the chat model gets ([neighbouring passages](#neighbouring-passages)); the search itself and `retrieve` do not change.
+- `/retrieve` and `/query` optionally add the chunks around each passage found, in the same file, as `context` (what the chat model gets in `/query`; [neighbouring passages](#neighbouring-passages)); the search itself and `sources` do not change.
 
 What this means:
 
@@ -516,10 +516,10 @@ Hybrid search is a switch per collection, **on for new collections** (the settin
 
 #### Neighbouring passages
 
-Neighbouring passages is a switch per collection, **on for new collections** (the setting `neighbourPassages`; existing collections keep `false`): when `/query` builds its context, the chunks just before and after each passage found, in the same file, are given to the chat model too, because an answer often continues across a chunk boundary. The fields and the behaviour are in [Neighbouring passages](./user_api_endpoints.md#neighbouring-passages) (search) and [Neighbouring passages](./admin_api_endpoints.md#neighbouring-passages) (collection fields); this section gives the reasons for the design.
+Neighbouring passages is a switch per collection, **on for new collections** (the setting `neighbourPassages`; existing collections keep `false`): when `/retrieve` or `/query` builds its result, the chunks just before and after each passage found, in the same file, are returned too (`context`; `/query` gives it to the chat model), because an answer often continues across a chunk boundary. The fields and the behaviour are in [Neighbouring passages](./user_api_endpoints.md#neighbouring-passages) (search) and [Neighbouring passages](./admin_api_endpoints.md#neighbouring-passages) (collection fields); this section gives the reasons for the design.
 
 - **The neighbours are found by `chunkIndex`, not by id.** Every chunk stores its `chunkIndex`, unique within a physical collection, and one file's chunks are one unbroken range, so the neighbours are one Chroma `get` with a `{ chunkIndex: { $in: [...] } }` filter ([src/neighbours.ts](../src/neighbours.ts)). Ids cannot be used: they contain the `documentId`, which changes on every index.
-- **Query only.** Search quality is measured by hit@k and the neighbours do not change it: they would change what the model sees, not what the search finds. `retrieve` and `sources` are untouched, so an app that brings its own chat model is unaffected.
+- **Retrieve too, with `context` beside `sources`.** Search quality is measured by hit@k and the neighbours do not change it: `sources` (the passages found, their order and count) stay the citations. But apps that call `retrieve` feed their own LLM and have the same chunk-boundary problem, so `retrieve` also returns `context`, the passages merged with their neighbours; `context` is what to give a model, and `query` gives its chat model the same thing.
 - **The passages found keep priority.** With the setting `maxContextTokens`, neighbours are added only while the budget allows, nearest first and best passage first; without it every neighbour is added (with k 5 and window 1, at most 15 chunks).
 - **Existing collections stay off.** An update must not silently change their answers, so the column defaults to off like `hybridSearch`.
 - **A failed load never fails the answer.** The answer is generated from the passages found and the response says `neighbours.applied: false` with `reason: "fetch_failed"` (logged), the same fallback rule as the reranker and the keyword search.
@@ -650,11 +650,11 @@ When a client calls `POST /v1/rag/collections/:collectionId/query`, this chain o
 11. `assertChromaCollectionReadable`, the question embedding (`embedQuery`) and `similaritySearchVectorWithScore(queryVector, k)` run under timeout/abort protection. Embedding errors are classified as `EMBEDDING_PROVIDER_NOT_CONFIGURED` / `EMBEDDING_PROVIDER_UNREACHABLE` / `EMBEDDING_PROVIDER_ERROR` / `EMBEDDING_DIMENSION_MISMATCH`. When the collection has hybrid search, the keyword search runs here too and the two rankings are merged before the next step ([how](#hybrid-search)).
 12. The chunks are sorted by the `distanceScore` field (with hybrid search: in fused order) and the ones above the collection threshold are removed.
 13. If no chunk is left, a `422 NO_RELEVANT_CONTEXT` error is returned.
-14. When the collection has neighbouring passages on, the chunks around each chunk kept are loaded from the vector store and joined into the context, nearest first, while the budget allows ([how](#neighbouring-passages)); `sources` in the response stays the chunks found.
+14. When the collection has neighbouring passages on, the chunks around each chunk kept are loaded from the vector store and joined into the context, nearest first, while the budget allows ([how](#neighbouring-passages)); `sources` in the response stays the chunks found and `context` carries the joined passages. `/retrieve` does the same after its own step 12.
 15. The chunks are joined in the prompt (if the `maxContextTokens` setting is filled, as many as fit this budget).
 16. The question + system prompt are given to the tenant's chat LLM through `ChatOpenAICompletions`; if the chat service's `maxParallelRequests` limit is exceeded, the request waits in RAGStation's queue.
 17. The model answer is received and an empty answer / the no-answer signal is validated by the backend.
-18. If successful, the JSON answer `{ answer, distanceScoreThreshold, thresholdLeftOut, nearestLeftOutDistance?, sources, neighbours?, collectionId, collectionDisplayName, activeVersion, chatModel, chatServiceId, embeddingProvider, embeddingModel, timings }` is returned; if not, a typed error is produced (chat API errors `CHAT_PROVIDER_UNREACHABLE` / `CHAT_PROVIDER_ERROR`).
+18. If successful, the JSON answer `{ answer, distanceScoreThreshold, thresholdLeftOut, nearestLeftOutDistance?, sources, context?, neighbours?, collectionId, collectionDisplayName, activeVersion, chatModel, chatServiceId, embeddingProvider, embeddingModel, timings }` is returned; if not, a typed error is produced (chat API errors `CHAT_PROVIDER_UNREACHABLE` / `CHAT_PROVIDER_ERROR`).
 
 In this flow the job of the backend is to set up a context contract between retrieval and the LLM.
 

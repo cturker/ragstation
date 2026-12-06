@@ -122,6 +122,14 @@ export function describeSourceLocation(source) {
     return parts.join(", ");
 }
 
+/** The chunk number; with neighbouring passages also the chunk range of the context passage that holds it: "180 · sent with 179–181". */
+export function describeChunk(source) {
+    if (Number.isFinite(source.contextChunkStart) && Number.isFinite(source.contextChunkEnd)) {
+        return `${source.chunkIndex} · sent with ${source.contextChunkStart}–${source.contextChunkEnd}`;
+    }
+    return source.chunkIndex;
+}
+
 export function renderSourceFields(source, index) {
     const details = createEl("details", "rounded-lg border border-slate-200 bg-white p-3");
     if (index === 0) details.open = true;
@@ -138,7 +146,7 @@ export function renderSourceFields(source, index) {
         ["Source path", source.sourcePath],
         ["Source type", source.sourceType],
         ["Location", location],
-        ["Chunk", source.chunkIndex],
+        ["Chunk", describeChunk(source)],
         ["Distance", formatMetric(source.distanceScore)],
         ["Keyword rank", source.keywordRank],
         ["Rerank score", formatMetric(source.rerankScore)],
@@ -165,6 +173,44 @@ export function renderSourceList(parent, sources) {
     parent.appendChild(wrapper);
 }
 
+/** "chunks 179–181", "chunk 180" or "" from a context passage's chunkStart / chunkEnd. */
+function describeChunkRange(passage) {
+    if (!Number.isFinite(passage.chunkStart) || !Number.isFinite(passage.chunkEnd)) return "";
+    return passage.chunkStart === passage.chunkEnd
+        ? `chunk ${passage.chunkStart}`
+        : `chunks ${passage.chunkStart}–${passage.chunkEnd}`;
+}
+
+/** One passage of the response's `context` (a found passage with its neighbours) as a collapsed card. */
+export function renderContextPassage(passage, index) {
+    const details = createEl("details", "rounded-lg border border-slate-200 bg-white p-3");
+    const location = describeSourceLocation(passage);
+    const place = [passage.sourcePath || passage.documentId || `Passage ${index + 1}`, location].filter(Boolean).join(" / ");
+    const range = describeChunkRange(passage);
+    details.appendChild(createEl("summary", "cursor-pointer break-all-words text-sm font-semibold text-slate-700", range ? `${place} · ${range}` : place));
+    if (passage.content) {
+        details.appendChild(createEl("div", "mt-3 whitespace-pre-wrap break-all-words rounded bg-slate-50 p-3 text-xs leading-relaxed text-slate-600", passage.content));
+    }
+    return details;
+}
+
+/**
+ * The response's `context` (only when the collection has neighbouring passages and they were applied): in Retrieve the
+ * passages found with their neighbours, in Query exactly what the chat model got. Nothing is added otherwise.
+ */
+export function renderContextSection(parent, data, title) {
+    const passages = Array.isArray(data?.context) ? data.context : [];
+    if (passages.length === 0) return;
+    const chunks = passages.reduce((sum, passage) => (
+        Number.isFinite(passage.chunkStart) && Number.isFinite(passage.chunkEnd) ? sum + passage.chunkEnd - passage.chunkStart + 1 : sum
+    ), 0);
+    const section = createEl("div", "space-y-3");
+    section.appendChild(createEl("h4", "text-sm font-bold text-slate-800", title));
+    section.appendChild(createEl("p", "text-xs text-slate-500", `${passages.length} ${passages.length === 1 ? "passage" : "passages"}, ${chunks} ${chunks === 1 ? "chunk" : "chunks"}`));
+    passages.forEach((passage, index) => section.appendChild(renderContextPassage(passage, index)));
+    parent.appendChild(section);
+}
+
 // Passages the distance threshold removed: "0", "N (nearest X)", or "-" when the server did not report it.
 function formatLeftOut(data) {
     const count = data?.thresholdLeftOut;
@@ -189,6 +235,7 @@ export function renderRetrieveResult(data) {
     appendTimings(meta, data);
     container.appendChild(meta);
     renderSourceList(container, data?.sources);
+    renderContextSection(container, data, "Passages with their neighbours");
     appendJsonDetails(container, "Technical details (JSON)", data);
     elements.pgResult.appendChild(container);
 }
@@ -212,6 +259,7 @@ export function renderQueryResult(data) {
     appendTimings(meta, data);
     container.appendChild(meta);
     renderSourceList(container, data?.sources);
+    renderContextSection(container, data, "Context sent to the model");
     appendJsonDetails(container, "Technical details (JSON)", data);
     elements.pgResult.appendChild(container);
 }

@@ -59,7 +59,7 @@ API: `GET /v1/admin/settings` and `PUT /v1/admin/settings`, see [admin_api_endpo
 | New collections | Passages per search (`retrievalK`) | 5 | 1 to 50 |
 | New collections | Distance threshold (`retrievalDistanceThreshold`) | 1.2 | 0 to 10; passages farther than this are left out |
 | New collections | Hybrid search (`hybridSearch`) | **on** | On: a new collection that names no `hybridSearch` also searches by keywords and merges the result with the vector search ([how](./user_api_endpoints.md#hybrid-search)). Applies at once, never needs a re-index |
-| New collections | Neighbouring passages (`neighbourPassages`) | **on** | On: a new collection that names no `neighbourPassages` also gives the chat model the passages around each one found, in the same file (answers only; search results do not change) ([how](./user_api_endpoints.md#neighbouring-passages)). Applies at once, never needs a re-index |
+| New collections | Neighbouring passages (`neighbourPassages`) | **on** | On: a new collection that names no `neighbourPassages` also returns each passage found with the passages just before and after it, in the same file, for search (Retrieve) and answers (Query; the chat model gets them) (found passages and their order do not change) ([how](./user_api_endpoints.md#neighbouring-passages)). Applies at once, never needs a re-index |
 | New collections | Distance metric (`distanceMetric`) | `l2` | `l2`, `cosine` or `ip`; fixed for a collection's index |
 | Answers | Temperature (`temperature`) | empty | 0 to 2; empty = the model's default |
 | Answers | Longest answer (`maxTokens`) | empty | 1 to 1000000; empty = the model's default |

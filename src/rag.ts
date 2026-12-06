@@ -63,6 +63,12 @@ export type RagSource = SourceLocation & {
   rerankScore?: number;
   /** 1 = best keyword match; only when the collection has hybrid search and the keyword search found this passage. */
   keywordRank?: number;
+  /**
+   * With neighbouring passages only: the chunkIndex range of the context passage (see ContextPassage) that holds
+   * this one (its neighbours, or found passages next to it, joined to it). Absent when it stands alone.
+   */
+  contextChunkStart?: number;
+  contextChunkEnd?: number;
   content: string;
 };
 
@@ -130,13 +136,13 @@ export type RetrievalTimings = {
   keywordSearchMs?: number;
   /** Only when the collection has a reranker: waiting for it and scoring. */
   rerankMs?: number;
+  /** Loading the neighbouring passages (only when the collection has them on). */
+  neighboursMs?: number;
   totalMs: number;
 };
 
 /** Retrieval timings plus the answer generation (query only). */
 export type QueryTimings = RetrievalTimings & {
-  /** Loading the neighbouring passages (query only, only when the collection has them on). */
-  neighboursMs?: number;
   /** Waiting for a free chat LLM slot. */
   generationQueueMs: number;
   generationMs: number;
@@ -192,10 +198,106 @@ export type KeywordChunkFetcher = typeof queryChunksByIds;
 
 /** Loads chunks by chunkIndex (tests inject a fake); defaults to Chroma (getChunksByIndexes). */
 export type NeighbourChunkFetcher = typeof getChunksByIndexes;
-/** The collection's neighbouring passages (query only); window null = NEIGHBOUR_WINDOW_DEFAULT. */
+/** The collection's neighbouring passages; window null = NEIGHBOUR_WINDOW_DEFAULT. */
 export type NeighbourSettings = { window: number | null };
 /** What the neighbouring passages did; only when the collection has them on. */
 export type NeighbourInfo = { applied: boolean; window: number; added: number; reason?: "fetch_failed" };
+
+/**
+ * One passage of the context with neighbours: a found passage together with the passages just before and after it
+ * in the same file (a run of consecutive chunks, joined without their overlap). chunkStart/chunkEnd are the first
+ * and last chunkIndex of the run; absent for a source without a chunk index.
+ */
+export type ContextPassage = SourceLocation & {
+  sourcePath?: string;
+  sourceType?: string;
+  documentId?: string;
+  chunkStart?: number;
+  chunkEnd?: number;
+  content: string;
+};
+
+/** What addNeighbouringPassages made of the sources found. */
+export type NeighbouringPassages = {
+  /** What the chat model reads: the context passages (the found sources when nothing was added). */
+  contextSources: RagSource[];
+  /** The found sources, each with the chunk range of the context passage that holds it. */
+  responseSources: RagSource[];
+  /** Only when applied. */
+  context: ContextPassage[] | undefined;
+  info: NeighbourInfo;
+  ms: number;
+};
+
+/**
+ * Loads the chunks around each source found (same file, chunkIndex within the window) and merges each run of
+ * consecutive chunks into one passage. A failed load never fails the request (info.reason fetch_failed, sources
+ * unchanged); only the client's own abort is rethrown. remainingChars null = no limit (retrieve has no answer budget).
+ */
+export async function addNeighbouringPassages(input: {
+  sources: RagSource[];
+  window: number | null;
+  collectionName: string;
+  runtimeConfig: ResolvedConfig;
+  remainingChars: number | null;
+  fetchChunks?: NeighbourChunkFetcher;
+  signal?: AbortSignal;
+  /** For the log line only. */
+  requestId?: string;
+}): Promise<NeighbouringPassages> {
+  const { sources, runtimeConfig } = input;
+  const window = input.window ?? NEIGHBOUR_WINDOW_DEFAULT;
+  const startedAt = Date.now();
+  try {
+    const fetchChunks = input.fetchChunks ?? getChunksByIndexes;
+    const fetched = await fetchChunks({
+      collectionName: input.collectionName,
+      chunkIndexes: neighbourChunkIndexes(sources, window),
+      runtimeConfig,
+      timeoutMs: runtimeConfig.ragTimeoutMs,
+      signal: input.signal,
+    });
+    const built = buildNeighbourContext({
+      found: sources,
+      neighbours: fetched.map((doc) => chunkToSource(doc, runtimeConfig)),
+      window,
+      remainingChars: input.remainingChars,
+    });
+    // Each found passage shows which chunks of its file are in the context with it.
+    const responseSources = sources.map((source, index) => {
+      const range = built.ranges[index];
+      return range ? { ...source, contextChunkStart: range.start, contextChunkEnd: range.end } : source;
+    });
+    const context = built.blocks.map((block, index): ContextPassage => {
+      const range = built.blockRanges[index];
+      return {
+        ...(block.sourcePath !== undefined ? { sourcePath: block.sourcePath } : {}),
+        ...(block.sourceType !== undefined ? { sourceType: block.sourceType } : {}),
+        ...(block.documentId !== undefined ? { documentId: block.documentId } : {}),
+        ...(range ? { chunkStart: range.start, chunkEnd: range.end } : {}),
+        ...sourceLocation({ ...block }),
+        content: block.content,
+      };
+    });
+    return {
+      contextSources: built.blocks,
+      responseSources,
+      context,
+      info: { applied: true, window, added: built.added },
+      ms: Date.now() - startedAt,
+    };
+  } catch (error) {
+    if (input.signal?.aborted) throw error;
+    logStep(`neighbouring passages not added: ${errorMessage(error)}; reqId=${input.requestId || "-"}`);
+    return {
+      contextSources: sources,
+      responseSources: sources,
+      context: undefined,
+      info: { applied: false, window, added: 0, reason: "fetch_failed" },
+      ms: Date.now() - startedAt,
+    };
+  }
+}
 
 export type RetrievalResult = {
   distanceScoreThreshold: number;
@@ -212,6 +314,10 @@ export type RetrievalResult = {
   rerank?: RerankInfo;
   /** Only when the collection has hybrid search. */
   keyword?: KeywordInfo;
+  /** Only when the collection has neighbouring passages on. */
+  neighbours?: NeighbourInfo;
+  /** Only when neighbouring passages were applied: the found passages with their neighbours (see ContextPassage). */
+  context?: ContextPassage[];
   /** Always set by retrieveSources (optional only so test doubles can leave it out). */
   timings?: RetrievalTimings;
 };
@@ -834,6 +940,9 @@ export async function retrieveSources(
     keywordIndex?: KeywordIndex;
     /** Loads the keyword hits the vector search did not return (tests inject a fake); defaults to Chroma. */
     fetchKeywordChunks?: KeywordChunkFetcher;
+    /** The collection's neighbouring passages and the chunk loader (tests inject a fake); absent = none. */
+    neighbours?: NeighbourSettings;
+    fetchNeighbourChunks?: NeighbourChunkFetcher;
   },
 ): Promise<RetrievalResult & { timings: RetrievalTimings }> {
   const runtimeConfig = options.runtimeConfig;
@@ -1086,6 +1195,38 @@ export async function retrieveSources(
       }
     }
 
+    const rerankFinishedAt = Date.now();
+
+    // Neighbouring passages: the chunks around each passage found, in the same file. `sources` stays the passages
+    // found (each with its context range); `context` holds the merged passages. A failed load never fails the search.
+    let neighbourInfo: NeighbourInfo | undefined;
+    let neighbourContext: ContextPassage[] | undefined;
+    let neighboursMs: number | undefined;
+    if (options.neighbours && sources.length > 0) {
+      try {
+        const added = await addNeighbouringPassages({
+          sources,
+          window: options.neighbours.window,
+          collectionName: options.collectionName,
+          runtimeConfig,
+          remainingChars: null,
+          fetchChunks: options.fetchNeighbourChunks,
+          signal: options.abortSignal,
+          requestId: options.context?.requestId,
+        });
+        sources = added.responseSources;
+        neighbourInfo = added.info;
+        neighbourContext = added.context;
+        neighboursMs = added.ms;
+      } catch {
+        // Only the client's own abort is rethrown by addNeighbouringPassages.
+        throw interruptedError("Neighbouring passages", "client_closed", runtimeConfig.ragTimeoutMs, embeddingDetails);
+      }
+      if (options.audit) {
+        options.audit.neighbours = { applied: neighbourInfo.applied, window: neighbourInfo.window, added: neighbourInfo.added };
+      }
+    }
+
     const finishedAt = Date.now();
     const retrievalMs = finishedAt - retrievalStartedAt;
     const totalMs = finishedAt - startedAt;
@@ -1094,7 +1235,8 @@ export async function retrieveSources(
       embeddingMs: embeddingFinishedAt - embeddingBeganAt,
       searchMs: (searchFinishedAt - searchStartedAt) - (keywordSearchMs ?? 0),
       ...(keywordSearchMs !== undefined ? { keywordSearchMs } : {}),
-      ...(options.rerank ? { rerankMs: finishedAt - searchFinishedAt } : {}),
+      ...(options.rerank ? { rerankMs: rerankFinishedAt - searchFinishedAt } : {}),
+      ...(neighboursMs !== undefined ? { neighboursMs } : {}),
       totalMs,
     };
 
@@ -1115,6 +1257,8 @@ export async function retrieveSources(
       sources,
       ...(rerank ? { rerank } : {}),
       ...(keyword ? { keyword } : {}),
+      ...(neighbourInfo ? { neighbours: neighbourInfo } : {}),
+      ...(neighbourContext ? { context: neighbourContext } : {}),
       timings,
     };
   } catch (error) {
@@ -1173,6 +1317,8 @@ export async function answerQuestion(question: string, options: {
   keyword?: KeywordInfo;
   /** Only when the collection has neighbouring passages on. */
   neighbours?: NeighbourInfo;
+  /** Only when neighbouring passages were applied: exactly the passages the chat model read. */
+  context?: ContextPassage[];
   /** Always set by answerQuestion (optional only so test doubles can leave it out). */
   timings?: QueryTimings;
 }> {
@@ -1274,47 +1420,44 @@ export async function answerQuestion(question: string, options: {
     `retrieval finished; retrievedSources=${retrievedSources.length}; generationSources=${sources.length}; elapsedMs=${Date.now() - startedAt}`,
   );
 
-  // Neighbouring passages (query only): the chunks around each passage found, in the same file, go into the
-  // context too; `sources` in the response stays the passages found. A failed load never fails the answer.
+  // Neighbouring passages: the chunks around each passage found, in the same file, go into the context too;
+  // `sources` in the response stays the passages found. A failed load never fails the answer.
   let contextSources = sources;
+  let responseSources = sources;
   let neighbourInfo: NeighbourInfo | undefined;
+  let neighbourContext: ContextPassage[] | undefined;
   let neighboursMs: number | undefined;
   if (options.neighbours) {
-    const window = options.neighbours.window ?? NEIGHBOUR_WINDOW_DEFAULT;
-    const neighboursStartedAt = Date.now();
+    const budget = estimateGenerationContextCharBudget(runtimeConfig, instructions.length);
+    const used = sources.reduce((sum, source) => sum + formatContext([source]).length + 6, 0);
     try {
-      const fetchChunks = options.fetchNeighbourChunks ?? getChunksByIndexes;
-      const fetched = await fetchChunks({
+      const added = await addNeighbouringPassages({
+        sources,
+        window: options.neighbours.window,
         collectionName: options.collectionName,
-        chunkIndexes: neighbourChunkIndexes(sources, window),
         runtimeConfig,
-        timeoutMs: runtimeConfig.ragTimeoutMs,
-        signal: options.abortSignal,
-      });
-      const budget = estimateGenerationContextCharBudget(runtimeConfig, instructions.length);
-      const used = sources.reduce((sum, source) => sum + formatContext([source]).length + 6, 0);
-      const built = buildNeighbourContext({
-        found: sources,
-        neighbours: fetched.map((doc) => chunkToSource(doc, runtimeConfig)),
-        window,
         remainingChars: budget === null ? null : Math.max(0, budget - used),
+        fetchChunks: options.fetchNeighbourChunks,
+        signal: options.abortSignal,
+        requestId: options.context?.requestId,
       });
-      contextSources = built.blocks;
-      neighbourInfo = { applied: true, window, added: built.added };
-    } catch (error) {
-      if (options.abortSignal?.aborted) {
-        const interrupted = interruptedError("Neighbouring passages", "client_closed", runtimeConfig.ragTimeoutMs, {
-          embeddingModel: settings.embeddingModel,
-          chatModel: settings.chatModel,
-        });
-        auditQueryFailure(interrupted);
-        throw interrupted;
-      }
-      logStep(`neighbouring passages not added: ${errorMessage(error)}; reqId=${options.context?.requestId || "-"}`);
-      neighbourInfo = { applied: false, window, added: 0, reason: "fetch_failed" };
+      contextSources = added.contextSources;
+      responseSources = added.responseSources;
+      neighbourInfo = added.info;
+      neighbourContext = added.context;
+      neighboursMs = added.ms;
+    } catch {
+      // Only the client's own abort is rethrown by addNeighbouringPassages.
+      const interrupted = interruptedError("Neighbouring passages", "client_closed", runtimeConfig.ragTimeoutMs, {
+        embeddingModel: settings.embeddingModel,
+        chatModel: settings.chatModel,
+      });
+      auditQueryFailure(interrupted);
+      throw interrupted;
     }
-    neighboursMs = Date.now() - neighboursStartedAt;
-    if (options.audit) options.audit.neighbours = { applied: neighbourInfo.applied, window, added: neighbourInfo.added };
+    if (options.audit) {
+      options.audit.neighbours = { applied: neighbourInfo.applied, window: neighbourInfo.window, added: neighbourInfo.added };
+    }
   }
 
   const systemPrompt = buildSystemPrompt(contextSources, instructions);
@@ -1462,10 +1605,11 @@ export async function answerQuestion(question: string, options: {
       chatServiceId: chatTarget.connection.serviceId,
       distanceScoreThreshold: retrieval.distanceScoreThreshold,
       ...leftOutFields,
-      sources,
+      sources: responseSources,
       ...(retrieval.rerank ? { rerank: retrieval.rerank } : {}),
       ...(retrieval.keyword ? { keyword: retrieval.keyword } : {}),
       ...(neighbourInfo ? { neighbours: neighbourInfo } : {}),
+      ...(neighbourContext ? { context: neighbourContext } : {}),
       timings,
     };
   } catch (error) {

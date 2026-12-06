@@ -134,7 +134,7 @@ export const SETTING_DEFINITIONS: readonly SettingDefinition[] = [
   {
     key: "neighbourPassages", group: "collections", type: "boolean",
     label: "Neighbouring passages",
-    description: "On: a new collection that does not choose also gives the chat model the passages just before and after each passage found, in the same file. Answers (Query) only; search results do not change. Applies at once, never needs a re-index.",
+    description: "On: a new collection that does not choose also returns, for search (Retrieve) and answers (Query), each passage found together with the passages just before and after it in the same file; Query gives these to the chat model. The passages found and their order do not change. Applies at once, never needs a re-index.",
     schema: z.boolean(),
   },
   {

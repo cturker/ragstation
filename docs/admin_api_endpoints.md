@@ -482,7 +482,7 @@ A collection can search by keywords as well as by meaning. Next to the vector se
 
 ## Neighbouring passages
 
-A collection can also give the chat model the passages around each passage found, in the same file, because an answer often continues across a chunk boundary. It changes `query` only: the search ranking, `retrieve` and `sources` never change. Both fields are optional on create and `PATCH`, apply at once and never need a re-index:
+A collection can also return each passage found together with the passages around it, in the same file, because an answer often continues across a chunk boundary. It applies to `retrieve` and `query` (the response gets `context`; `query` gives it to the chat model): the search ranking and `sources` never change. Both fields are optional on create and `PATCH`, apply at once and never need a re-index:
 
 | Field | Meaning |
 | --- | --- |
@@ -772,7 +772,7 @@ Notes:
 - `timings`, `k`, `retrievedCount`, `sourceCount`, `topDistance`, `topRerankScore`, `stream`.
 - `rerank`: `{ model, applied, reason, candidates, error? }`.
 - `keyword`: `{ applied, reason?, matches, error? }`, only for a collection with hybrid search (`error` with `reason: "failed"`).
-- `neighbours`: `{ applied, window, added }`, only for a query of a collection with neighbouring passages on (`applied: false` when loading them failed).
+- `neighbours`: `{ applied, window, added }`, only for a retrieve or query of a collection with neighbouring passages on (`applied: false` when loading them failed).
 - `answered`: `true`, or `false` when the documents did not hold the answer. Such a row is `succeeded` with no `errorCode`: the request worked and nothing was made up. The client still got `422`; the code is in `noAnswerReason` (`NO_RELEVANT_CONTEXT` or `ANSWER_NOT_IN_RETRIEVED_CONTEXT`).
 - `chatServiceId`, `chatModel`, and `tokens` (`{ input, output, total }`) when the model's usage report gives them.
 - On a failure: `cause`, `stage` and `waitedMs`. The row's `message` is the error the client got (left out for `INTERNAL_ERROR`).

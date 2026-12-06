@@ -1045,7 +1045,7 @@
 
                     <section id="editNeighbourPassagesSection" class="space-y-3 border-t border-slate-100 pt-4">
                         <h4 class="text-xs font-bold text-indigo-600 uppercase tracking-wider">Neighbouring passages</h4>
-                        <p class="text-xs text-slate-500">Answers only: the passages just before and after each passage found, in the same file, are also given to the language model, because an answer often continues across a passage boundary. Search results and Retrieve do not change. Benefit: fewer "no answer" replies and fewer half answers. Drawback: a longer prompt, so answers take a little longer and use more tokens (this matters with paid services); with a context limit (Settings, Answers) a neighbour is only added while there is room. It applies at once, with no re-index.</p>
+                        <p class="text-xs text-slate-500">Retrieve and Query also return the passages just before and after each passage found, in the same file, because an answer often continues across a passage boundary; Query gives them to the language model. The passages found and their order do not change. Benefit: fewer "no answer" replies and fewer half answers. Drawback: a longer prompt for Query, so answers take a little longer and use more tokens (this matters with paid services); with a context limit (Settings, Answers) a neighbour is only added while there is room. It applies at once, with no re-index.</p>
                         <div class="grid grid-cols-1 gap-4 md:grid-cols-2">
                             <div class="md:col-span-2">
                                 <label class="flex items-center gap-2 text-sm text-slate-700" for="editNeighbourPassages">

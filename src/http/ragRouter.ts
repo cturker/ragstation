@@ -193,6 +193,7 @@ export function createRagRouter(deps: AppDependencies, runtimeConfig: ResolvedCo
         retrievalDistanceThreshold: collection.retrievalDistanceThreshold,
         ...collectionRerank(collection),
         ...collectionHybrid(collection),
+        ...collectionNeighbours(collection),
         keywordIndex: deps.keywordIndex,
         context,
         abortSignal,
@@ -322,7 +323,7 @@ function collectionHybrid(collection: RagCollection): { hybrid?: HybridSettings 
   return collection.hybridSearch ? { hybrid: { weight: collection.keywordWeight } } : {};
 }
 
-/** The collection's neighbouring passages for answerQuestion (query only); none when it has them off. */
+/** The collection's neighbouring passages for retrieveSources / answerQuestion; none when it has them off. */
 function collectionNeighbours(collection: RagCollection): { neighbours?: NeighbourSettings } {
   return collection.neighbourPassages ? { neighbours: { window: collection.neighbourWindow } } : {};
 }

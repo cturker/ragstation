@@ -4045,6 +4045,19 @@ components:
           description: >-
             Only when the collection has hybrid search and the passage was among the passages the keyword search found:
             its place in the keyword ranking (1 = best keyword match).
+        contextChunkStart:
+          type: integer
+          minimum: 0
+          description: >-
+            Only when the collection has neighbouring passages on and the passage was merged with its neighbours: the
+            first chunkIndex of the context passage that holds this one (the chunkStart of its item in context).
+            Absent otherwise.
+        contextChunkEnd:
+          type: integer
+          minimum: 0
+          description: >-
+            With contextChunkStart: the last chunkIndex of the context passage that holds this one (the chunkEnd of
+            its item in context). Absent otherwise.
         content:
           type: string
         pageNumber:
@@ -4129,6 +4142,14 @@ components:
           description: Threshold-filtered retrieval results for evidence browsing.
           items:
             $ref: "#/components/schemas/RagSource"
+        context:
+          type: array
+          description: >-
+            Only when neighbouring passages were applied (neighbours.applied). Each passage found merged with its
+            neighbours, best found passage first. Give this (not sources) to your own LLM when present; sources stay
+            the citations.
+          items:
+            $ref: "#/components/schemas/ContextPassage"
         collectionId:
           type: string
         collectionDisplayName:
@@ -4149,6 +4170,8 @@ components:
           $ref: "#/components/schemas/RerankInfo"
         keyword:
           $ref: "#/components/schemas/KeywordInfo"
+        neighbours:
+          $ref: "#/components/schemas/NeighbourInfo"
         timings:
           $ref: "#/components/schemas/RetrievalTimings"
     RerankInfo:
@@ -4198,11 +4221,51 @@ components:
         weight:
           type: number
           description: The effective keywordWeight of the collection (1 when it is null).
+    ContextPassage:
+      type: object
+      description: >-
+        One passage of context: a passage found merged with the chunks just before and after it in the same file
+        (consecutive chunks joined without their overlap). In query it is what the chat model got.
+      required: [content]
+      properties:
+        sourcePath:
+          $ref: "#/components/schemas/RagSource/properties/sourcePath"
+        sourceType:
+          type: string
+        documentId:
+          type: string
+        chunkStart:
+          type: integer
+          minimum: 0
+          description: >-
+            The first chunkIndex of the passage. Equal to chunkEnd for a passage that got no neighbours. Absent for a
+            source without chunkIndex.
+        chunkEnd:
+          type: integer
+          minimum: 0
+          description: The last chunkIndex of the passage. Absent for a source without chunkIndex.
+        content:
+          type: string
+          description: The merged text.
+        section:
+          $ref: "#/components/schemas/RagSource/properties/section"
+        sheet:
+          $ref: "#/components/schemas/RagSource/properties/sheet"
+        rowStart:
+          $ref: "#/components/schemas/RagSource/properties/rowStart"
+        rowEnd:
+          $ref: "#/components/schemas/RagSource/properties/rowEnd"
+        pageNumber:
+          $ref: "#/components/schemas/RagSource/properties/pageNumber"
+        pageEnd:
+          $ref: "#/components/schemas/RagSource/properties/pageEnd"
+        slideNumber:
+          $ref: "#/components/schemas/RagSource/properties/slideNumber"
     NeighbourInfo:
       type: object
       description: >-
-        Only in query responses, only when the collection has neighbouring passages on. When loading them failed,
-        the answer was generated from the passages found and applied is false with a reason.
+        In retrieve and query responses, only when the collection has neighbouring passages on. When loading them
+        failed, the request did not fail: there is no context and applied is false with a reason.
       required: [applied, window, added]
       properties:
         applied:
@@ -4213,7 +4276,7 @@ components:
         added:
           type: integer
           minimum: 0
-          description: Neighbouring chunks added to the context (the passages found are not counted).
+          description: Neighbouring chunks added to the context passages (the passages found are not counted).
         reason:
           type: string
           enum: [fetch_failed]
@@ -4245,6 +4308,9 @@ components:
         rerankMs:
           type: integer
           description: Scoring the passages with the reranker. Only when the collection has a reranker.
+        neighboursMs:
+          type: integer
+          description: Loading the neighbouring passages. Only when the collection has them on.
         totalMs:
           type: integer
           description: >-
@@ -4256,10 +4322,6 @@ components:
         - type: object
           required: [generationQueueMs, generationMs]
           properties:
-            neighboursMs:
-              type: integer
-              description: >-
-                Loading the neighbouring passages; query only, only when the collection has them on.
             generationQueueMs:
               type: integer
               description: Waiting for a free chat LLM slot.
@@ -4495,9 +4557,16 @@ components:
           description: >
             Sources actually passed into generation. This may be a subset of the
             broader retrieval result set due to context-budget trimming. With neighbouring passages the model also
-            got the chunks around them; those are not listed.
+            got the chunks around them; those are in context, not here.
           items:
             $ref: "#/components/schemas/RagSource"
+        context:
+          type: array
+          description: >-
+            Only when neighbouring passages were applied (neighbours.applied). Exactly what the chat model got: each
+            source merged with its neighbours, best passage first.
+          items:
+            $ref: "#/components/schemas/ContextPassage"
         collectionId:
           type: string
         collectionDisplayName:
@@ -4572,8 +4641,8 @@ components:
         neighbourPassages:
           type: boolean
           description: >-
-            The chunks around each passage found, in the same file, are also given to the chat model (query only;
-            the search, retrieve and sources do not change). Create: omitted = the server setting neighbourPassages
+            Each passage found is also returned with the chunks around it, in the same file, as context in retrieve
+            and query (query gives it to the chat model; the search and sources do not change). Create: omitted = the server setting neighbourPassages
             (New collections, on by default). Applies at once, never needs a re-index.
         neighbourWindow:
           type: [integer, "null"]
@@ -4683,8 +4752,8 @@ components:
         neighbourPassages:
           type: boolean
           description: >-
-            The chunks around each passage found, in the same file, are also given to the chat model (query only;
-            the search, retrieve and sources do not change). Applies at once, never needs a re-index.
+            Each passage found is also returned with the chunks around it, in the same file, as context in retrieve
+            and query (query gives it to the chat model; the search and sources do not change). Applies at once, never needs a re-index.
         neighbourWindow:
           type: [integer, "null"]
           minimum: 1
@@ -4843,8 +4912,8 @@ components:
         neighbourPassages:
           type: boolean
           description: >-
-            The chunks around each passage found, in the same file, are also given to the chat model (query only;
-            the search, retrieve and sources do not change). Create: omitted = the server setting neighbourPassages
+            Each passage found is also returned with the chunks around it, in the same file, as context in retrieve
+            and query (query gives it to the chat model; the search and sources do not change). Create: omitted = the server setting neighbourPassages
             (New collections, on by default). Applies at once, never needs a re-index.
         neighbourWindow:
           type: [integer, "null"]

@@ -6,7 +6,7 @@ import { ChromaClient } from "chromadb";
 import { ChatOpenAICompletions } from "@langchain/openai";
 import { config } from "../src/config.js";
 import { BuiltinEmbeddings } from "../src/embeddings/builtin.js";
-import { answerQuestion, type NeighbourChunkFetcher } from "../src/rag.js";
+import { answerQuestion, retrieveSources, type NeighbourChunkFetcher } from "../src/rag.js";
 
 // Query embedding is stubbed: these tests never download the built-in model.
 mock.method(BuiltinEmbeddings.prototype, "embedQuery", async () => [0.1, 0.2, 0.3]);
@@ -54,9 +54,29 @@ describe("neighbouring passages in answerQuestion", () => {
     assert.ok(sent.includes(NEIGHBOUR_TEXT), "the neighbour is in the context");
     assert.ok(sent.includes(FOUND_TEXT), "the passage found is in the context");
     assert.deepEqual(result.sources.map((source) => source.chunkIndex), [41], "sources list only the passages found");
+    assert.equal(result.sources[0]!.contextChunkStart, 41);
+    assert.equal(result.sources[0]!.contextChunkEnd, 42);
     assert.deepEqual(result.neighbours, { applied: true, window: 1, added: 1 });
     assert.equal(typeof result.timings?.neighboursMs, "number");
     assert.deepEqual(audit.neighbours, { applied: true, window: 1, added: 1 });
+    assert.equal(result.context?.length, 1, "one merged passage");
+    assert.equal(result.context![0]!.chunkStart, 41);
+    assert.equal(result.context![0]!.chunkEnd, 42);
+    assert.equal(result.context![0]!.sourcePath, "data/a.md");
+    assert.ok(result.context![0]!.content.includes(NEIGHBOUR_TEXT));
+    assert.ok(result.context![0]!.content.includes(FOUND_TEXT));
+    assert.ok(sent.includes(result.context![0]!.content), "context is exactly what the model got");
+  });
+
+  it("loads the neighbours once: the search inside answerQuestion does not do it again", async (t) => {
+    mockVector(t, [hit("a", 41, 0.1, FOUND_TEXT)]);
+    t.mock.method(ChatOpenAICompletions.prototype, "invoke", async () => ({ content: "An answer." }) as any);
+    let calls = 0;
+    await answerQuestion("how many days", {
+      ...base, ...CHAT, runtimeConfig: config, neighbours: { window: 1 },
+      fetchNeighbourChunks: async () => { calls += 1; return [neighbour(42, NEIGHBOUR_TEXT)]; },
+    });
+    assert.equal(calls, 1);
   });
 
   it("asks for the chunks around the passages found (index ± window)", async (t) => {
@@ -83,6 +103,7 @@ describe("neighbouring passages in answerQuestion", () => {
       fetchNeighbourChunks: async () => { throw new Error("boom"); },
     });
     assert.equal(result.answer, "An answer.");
+    assert.equal("contextChunkStart" in result.sources[0]!, false);
     assert.deepEqual(result.neighbours, { applied: false, window: 1, added: 0, reason: "fetch_failed" });
     assert.deepEqual(audit.neighbours, { applied: false, window: 1, added: 0 });
   });
@@ -95,6 +116,79 @@ describe("neighbouring passages in answerQuestion", () => {
       fetchNeighbourChunks: async () => { throw new Error("must not be called"); },
     });
     assert.equal("neighbours" in result, false);
+    assert.equal("context" in result, false);
+    assert.equal("contextChunkStart" in result.sources[0]!, false);
     assert.equal("neighboursMs" in result.timings!, false);
+  });
+});
+
+describe("neighbouring passages in retrieveSources", () => {
+  it("returns the found passages with their ranges, the merged context, neighbours and its timing", async (t) => {
+    mockVector(t, [hit("a", 41, 0.1, FOUND_TEXT)]);
+    const audit: Record<string, unknown> = {};
+    const result = await retrieveSources("how many days", {
+      ...base, runtimeConfig: config, neighbours: { window: null }, audit,
+      fetchNeighbourChunks: async () => [neighbour(42, NEIGHBOUR_TEXT)],
+    });
+    assert.deepEqual(result.sources.map((source) => source.chunkIndex), [41], "sources list only the passages found");
+    assert.equal(result.sources[0]!.contextChunkStart, 41);
+    assert.equal(result.sources[0]!.contextChunkEnd, 42);
+    assert.equal(result.context?.length, 1);
+    assert.equal(result.context![0]!.chunkStart, 41);
+    assert.equal(result.context![0]!.chunkEnd, 42);
+    assert.ok(result.context![0]!.content.includes(FOUND_TEXT));
+    assert.ok(result.context![0]!.content.includes(NEIGHBOUR_TEXT));
+    assert.deepEqual(result.neighbours, { applied: true, window: 1, added: 1 });
+    assert.equal(typeof result.timings.neighboursMs, "number");
+    assert.ok(result.timings.neighboursMs! <= result.timings.totalMs);
+    assert.deepEqual(audit.neighbours, { applied: true, window: 1, added: 1 });
+  });
+
+  it("a lone found passage is its own context passage with its own chunk number", async (t) => {
+    mockVector(t, [hit("a", 41, 0.1, FOUND_TEXT)]);
+    const result = await retrieveSources("how many days", {
+      ...base, runtimeConfig: config, neighbours: { window: 1 },
+      fetchNeighbourChunks: async () => [],
+    });
+    assert.deepEqual(result.neighbours, { applied: true, window: 1, added: 0 });
+    assert.equal(result.context![0]!.chunkStart, 41);
+    assert.equal(result.context![0]!.chunkEnd, 41);
+    assert.equal(result.context![0]!.content, FOUND_TEXT);
+    assert.equal("contextChunkStart" in result.sources[0]!, false);
+  });
+
+  it("asks for the chunks around the passages found (index ± window)", async (t) => {
+    mockVector(t, [hit("a", 41, 0.1, FOUND_TEXT)]);
+    const asked: number[][] = [];
+    await retrieveSources("how many days", {
+      ...base, runtimeConfig: config, neighbours: { window: 2 },
+      fetchNeighbourChunks: async (input) => { asked.push([...input.chunkIndexes]); return []; },
+    });
+    assert.deepEqual(asked, [[39, 40, 42, 43]]);
+  });
+
+  it("a failed load never fails the search: neighbours reports fetch_failed and there is no context", async (t) => {
+    mockVector(t, [hit("a", 41, 0.1, FOUND_TEXT)]);
+    t.mock.method(console, "log", () => {});
+    const result = await retrieveSources("how many days", {
+      ...base, runtimeConfig: config, neighbours: { window: null },
+      fetchNeighbourChunks: async () => { throw new Error("boom"); },
+    });
+    assert.equal(result.sources.length, 1);
+    assert.equal("contextChunkStart" in result.sources[0]!, false);
+    assert.deepEqual(result.neighbours, { applied: false, window: 1, added: 0, reason: "fetch_failed" });
+    assert.equal("context" in result, false);
+  });
+
+  it("without neighbours the loader is never called and nothing extra is reported", async (t) => {
+    mockVector(t, [hit("a", 41, 0.1, FOUND_TEXT)]);
+    const result = await retrieveSources("how many days", {
+      ...base, runtimeConfig: config,
+      fetchNeighbourChunks: async () => { throw new Error("must not be called"); },
+    });
+    assert.equal("neighbours" in result, false);
+    assert.equal("context" in result, false);
+    assert.equal("neighboursMs" in result.timings, false);
+    assert.equal("contextChunkStart" in result.sources[0]!, false);
   });
 });

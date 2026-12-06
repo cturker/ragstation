@@ -114,4 +114,57 @@ describe("buildNeighbourContext", () => {
     assert.equal(built.blocks[0]!.pageNumber, 3);
     assert.equal(built.blocks[0]!.pageEnd, 4);
   });
+
+  it("reports the chunk range of the block that holds each found passage", () => {
+    const built = buildNeighbourContext({
+      found: [src("a", 41, "found 41")],
+      neighbours: [src("a", 40, "before 40"), src("a", 42, "answer 42")],
+      window: 1,
+      remainingChars: null,
+    });
+    assert.deepEqual(built.ranges, [{ start: 40, end: 42 }]);
+  });
+
+  it("reports null for a passage that went alone", () => {
+    const built = buildNeighbourContext({
+      found: [src("a", 5, "a5"), src("b", 9, "b9")],
+      neighbours: [src("a", 4, "a4")],
+      window: 1,
+      remainingChars: null,
+    });
+    assert.deepEqual(built.ranges, [{ start: 4, end: 5 }, null]);
+  });
+
+  it("gives found passages joined to each other the same range", () => {
+    const built = buildNeighbourContext({
+      found: [src("a", 41, "text 41"), src("a", 42, "text 42")],
+      neighbours: [],
+      window: 1,
+      remainingChars: null,
+    });
+    assert.deepEqual(built.ranges, [{ start: 41, end: 42 }, { start: 41, end: 42 }]);
+  });
+});
+
+describe("buildNeighbourContext blockRanges", () => {
+  it("is aligned with the blocks (best found passage first), also for a passage that went alone", () => {
+    const built = buildNeighbourContext({
+      found: [src("b", 10, "b10 text"), src("a", 3, "a3 text")],
+      neighbours: [src("a", 4, "a4 text")],
+      window: 1,
+      remainingChars: null,
+    });
+    assert.deepEqual(built.blocks.map((block) => block.sourcePath), ["b", "a"]);
+    assert.deepEqual(built.blockRanges, [{ start: 10, end: 10 }, { start: 3, end: 4 }]);
+  });
+
+  it("is null for a found passage without a chunk index", () => {
+    const built = buildNeighbourContext({
+      found: [{ content: "no index" }, src("a", 3, "a3 text")],
+      neighbours: [],
+      window: 1,
+      remainingChars: null,
+    });
+    assert.deepEqual(built.blockRanges, [null, { start: 3, end: 3 }]);
+  });
 });

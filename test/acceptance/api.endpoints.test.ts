@@ -1828,7 +1828,7 @@ describe("v1 admin and rag api endpoints", () => {
     }
   });
 
-  it("neighbouring passages: the query handler gets the collection's neighbours, retrieve never does", async () => {
+  it("neighbouring passages: both handlers get the collection's neighbours", async () => {
     const send = (method: string, path: string, body: unknown) => request(path, {
       method,
       headers: { "content-type": "application/json", "x-tenant-id": "default", "x-user-id": "local-dev" },
@@ -1857,7 +1857,7 @@ describe("v1 admin and rag api endpoints", () => {
       answerCalls.length = 0;
       await send("PATCH", `/v1/admin/collections/${id}`, { neighbourPassages: true, neighbourWindow: 2 });
       await send("POST", `/v1/rag/collections/${id}/retrieve`, { question: "q" });
-      assert.equal(retrieveCalls.at(-1)?.neighbours, undefined);
+      assert.deepEqual(retrieveCalls.at(-1)?.neighbours, { window: 2 });
       await send("POST", `/v1/rag/collections/${id}/query`, { question: "q" });
       assert.deepEqual(answerCalls.at(-1)?.neighbours, { window: 2 });
     } finally {
