@@ -386,6 +386,8 @@ export async function loadConfigDefaults() {
                 chunkOverlap: Number.isFinite(data?.collectionDefaults?.chunkOverlap) ? data.collectionDefaults.chunkOverlap : "",
                 retrievalK: Number.isFinite(data?.collectionDefaults?.retrievalK) ? data.collectionDefaults.retrievalK : "",
                 retrievalDistanceThreshold: Number.isFinite(data?.collectionDefaults?.retrievalDistanceThreshold) ? data.collectionDefaults.retrievalDistanceThreshold : "",
+                hybridSearch: data?.collectionDefaults?.hybridSearch === true,
+                neighbourPassages: data?.collectionDefaults?.neighbourPassages === true,
             },
             modelDefaults: {
                 embeddingProvider: typeof data?.modelDefaults?.embeddingProvider === "string" ? data.modelDefaults.embeddingProvider : "",
