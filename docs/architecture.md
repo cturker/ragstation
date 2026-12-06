@@ -491,6 +491,7 @@ Implementation in the repo:
 - Retrieval is done over the Chroma vector store in [src/rag.ts](../src/rag.ts).
 - The `createVectorStore({ collectionName, runtimeConfig, embeddingProvider, embeddingModel })` function creates the Chroma client through LangChain.
 - The retrieval step is a similarity search, optionally merged with a keyword search ([hybrid search](#hybrid-search)), with an optional rerank of its top passages.
+- `/query` optionally adds the chunks around each passage found, in the same file, to the context the chat model gets ([neighbouring passages](#neighbouring-passages)); the search itself and `retrieve` do not change.
 
 What this means:
 
