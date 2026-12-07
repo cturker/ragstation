@@ -312,7 +312,7 @@ export function createLanceDbVectorStore(options: LanceDbVectorStoreOptions): Ve
           const rows: Array<Record<string, unknown>> = await table
             .query()
             .where(`id IN (${unique.map(sqlString).join(", ")})`)
-            .select(["id", "text", "vector"])
+            .select(["id", "text", "metadata", "vector"])
             .limit(unique.length)
             .toArray();
           for (const row of rows) {
@@ -320,6 +320,7 @@ export function createLanceDbVectorStore(options: LanceDbVectorStoreOptions): Ve
             found.set(String(row.id), {
               text: typeof row.text === "string" ? row.text : null,
               vector: vector ? Array.from(vector.toArray()) : null,
+              metadata: parseMetadata(row.metadata),
             });
           }
           return found;

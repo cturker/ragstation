@@ -490,7 +490,7 @@ export function createMilvusVectorStore(options: MilvusVectorStoreOptions): Vect
             collection_name: info.native,
             filter: `${FIELD_ID} in {rs_ids}`,
             exprValues: { rs_ids: batch },
-            output_fields: [FIELD_ID, FIELD_TEXT, FIELD_VECTOR],
+            output_fields: [FIELD_ID, FIELD_TEXT, FIELD_METADATA, FIELD_VECTOR],
             limit: batch.length,
             consistency_level: conn.sdk.ConsistencyLevelEnum.Strong,
             timeout,
@@ -501,6 +501,7 @@ export function createMilvusVectorStore(options: MilvusVectorStoreOptions): Vect
             found.set(String(row[FIELD_ID]), {
               text: typeof row[FIELD_TEXT] === "string" ? row[FIELD_TEXT] : null,
               vector: Array.isArray(vector) ? vector.map(Number) : null,
+              metadata: parseMetadata(row[FIELD_METADATA]),
             });
           }
         }

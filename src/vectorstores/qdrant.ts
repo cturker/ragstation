@@ -325,12 +325,16 @@ export function createQdrantVectorStore(options: QdrantVectorStoreOptions): Vect
         }
         const points = resultOf(
           await api.getPoints(
-            { collection_name: collectionName(name), ids: [...chunkIds.keys()], with_payload: ["chunkId", "text"], with_vector: true },
+            { collection_name: collectionName(name), ids: [...chunkIds.keys()], with_payload: ["chunkId", "text", "metadata"], with_vector: true },
             init,
           ),
         );
         for (const point of points) {
-          found.set(chunkIds.get(String(point.id)) ?? readId(point), { text: readText(point.payload), vector: readVector(point.vector) });
+          found.set(chunkIds.get(String(point.id)) ?? readId(point), {
+            text: readText(point.payload),
+            vector: readVector(point.vector),
+            metadata: readMetadata(point.payload),
+          });
         }
         return found;
       }),

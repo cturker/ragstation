@@ -157,6 +157,13 @@ export function describeVectorStoreConformance(
           closeTo(results[i].distance, reference.distance, `distance of ${results[i].id}`);
         }
         assert.equal(results[0].id, expected[0].id, "nearest chunk first");
+        // Hybrid search computes the distance of keyword-only hits from the stored vector: the same scale as query's.
+        const stored = await store.getByIds(name, results.map((result) => result.id));
+        for (const result of results) {
+          const vector = stored.get(result.id)?.vector;
+          assert.ok(vector, `getByIds returns the vector of ${result.id}`);
+          closeTo(referenceDistance(metric, queryVector, vector), result.distance, `distance from the stored vector of ${result.id}`);
+        }
         // The nearest of all is a chunk's own vector: distance ~0 for l2/cosine.
         const self = await store.query(name, chunks[4].vector, 1);
         assert.equal(self[0].id, chunks[4].id);
@@ -178,6 +185,7 @@ export function describeVectorStoreConformance(
       assert.ok(one.vector);
       assert.equal(one.vector.length, DIMENSIONS);
       one.vector.forEach((value, i) => closeTo(value, chunks[1].vector[i], `vector[${i}]`));
+      assert.deepStrictEqual(one.metadata, chunks[1].metadata, "getByIds returns the metadata with its types");
 
       const listed = await collect(store.scan(name, { pageSize: 4 }));
       assert.deepEqual(listed.map((c) => c.id).sort(), chunks.map((c) => c.id).sort(), "scan lists every chunk once");

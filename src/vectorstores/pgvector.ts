@@ -314,12 +314,12 @@ export function createPgvectorVectorStore(options: PgvectorStoreOptions): Vector
 
     async getByIds(name, ids, callOptions) {
       return run(callOptions, name, async () => {
-        const { rows } = await pool.query<{ id: string; text: string; embedding: string }>(
-          `SELECT id, text, embedding::text AS embedding FROM ${tableOf(name)} WHERE id = ANY($1::text[])`,
+        const { rows } = await pool.query<{ id: string; text: string; metadata: ChunkMetadata; embedding: string }>(
+          `SELECT id, text, metadata, embedding::text AS embedding FROM ${tableOf(name)} WHERE id = ANY($1::text[])`,
           [ids],
         );
         const found = new Map<string, VectorStoreStoredChunk>();
-        for (const row of rows) found.set(row.id, { text: row.text, vector: fromSql(row.embedding) as number[] });
+        for (const row of rows) found.set(row.id, { text: row.text, vector: fromSql(row.embedding) as number[], metadata: row.metadata });
         return found;
       });
     },

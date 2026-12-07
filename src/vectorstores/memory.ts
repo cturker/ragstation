@@ -110,7 +110,7 @@ export function createMemoryVectorStore(options: { id?: string } = {}): MemoryVe
       const found = new Map<string, VectorStoreStoredChunk>();
       for (const chunkId of ids) {
         const chunk = index.chunks.get(chunkId);
-        if (chunk) found.set(chunkId, { text: chunk.text, vector: [...chunk.vector] });
+        if (chunk) found.set(chunkId, { text: chunk.text, vector: [...chunk.vector], metadata: copyMetadata(chunk.metadata) });
       }
       return found;
     },

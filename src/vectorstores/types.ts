@@ -49,8 +49,8 @@ export type VectorStoreMatch = {
 /** One listed chunk of an index: id and metadata only (no text, no vector), so listing a large index stays small. */
 export type VectorStoreListedChunk = { id: string; metadata: ChunkMetadata };
 
-/** The stored text and vector of one chunk; null when the store has none for it. */
-export type VectorStoreStoredChunk = { text: string | null; vector: number[] | null };
+/** The stored text, vector and metadata of one chunk; text and vector are null when the store has none for it. */
+export type VectorStoreStoredChunk = { text: string | null; vector: number[] | null; metadata: ChunkMetadata };
 
 export type CreateIndexSpec = {
   name: string;
@@ -107,7 +107,7 @@ export interface VectorStore {
   /** Every chunk's id and metadata, page by page (cursor-based where the database caps offsets). */
   scan(name: string, options?: VectorStoreCallOptions & { pageSize?: number }): AsyncIterable<VectorStoreListedChunk[]>;
 
-  /** Stored text and vector for these ids; ids that are not stored are absent from the map. */
+  /** Stored text, vector and metadata for these ids; ids that are not stored are absent from the map. */
   getByIds(name: string, ids: string[], options?: VectorStoreCallOptions): Promise<Map<string, VectorStoreStoredChunk>>;
 
   /**

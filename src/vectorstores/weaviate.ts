@@ -371,7 +371,7 @@ export function createWeaviateVectorStore(options: WeaviateVectorStoreOptions): 
             filters: collection.filter.byId().containsAny(slice),
             limit: slice.length,
             includeVector: [VECTOR],
-            returnProperties: ["rsId", "rsText"],
+            returnProperties: ["rsId", "rsText", "rsMetadata"],
           });
           for (const object of result.objects) {
             const chunkId = wanted.get(object.uuid);
@@ -380,6 +380,7 @@ export function createWeaviateVectorStore(options: WeaviateVectorStoreOptions): 
             found.set(chunkId, {
               text: typeof object.properties.rsText === "string" ? object.properties.rsText : null,
               vector: Array.isArray(vector) && vector.every((value) => typeof value === "number") ? (vector as number[]) : null,
+              metadata: parseMetadata(object.properties.rsMetadata),
             });
           }
         }
