@@ -165,7 +165,7 @@ Sign-in is always on ([how it works](./admin_auth.md)): `/v1/admin/**` routes re
 
 ### Create the first admin (new server)
 
-While the server has no user it prints a one-time setup code to its log (`docker compose logs backend`).
+While the server has no user it prints a one-time setup code to its log (`docker compose logs backend`). After the first admin, installing databases and models is `POST /v1/admin/installations`; see [admin_api_endpoints.md](./admin_api_endpoints.md).
 
 ```powershell
 Invoke-RestMethod "$BASE_URL/v1/admin/setup"        # required : True
