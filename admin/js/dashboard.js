@@ -89,6 +89,7 @@ export function resetDashboardState() {
     elements.jobDetail?.classList.add("hidden");
     state.watchedJobs.clear();
     state.activeJobProgress = null;
+    state.activeJobTarget = null;
     state.dashboardReady = false;
     state.currentView = "collections";
     state.activeTab = "ready";

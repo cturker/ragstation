@@ -4,6 +4,7 @@ import { applyHelp } from "./help.js";
 import { API, elements, state } from "./state.js";
 import { applyVersionFooter } from "./updateNotice.js";
 import { syncExternalProviderOption, syncHybridOptions, syncNeighbourOptions, syncRerankOptions, syncVectorStoreField } from "./views/editor.js";
+import { renderCollectionIndexStateBanner } from "./views/inspector.js";
 
 /**
  * Server facts from GET /v1/admin/server-info: version, upload limits, allowed values and service presets.
@@ -63,8 +64,10 @@ export function applyServerInfo() {
     if (elements.jobsStatusFilter) elements.jobsStatusFilter.value = state.jobListStatusFilter;
     rebuildSelectOptions(elements.editEmbeddingProvider, 1, info?.embeddingProviders, (value) => PROVIDER_LABELS[value] ?? value);
     rebuildSelectOptions(elements.editDistanceMetric, 1, info?.distanceMetrics, (value) => METRIC_LABELS[value] ?? value);
-    // The installed vector databases (the editor's "Vector DB" choice, shown when there are two or more).
+    // The installed vector databases: the editor's "Vector DB" section (a choice for a new collection when there are
+    // two or more, always shown for an existing one) and the store names in the open collection's index state card.
     syncVectorStoreField();
+    if (state.selectedCollection) renderCollectionIndexStateBanner();
     syncExternalProviderOption();
     syncRerankOptions();
     syncHybridOptions();

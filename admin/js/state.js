@@ -91,10 +91,13 @@ export let state = {
     selectedCollection: null,
     // Where focus was before the inspector opened (it returns there on close).
     inspectorReturnFocus: null,
-    // Index jobs followed until they finish (id -> { collectionId, collectionName }), for the "finished" message.
+    // Index jobs followed until they finish (id -> { collectionId, collectionName, sourceStoreId }), for the
+    // "finished" message. sourceStoreId: the store the collection's index was in while the job ran.
     watchedJobs: new Map(),
     // Progress of the open collection's running job, as the server reports it (GET /jobs/:id `progress`).
     activeJobProgress: null,
+    // The store that job builds in ({ jobId, storeId }, GET /jobs/:id `targetVectorStoreId`); null when not known.
+    activeJobTarget: null,
     // Whether the collection inspector is open (its data is polled only then).
     inspectorOpen: false,
     selectedReadiness: null,
@@ -376,6 +379,11 @@ export const elements = {
     editEmbeddingService: document.getElementById("editEmbeddingService"),
     editVectorStore: document.getElementById("editVectorStore"),
     vectorStoreField: document.getElementById("vectorStoreField"),
+    vectorStoreChoice: document.getElementById("vectorStoreChoice"),
+    vectorStoreChoiceHint: document.getElementById("vectorStoreChoiceHint"),
+    vectorStoreSingle: document.getElementById("vectorStoreSingle"),
+    vectorStoreSingleName: document.getElementById("vectorStoreSingleName"),
+    vectorStoreSingleHint: document.getElementById("vectorStoreSingleHint"),
     embeddingServiceField: document.getElementById("embeddingServiceField"),
     linkEmbeddingServices: document.getElementById("linkEmbeddingServices"),
     esWarnings: document.getElementById("esWarnings"),

@@ -1081,10 +1081,15 @@
 
                     <section id="vectorStoreField" class="hidden space-y-3 border-t border-slate-100 pt-4">
                         <h4 class="text-xs font-bold text-indigo-600 uppercase tracking-wider">Vector Database</h4>
-                        <div>
+                        <div id="vectorStoreChoice">
                             <label class="block text-xs font-medium text-slate-500 mb-1" for="editVectorStore">Vector DB</label>
                             <select id="editVectorStore" class="w-full p-2 border border-slate-200 rounded-lg text-sm bg-white"></select>
-                            <p class="mt-1 text-xs text-slate-500">Where this collection's index is stored. Changing it later needs a re-index, which copies the stored vectors over (nothing is embedded again).</p>
+                            <p id="vectorStoreChoiceHint" class="mt-1 text-xs text-slate-500"></p>
+                        </div>
+                        <div id="vectorStoreSingle" class="hidden">
+                            <p class="mb-1 text-xs font-medium text-slate-500">Vector DB</p>
+                            <p id="vectorStoreSingleName" class="text-sm font-semibold text-slate-700"></p>
+                            <p id="vectorStoreSingleHint" class="mt-1 text-xs text-slate-500"></p>
                         </div>
                     </section>
 
