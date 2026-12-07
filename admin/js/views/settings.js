@@ -78,12 +78,12 @@ function selectField(id, labelText, select) {
     return field;
 }
 
-/** Settings card: the vector database and embedding model new collections get (GET/PUT /v1/admin/collection-defaults). */
+/** Settings card: the vector database, embedding model and reranker new collections get (GET/PUT /v1/admin/collection-defaults). */
 function renderCollectionDefaultsCard(canChange) {
     const card = createEl("section", CARD);
     card.appendChild(createEl("h3", `mb-1 ${CARD_TITLE}`, "Defaults for new collections"));
     card.appendChild(createEl("p", "mb-4 text-xs text-slate-500",
-        "The vector database and embedding model a new collection uses when it names none (first chosen in the setup wizard). "
+        "The vector database, embedding model and reranker a new collection uses when it names none (first chosen in the setup wizard). "
         + "Each collection can still choose another installed database or model; existing collections keep theirs."));
     const data = state.collectionDefaults.data;
     if (!data?.defaults) {
@@ -114,6 +114,18 @@ function renderCollectionDefaultsCard(canChange) {
     modelSelect.disabled = !canChange;
     form.appendChild(selectField("defaultsEmbeddingModel", "Embedding model", modelSelect));
 
+    const rerankSelect = createEl("select", INPUT);
+    const rerankers = (state.modelDiscovery?.rerankModels || []).map((model) => model.id);
+    if (defaults.rerankModel && !rerankers.includes(defaults.rerankModel)) rerankers.unshift(defaults.rerankModel);
+    ["", ...rerankers].forEach((id) => {
+        const option = createEl("option", "", id || "None");
+        option.value = id;
+        rerankSelect.appendChild(option);
+    });
+    rerankSelect.value = defaults.rerankModel || "";
+    rerankSelect.disabled = !canChange;
+    form.appendChild(selectField("defaultsRerankModel", "Reranker", rerankSelect));
+
     const meta = defaults.source === "stored" && defaults.updatedBy
         ? `Chosen by ${defaults.updatedBy} on ${formatDateTime(defaults.updatedAt)}.`
         : "Not chosen yet: the built-in model and the first installed vector database.";
@@ -129,14 +141,14 @@ function renderCollectionDefaultsCard(canChange) {
             event.preventDefault();
             const choice = choices.find((entry) => embeddingKey(entry) === modelSelect.value);
             if (!choice) return;
-            void saveCollectionDefaults(storeSelect.value, choice, save);
+            void saveCollectionDefaults(storeSelect.value, choice, rerankSelect.value || null, save);
         });
     }
     card.appendChild(form);
     return card;
 }
 
-async function saveCollectionDefaults(vectorStoreId, choice, button) {
+async function saveCollectionDefaults(vectorStoreId, choice, rerankModel, button) {
     if (state.collectionDefaults.saving) return;
     state.collectionDefaults.saving = true;
     setButtonLoading(button, true, "Saving...");
@@ -146,6 +158,7 @@ async function saveCollectionDefaults(vectorStoreId, choice, button) {
             body: JSON.stringify({
                 vectorStoreId,
                 embedding: { provider: choice.provider, model: choice.model, ...(choice.serviceId ? { serviceId: choice.serviceId } : {}) },
+                rerankModel,
             }),
         });
         showToast("Saved: new collections use these defaults.", "success");

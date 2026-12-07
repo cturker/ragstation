@@ -161,6 +161,7 @@ describe("defaults for new collections and the setup wizard state in the registr
       assert.deepEqual(await resolveCollectionDefaults(registry, context, chromaOnly), {
         vectorStoreId: "chroma",
         embedding: { provider: "builtin", model: DEFAULT_BUILTIN_EMBEDDING_MODEL, serviceId: null },
+        rerankModel: null,
         source: "fallback",
         updatedBy: null,
         updatedAt: null,
@@ -172,6 +173,7 @@ describe("defaults for new collections and the setup wizard state in the registr
         embeddingProvider: "builtin",
         embeddingModel: DEFAULT_BUILTIN_EMBEDDING_MODEL,
         embeddingServiceId: "svc-ignored",
+        rerankModel: null,
       });
       assert.deepEqual([saved.vectorStoreId, saved.embeddingServiceId, saved.updatedBy], ["pgvector", null, "owner"]);
 
@@ -286,6 +288,7 @@ describe("the embedding of new collections while no default is chosen", () => {
         embeddingProvider: "builtin",
         embeddingModel: DEFAULT_BUILTIN_EMBEDDING_MODEL,
         embeddingServiceId: null,
+        rerankModel: null,
       });
       const stored = await resolveCollectionDefaults(registry, context, stores, async () => { throw new Error("not asked"); });
       assert.deepEqual([stored.source, stored.embedding], ["stored", builtin]);
@@ -646,6 +649,7 @@ describe("setup wizard and collection defaults over HTTP", () => {
     assert.deepEqual(wizard.body.defaults, {
       vectorStoreId: "chroma",
       embedding: { provider: "openai-compatible", model: "bge-m3", serviceId: null },
+      rerankModel: null,
       source: "fallback",
       updatedBy: null,
       updatedAt: null,

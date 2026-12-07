@@ -14,7 +14,8 @@ import {
 const systemPromptSchema = z.string().trim().min(1).max(MAX_SYSTEM_PROMPT_CHARS);
 
 /** Optional reranker settings (query time only; null = off / default / no filter). */
-const rerankModelSchema = z.string().trim().refine(
+/** A reranker a collection can choose: the one that comes with RAGStation, or a ready one that was added. */
+export const rerankModelSchema = z.string().trim().refine(
   (model) => builtinRerankModelIds().includes(model),
   // A function: the list includes models added at runtime (Retrieval models).
   () => ({ message: `rerankModel must be one of: ${builtinRerankModelIds().join(", ")}.` }),

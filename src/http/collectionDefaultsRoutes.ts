@@ -19,6 +19,7 @@ import { EMBEDDING_PROVIDERS, type checkEmbeddingTarget, type EmbeddingProvider 
 import { ollamaEndpoints } from "../embeddings/ollama.js";
 import { resolveEmbeddingTarget, serviceConnection } from "../embeddings/services.js";
 import type { VectorStoreResolver } from "../vectorstores/types.js";
+import { rerankModelSchema } from "./collectionSchemas.js";
 import { HttpError } from "./errors.js";
 import { assertEmbeddingAvailable } from "./modelAvailability.js";
 import type { RequestContext } from "./requestContext.js";
@@ -73,6 +74,8 @@ const embeddingChoiceSchema = z.object({
 export const collectionDefaultsBodySchema = z.object({
   vectorStoreId: z.string().trim().min(1).max(64),
   embedding: embeddingChoiceSchema,
+  /** The reranker of new collections; null: none. Left out: the stored one stays. */
+  rerankModel: rerankModelSchema.nullable().optional(),
 }).strict();
 
 export type CollectionDefaultsBody = z.infer<typeof collectionDefaultsBodySchema>;
@@ -121,12 +124,15 @@ export async function validateCollectionDefaultsChoice(
 ): Promise<CollectionDefaultsInput> {
   assertVectorStoreInstalled(installedVectorStores(deps.vectorStores), body.vectorStoreId);
   const { provider, model } = body.embedding;
+  const rerankModel = body.rerankModel !== undefined
+    ? body.rerankModel
+    : isCollectionDefaultsStore(deps.registry) ? (await deps.registry.getCollectionDefaults(context))?.rerankModel ?? null : null;
   if (body.embedding.source === "ollama" && provider !== "openai-compatible") {
     throw new HttpError(400, "INVALID_REQUEST_BODY", 'The source "ollama" only goes with the openai-compatible provider.');
   }
   if (body.embedding.source === "ollama" && !body.embedding.serviceId) {
     const embeddingServiceId = await ollamaEmbeddingServiceId(deps, context, model);
-    return { vectorStoreId: body.vectorStoreId, embeddingProvider: provider, embeddingModel: model, embeddingServiceId };
+    return { vectorStoreId: body.vectorStoreId, embeddingProvider: provider, embeddingModel: model, embeddingServiceId, rerankModel };
   }
   const serviceId = (await deps.chooseEmbeddingService(context, provider, body.embedding.serviceId, "create")) ?? null;
   await assertEmbeddingAvailable({
@@ -140,7 +146,7 @@ export async function validateCollectionDefaultsChoice(
     action: DEFAULTS_ACTION,
     check: deps.healthChecks?.checkEmbeddingTarget,
   });
-  return { vectorStoreId: body.vectorStoreId, embeddingProvider: provider, embeddingModel: model, embeddingServiceId: serviceId };
+  return { vectorStoreId: body.vectorStoreId, embeddingProvider: provider, embeddingModel: model, embeddingServiceId: serviceId, rerankModel };
 }
 
 /**
@@ -190,6 +196,7 @@ export function defaultsAuditDetails(input: CollectionDefaultsInput): Record<str
     embeddingProvider: input.embeddingProvider,
     embeddingModel: input.embeddingModel,
     ...(input.embeddingServiceId ? { embeddingServiceId: input.embeddingServiceId } : {}),
+    ...(input.rerankModel ? { rerankModel: input.rerankModel } : {}),
   };
 }
 
@@ -226,7 +233,7 @@ export function registerCollectionDefaultsRoutes(
       const body = parseBody(
         collectionDefaultsBodySchema,
         req.body,
-        "Send { vectorStoreId, embedding: { provider, model, serviceId?, source? } }.",
+        "Send { vectorStoreId, embedding: { provider, model, serviceId?, source? }, rerankModel? }.",
       );
       const context = res.locals.requestContext as RequestContext;
       const input = await validateCollectionDefaultsChoice(deps, context, body);

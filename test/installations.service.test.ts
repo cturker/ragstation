@@ -27,7 +27,7 @@ import { COMPOSE_ENV, fakeHelper, fakeOllamaServer } from "./helpers/installatio
 
 const projectRoot = fileURLToPath(new URL("..", import.meta.url)).replace(/\/$/, "");
 const context = { tenantId: "default", userId: "owner", requestId: "req-install" };
-const empty: InstallationRequest = { vectorStores: [], embeddingModels: [], chatModels: [] };
+const empty: InstallationRequest = { vectorStores: [], embeddingModels: [], chatModels: [], rerankModels: [] };
 
 function failingStore(id: string, error: () => Error): VectorStore {
   return Object.assign(createMemoryVectorStore({ id }), { ping: async () => { throw error(); } });
@@ -250,12 +250,13 @@ describe("the installation service", () => {
       return { embed: async () => [] };
     };
     const { service, vectorStores, runtimeConfig, connected } = setup({ installer, builtinModelLoader: loader });
-    const choices = { vectorStoreId: "qdrant", embedding: { provider: "builtin" as const, model: DEFAULT_BUILTIN_EMBEDDING_MODEL }, chat: { model: "gemma3:4b" }, createSample: true };
+    const choices = { vectorStoreId: "qdrant", embedding: { provider: "builtin" as const, model: DEFAULT_BUILTIN_EMBEDDING_MODEL }, chat: { model: "gemma3:4b" }, rerankModel: null, createSample: true };
 
     const started = await service.start({
       vectorStores: ["qdrant", "pgvector", "qdrant"],
       embeddingModels: [{ provider: "builtin", model: DEFAULT_BUILTIN_EMBEDDING_MODEL }, { provider: "ollama", model: "bge-m3:latest" }],
       chatModels: ["gemma3:4b"],
+      rerankModels: [],
       ollama: "docker",
       choices,
     }, context);

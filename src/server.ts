@@ -309,6 +309,7 @@ export async function startServer(input: {
     runtimeConfig,
     vectorStores,
     registry,
+    localModels,
     env: input.env,
     logEvent,
     log: (message) => log.log(message),

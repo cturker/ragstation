@@ -17,8 +17,8 @@
 # "certificate signed by unknown authority"): set EXTRA_CA_CERTS in .env to this computer's CA bundle (see .env.example).
 #
 # First start: `docker compose logs backend` shows a setup code. Open http://localhost:3010/admin and create the
-# first admin with it. The one-time setup page then asks for the vector database, the embedding model and, if you want
-# written answers, the chat model, installs them, and creates a "Sample documents" collection (unless you untick it).
+# first admin with it. The one-time setup page then asks for the vector databases, the embedding models and, if you want
+# written answers, the chat models, installs them, and creates a "Sample documents" collection (unless you untick it).
 # Create your own collections there and upload documents in their Documents tab; they are stored in ./data/collections.
 #
 # Documents you already have: set RAG_SOURCE_FOLDERS_HOST_DIR in .env to a folder on this computer (e.g.

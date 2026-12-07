@@ -593,13 +593,15 @@ export type CollectionDefaults = {
   embeddingModel: string;
   /** openai-compatible: the embedding service; null for the built-in model. */
   embeddingServiceId: string | null;
+  /** The reranker of new collections; null: none. */
+  rerankModel: string | null;
   updatedBy: string;
   updatedAt: string;
 };
 
 export type CollectionDefaultsInput = Pick<
   CollectionDefaults,
-  "vectorStoreId" | "embeddingProvider" | "embeddingModel" | "embeddingServiceId"
+  "vectorStoreId" | "embeddingProvider" | "embeddingModel" | "embeddingServiceId" | "rerankModel"
 >;
 
 export interface CollectionDefaultsStore {

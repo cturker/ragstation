@@ -31,6 +31,11 @@ import { createInstallerClient, type InstalledEnv, type InstallerClient } from "
 import { manualInstallation, type ManualInstallation } from "./manual.js";
 import { ollamaAnswers, ollamaWhere, pullOllamaModel } from "./ollamaPull.js";
 import type { Installation, InstallationItem, InstallationRequest } from "./types.js";
+import type { LocalModelService } from "../localModels/service.js";
+import { isModelCached } from "../embeddings/builtin.js";
+import { forgetRerankModel, isRerankModelInstalled, prepareRerankModel, rerankModelState, type RerankModelLoader } from "../reranking/builtinReranker.js";
+import { loadRerankerCatalog } from "../reranking/catalog.js";
+import { getBuiltinRerankModelSpec, isCatalogRerankModel } from "../reranking/models.js";
 
 /**
  * Installs the databases and models an admin chose, and nothing else: databases and an Ollama container through the
@@ -75,12 +80,19 @@ export type InstallationServiceDeps = {
   /** The installer helper; default: the one at RAG_INSTALLER_SOCKET, null without it. */
   installer?: InstallerClient | null;
   builtinModelLoader?: BuiltinModelLoader;
+  /** Adds the rerankers of the catalog that do not come with RAGStation (as Retrieval models does). */
+  localModels?: Pick<LocalModelService, "add" | "retry" | "list">;
+  /** Loads the reranker that comes with RAGStation (tests replace it). */
+  rerankModelLoader?: RerankModelLoader;
   /** An Ollama on this computer. */
   ollamaHostUrl?: string;
   logEvent?: OperationalLogSink;
   log?: (message: string) => void;
   timings?: Partial<InstallationTimings>;
 };
+
+/** Makes the Ollama of RAG_OLLAMA_URL a service of the tenant (once), so that a model installed into it can be chosen. */
+export type OllamaServiceHook = (kind: "embedding" | "chat", context: RequestContext) => Promise<unknown>;
 
 export type InstallationService = ReturnType<typeof createInstallationService>;
 
@@ -306,6 +318,69 @@ export function createInstallationService(deps: InstallationServiceDeps) {
     }
   }
 
+  /** The reranker that comes with RAGStation: downloaded and loaded, as its first search would do. */
+  async function downloadBuiltinReranker(item: InstallationItem, model: string): Promise<void> {
+    const { cacheDir, builtinThreads } = runtimeConfig.embedding;
+    const spec = getBuiltinRerankModelSpec(model)!;
+    if (isModelCached(spec, cacheDir)) return;
+    item.status = "downloading";
+    // A failed load is kept for a minute: "Try again" must really try.
+    if (rerankModelState(model, cacheDir).state === "failed") await forgetRerankModel(model, cacheDir);
+    const files = new Map<string, { loaded: number; total: number }>();
+    let heardAt = Date.now();
+    prepareRerankModel(model, cacheDir, {
+      threads: builtinThreads,
+      ...(deps.rerankModelLoader ? { loader: deps.rerankModelLoader } : {}),
+      onProgress: ({ file, loaded, total }) => {
+        heardAt = Date.now();
+        files.set(file, { loaded, total });
+        const sum = (key: "loaded" | "total") => [...files.values()].reduce((bytes, entry) => bytes + entry[key], 0);
+        const totalBytes = Math.max(sum("total"), spec.approxDownloadMb * MB);
+        Object.assign(item, { doneBytes: sum("loaded"), totalBytes, percent: Math.floor((sum("loaded") / totalBytes) * 100) });
+      },
+    });
+    for (;;) {
+      const { state, error } = rerankModelState(model, cacheDir);
+      if (state === "ready") return;
+      if (state === "failed") throw new Error(error ?? `${model} could not be loaded.`);
+      if (closed.signal.aborted || Date.now() - heardAt > timings.modelIdleTimeoutMs) {
+        throw new InstallationStepError("timeout", `The download of ${model} made no progress for ${Math.round(timings.modelIdleTimeoutMs / 60_000)} minutes.`);
+      }
+      await sleep(timings.retryIntervalMs);
+    }
+  }
+
+  /** Any other reranker of the catalog: added as under Retrieval models (checked, downloaded, tested), then ready. */
+  async function addReranker(item: InstallationItem, model: string, userId: string): Promise<void> {
+    const { localModels } = deps;
+    if (!localModels) throw new InstallationStepError("failed", "This server cannot add retrieval models.");
+    const find = async () => (await localModels.list([])).find((entry) => entry.id === model);
+    const before = await find();
+    if (before?.state === "ready") return;
+    item.status = "downloading";
+    if (!before) await localModels.add({ model, kind: "rerank" }, userId);
+    else if (before.state === "failed") await localModels.retry(model);
+    for (;;) {
+      const entry = await find();
+      if (!entry) throw new InstallationStepError("failed", `${model} was removed while it was being installed.`);
+      if (entry.state === "ready") return;
+      if (entry.state === "failed") throw new Error(entry.error ?? `${model} could not be installed.`);
+      if (closed.signal.aborted) throw new InstallationStepError("timeout", "The server is stopping.");
+      const { progress } = entry;
+      if (progress?.phase === "testing") {
+        item.status = "starting";
+        item.percent = null;
+      } else if (progress && progress.totalMb > 0) {
+        Object.assign(item, {
+          doneBytes: progress.downloadedMb * MB,
+          totalBytes: progress.totalMb * MB,
+          percent: Math.min(99, Math.floor((progress.downloadedMb / progress.totalMb) * 100)),
+        });
+      }
+      await sleep(timings.retryIntervalMs);
+    }
+  }
+
   // ---- An installation ----
 
   function newItem(id: string, kind: InstallationItem["kind"], label: string, installed = false): InstallationItem {
@@ -313,7 +388,11 @@ export function createInstallationService(deps: InstallationServiceDeps) {
   }
 
   /** The steps of a request, in their order; refuses what is not in the catalogs or not possible here. */
-  async function plan(request: InstallationRequest): Promise<Step[]> {
+  async function plan(
+    request: InstallationRequest,
+    userId: string,
+    useOllamaAs: (kind: "embedding" | "chat") => Promise<void>,
+  ): Promise<Step[]> {
     const invalid = (message: string) => new HttpError(400, "INVALID_REQUEST_BODY", message);
     const steps: Step[] = [];
     const add = (item: InstallationItem, run: () => Promise<void>, needsOllama = false) => {
@@ -354,7 +433,7 @@ export function createInstallationService(deps: InstallationServiceDeps) {
       } else {
         if (!entry) throw invalid(`${model} is not an embedding model of the catalog (GET /v1/admin/installations lists them).`);
         const item = newItem(`embedding:ollama:${entry.model}`, "embedding-model", entry.label);
-        add(item, () => pullModel(item, entry.model), true);
+        add(item, () => pullModel(item, entry.model).then(() => useOllamaAs("embedding")), true);
       }
     }
     const chatCatalog = request.chatModels.length > 0 ? await loadChatCatalog(runtimeConfig.projectRoot) : [];
@@ -362,7 +441,16 @@ export function createInstallationService(deps: InstallationServiceDeps) {
       const entry = chatCatalog.find((candidate) => ollamaModelKey(candidate.model) === ollamaModelKey(model));
       if (!entry) throw invalid(`${model} is not a chat model of the catalog (GET /v1/admin/installations lists them).`);
       const item = newItem(`chat:${entry.model}`, "chat-model", entry.label);
-      add(item, () => pullModel(item, entry.model), true);
+      add(item, () => pullModel(item, entry.model).then(() => useOllamaAs("chat")), true);
+    }
+
+    const rerankerCatalog = request.rerankModels.length > 0 ? await loadRerankerCatalog(runtimeConfig.projectRoot) : [];
+    for (const model of request.rerankModels) {
+      const entry = rerankerCatalog.find((candidate) => candidate.model === model);
+      if (!entry) throw invalid(`${model} is not a reranker of the catalog (GET /v1/admin/installations lists them).`);
+      const builtin = isCatalogRerankModel(model);
+      const item = newItem(`rerank:${model}`, "rerank-model", entry.label, isRerankModelInstalled(model, runtimeConfig.embedding.cacheDir));
+      add(item, () => (builtin ? downloadBuiltinReranker(item, model) : addReranker(item, model, userId)));
     }
 
     const ollamaContainer = steps.some((step) => step.item.id === "ollama") && !runtimeConfig.ollamaUrl && request.ollama === "docker";
@@ -424,14 +512,19 @@ export function createInstallationService(deps: InstallationServiceDeps) {
 
     current: (): Installation | null => (current ? structuredClone(current) : null),
 
-    /** Starts an installation in the background; HttpError when it cannot start. */
-    async start(request: InstallationRequest, context: RequestContext): Promise<Installation> {
+    /**
+     * Starts an installation in the background; HttpError when it cannot start. `ensureOllamaService` runs after each
+     * model that was installed into Ollama.
+     */
+    async start(request: InstallationRequest, context: RequestContext, ensureOllamaService?: OllamaServiceHook): Promise<Installation> {
       if (checking || current?.status === "running") {
         throw new HttpError(409, "INSTALLATION_RUNNING", "An installation is running already. Wait until it is done (GET /v1/admin/installations/current).");
       }
       checking = true;
       try {
-        const steps = await plan(request);
+        const steps = await plan(request, context.userId, async (kind) => {
+          await ensureOllamaService?.(kind, context);
+        });
         const installation: Installation = {
           id: randomUUID(),
           status: "running",

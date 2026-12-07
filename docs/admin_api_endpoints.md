@@ -466,7 +466,7 @@ Action token. Every field is optional; unknown fields are `400`.
 - `ollama`: needed when an Ollama model is asked and the server has no Ollama yet (`422 OLLAMA_REQUIRED`): `docker` installs the container, `host` uses the Ollama on this computer, which must answer already. Ignored when the server has an Ollama.
 - `choices`: the setup page's answers. They are only kept with the installation, so that a reloaded page can finish with `POST /v1/admin/setup-wizard`. `embedding` can also be a model of an embedding service the tenant has already: `{ "provider": "openai-compatible", "model": "text-embedding-3-small", "serviceId": "openai-7b1c2d3e4f" }`.
 
-Response `202` with `{ "installation": { ... } }`, as below. What is installed already is skipped, so the same request again is a retry. Errors: `409 INSTALLATION_RUNNING` (one at a time), `503 INSTALLER_UNAVAILABLE` when a container is asked and the helper does not answer (`details.reason`, and `details.manual` with the lines for exactly this request). The audit log records `installation_start` (what was asked) and, at the end, `installation_finish` (what became of each item).
+Response `202` with `{ "installation": { ... } }`, as below. What is installed already is skipped, so the same request again is a retry. Several databases and models can be asked for at once; after a model was installed into Ollama, that Ollama is added to the tenant's embedding services or chat services (named "Ollama", once), so collections and the chat settings can choose the model. Errors: `409 INSTALLATION_RUNNING` (one at a time), `503 INSTALLER_UNAVAILABLE` when a container is asked and the helper does not answer (`details.reason`, and `details.manual` with the lines for exactly this request). The audit log records `installation_start` (what was asked) and, at the end, `installation_finish` (what became of each item).
 
 ### `GET /v1/admin/installations/current`
 
@@ -579,7 +579,7 @@ Optional:
 - `chunkOverlap`
 - `retrievalK`
 - `retrievalDistanceThreshold`
-- `rerankModel`, `rerankCandidates`, `rerankMinScore` (see [Reranking](#reranking))
+- `rerankModel`, `rerankCandidates`, `rerankMinScore` (see [Reranking](#reranking)). A create request without `rerankModel` gets the reranker of the defaults for new collections (none unless one was chosen); `null` means none
 - `hybridSearch`, `keywordWeight` (see [Hybrid search](#hybrid-search))
 - `neighbourPassages`, `neighbourWindow` (see [Neighbouring passages](#neighbouring-passages))
 - `embeddingProvider`: `builtin` or `openai-compatible`

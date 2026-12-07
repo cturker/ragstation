@@ -215,6 +215,7 @@ type CollectionDefaultsRow = {
   embedding_provider: EmbeddingProvider;
   embedding_model: string;
   embedding_service_id: string | null;
+  rerank_model: string | null;
   updated_by: string;
   updated_at: string;
 };
@@ -500,6 +501,7 @@ function initializeSchema(db: SqliteDatabase): void {
       embedding_provider TEXT NOT NULL,
       embedding_model TEXT NOT NULL,
       embedding_service_id TEXT,
+      rerank_model TEXT,
       updated_by TEXT NOT NULL,
       updated_at TEXT NOT NULL
     );
@@ -629,6 +631,7 @@ function migrateSchema(db: SqliteDatabase): void {
   ensureColumn(db, "index_jobs", "target_vector_store_id", "TEXT NOT NULL DEFAULT 'chroma'");
   ensureColumn(db, "physical_collections", "vector_store_id", "TEXT NOT NULL DEFAULT 'chroma'");
   ensureColumn(db, "physical_collections", "dimensions", "INTEGER");
+  ensureColumn(db, "collection_defaults", "rerank_model", "TEXT");
   // Collections no longer read a folder on the server: each one's documents live in <uploadsDir>/<id>, worked out
   // from the id. The last release stored the folder (NOT NULL, no default), so its column must go, or inserts fail.
   // A collection that read a server folder keeps its index, but its own folder is empty: flag its documents as
@@ -1089,13 +1092,14 @@ class SqliteCollectionRegistry implements CollectionRegistry, AdminUserStore, Se
   async setCollectionDefaults(context: RequestContext, input: CollectionDefaultsInput): Promise<CollectionDefaults> {
     this.db.prepare(`
       INSERT INTO collection_defaults
-        (tenant_id, vector_store_id, embedding_provider, embedding_model, embedding_service_id, updated_by, updated_at)
-      VALUES (@tenantId, @vectorStoreId, @embeddingProvider, @embeddingModel, @embeddingServiceId, @updatedBy, @updatedAt)
+        (tenant_id, vector_store_id, embedding_provider, embedding_model, embedding_service_id, rerank_model, updated_by, updated_at)
+      VALUES (@tenantId, @vectorStoreId, @embeddingProvider, @embeddingModel, @embeddingServiceId, @rerankModel, @updatedBy, @updatedAt)
       ON CONFLICT(tenant_id) DO UPDATE SET
         vector_store_id = excluded.vector_store_id,
         embedding_provider = excluded.embedding_provider,
         embedding_model = excluded.embedding_model,
         embedding_service_id = excluded.embedding_service_id,
+        rerank_model = excluded.rerank_model,
         updated_by = excluded.updated_by,
         updated_at = excluded.updated_at
     `).run({
@@ -1104,6 +1108,7 @@ class SqliteCollectionRegistry implements CollectionRegistry, AdminUserStore, Se
       embeddingProvider: input.embeddingProvider,
       embeddingModel: input.embeddingModel,
       embeddingServiceId: normalizeEmbeddingServiceId(input.embeddingProvider, input.embeddingServiceId) ?? null,
+      rerankModel: input.rerankModel,
       updatedBy: context.userId,
       updatedAt: new Date().toISOString(),
     });
@@ -3223,6 +3228,7 @@ function mapCollectionDefaultsRow(row: CollectionDefaultsRow): CollectionDefault
     embeddingProvider: row.embedding_provider,
     embeddingModel: row.embedding_model,
     embeddingServiceId: row.embedding_service_id,
+    rerankModel: row.rerank_model,
     updatedBy: row.updated_by,
     updatedAt: row.updated_at,
   };

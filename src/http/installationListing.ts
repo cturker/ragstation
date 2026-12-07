@@ -24,6 +24,9 @@ import type { InstallationService } from "../installations/service.js";
 import { CONTAINER_VECTOR_STORES } from "../installer/protocol.js";
 import { withoutModelsOfKind, type ModelKindResolver } from "../modelKinds.js";
 import { checkChromaHealth } from "../rag.js";
+import { isRerankModelInstalled } from "../reranking/builtinReranker.js";
+import { loadRerankerCatalog, RERANKERS_WITHOUT_CATALOG } from "../reranking/catalog.js";
+import { builtinRerankModelIds, getBuiltinRerankModelSpec } from "../reranking/models.js";
 import { loadVectorStoreCatalog, type VectorStoreCatalog } from "../vectorstores/catalog.js";
 import { INSTALLABLE_VECTOR_STORE_KINDS, LEGACY_VECTOR_STORE_ID, VECTOR_STORE_LABELS } from "../vectorstores/settings.js";
 import type { VectorStoreResolver } from "../vectorstores/types.js";
@@ -251,6 +254,15 @@ export function createInstallationListing(deps: InstallationListingDeps) {
     };
   }
 
+  /** The rerankers of the catalog, each installed or not, and the ready ones an admin added besides. */
+  async function listRerankModels() {
+    const { cacheDir } = runtimeConfig.embedding;
+    const catalog = await loadRerankerCatalog(runtimeConfig.projectRoot).catch(() => RERANKERS_WITHOUT_CATALOG);
+    const others = builtinRerankModelIds().filter((id) => !catalog.some((entry) => entry.model === id))
+      .map((id) => ({ model: id, label: id, downloadMb: getBuiltinRerankModelSpec(id)?.approxDownloadMb, recommended: false }));
+    return [...catalog, ...others].map((entry) => ({ ...entry, installed: isRerankModelInstalled(entry.model, cacheDir) }));
+  }
+
   /** Every database of the catalog, in its order; the installed ones with their state. */
   async function listVectorStores(catalog: VectorStoreCatalog | null) {
     const installed = await Promise.all(installedVectorStores(deps.vectorStores).map(probeVectorStore));
@@ -281,11 +293,12 @@ export function createInstallationListing(deps: InstallationListingDeps) {
   /** The whole list; `embeddingServices` is only part of the setup page's answer. */
   return async function list(context: RequestContext) {
     const catalog = await loadVectorStoreCatalog(runtimeConfig.projectRoot).catch(() => null);
-    const [installer, vectorStores, models, hostAvailable] = await Promise.all([
+    const [installer, vectorStores, models, hostAvailable, rerankModels] = await Promise.all([
       deps.installations.installerAvailability(),
       listVectorStores(catalog),
       listChoosableModels(context),
       deps.installations.hostOllamaAvailable(),
+      listRerankModels(),
     ]);
     const { ollama, embeddingServices, ...offered } = models;
     return {
@@ -293,6 +306,7 @@ export function createInstallationListing(deps: InstallationListingDeps) {
         installer,
         vectorStores,
         ...offered,
+        rerankModels,
         ollama: { ...ollama, hostAvailable, imageDownloadMb: catalog?.imageDownloadMb ?? null },
         current: deps.installations.current(),
       },

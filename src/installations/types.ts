@@ -5,14 +5,14 @@ import type { InstallableVectorStoreKind } from "../vectorstores/settings.js";
  * exactly those. The shapes GET/POST /v1/admin/installations use.
  */
 
-export type InstallationItemKind = "vector-store" | "ollama" | "embedding-model" | "chat-model";
+export type InstallationItemKind = "vector-store" | "ollama" | "embedding-model" | "chat-model" | "rerank-model";
 export type InstallationItemStatus = "waiting" | "downloading" | "starting" | "ready" | "failed";
 
 export type InstallationErrorCode = "tls_inspection" | "no_space" | "network" | "timeout" | "installer" | "failed";
 export type InstallationError = { code: InstallationErrorCode; message: string; hint?: string };
 
 export type InstallationItem = {
-  /** "store:qdrant", "ollama", "embedding:<provider>:<model>" or "chat:<model>". */
+  /** "store:qdrant", "ollama", "embedding:<provider>:<model>", "chat:<model>" or "rerank:<model>". */
   id: string;
   kind: InstallationItemKind;
   label: string;
@@ -29,6 +29,8 @@ export type InstallationChoices = {
   /** `serviceId`: a model of an embedding service that exists already (nothing to install). */
   embedding: { provider: "builtin" | "ollama" | "openai-compatible"; model: string; serviceId?: string | null };
   chat: { model: string } | null;
+  /** The reranker of new collections; null: none. */
+  rerankModel: string | null;
   createSample: boolean;
 };
 
@@ -48,6 +50,8 @@ export type InstallationRequest = {
   vectorStores: InstallableVectorStoreKind[];
   embeddingModels: Array<{ provider: "builtin" | "ollama"; model: string }>;
   chatModels: string[];
+  /** Rerankers of the catalog (catalog/reranker-models.json). */
+  rerankModels: string[];
   ollama?: OllamaPlace;
   choices?: InstallationChoices;
 };

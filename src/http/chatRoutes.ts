@@ -396,5 +396,5 @@ export function registerChatRoutes(
     }));
   }
 
-  return { listChatServiceModels, findOllamaService, checkOllamaChatModel, chooseOllamaChatModel };
+  return { listChatServiceModels, findOllamaService, ensureOllamaService, checkOllamaChatModel, chooseOllamaChatModel };
 }

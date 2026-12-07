@@ -1,7 +1,7 @@
 import { adminInstallationsUrl, adminMutationRequest, apiRequest, normalizeError } from "../api.js";
 import { confirmDialog } from "../dialog.js";
 import { clearNode, createEl, showErrorToast, showToast } from "../dom.js";
-import { defaultOllamaWhere, embeddingInstallProvider, formatSize, isModelInstalled, isOllamaModel, modelSizeMb } from "../installPlan.js";
+import { defaultOllamaWhere, embeddingInstallProvider, formatSize, isModelInstalled, isOllamaModel, modelSizeMb, rerankerLanguageNote } from "../installPlan.js";
 import { createInstallPoller, installedBadge, overallText, renderInstallItems, renderManualBlock } from "../installProgress.js";
 import { loadServerInfo } from "../serverInfo.js";
 import { state } from "../state.js";
@@ -219,6 +219,19 @@ export function renderSettingsCard() {
                 if (where.ollama) body.ollama = where.ollama;
                 await install(body, title, mb + (where.mb || 0), where.extra);
             }, busy || (helperMissing && !data.ollama?.configured && !data.ollama?.hostAvailable)),
+        });
+    });
+
+    const rerankers = group(card, "Rerankers");
+    (data.rerankModels || []).forEach((model) => {
+        const title = model.label && model.label !== model.model ? `${model.label} (${model.model})` : model.model;
+        const mb = modelSizeMb(model) ?? 0;
+        const installed = isModelInstalled(model);
+        entry(rerankers, {
+            title,
+            installed,
+            details: [model.note, rerankerLanguageNote(model)?.text, "Runs inside RAGStation. Choose it in a collection's settings."],
+            button: installed ? null : installButton(title, formatSize(mb), () => void install({ vectorStores: [], embeddingModels: [], chatModels: [], rerankModels: [model.model] }, title, mb, ""), busy),
         });
     });
 

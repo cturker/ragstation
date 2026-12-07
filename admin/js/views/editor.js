@@ -461,6 +461,7 @@ export async function loadConfigDefaults() {
                 retrievalDistanceThreshold: Number.isFinite(data?.collectionDefaults?.retrievalDistanceThreshold) ? data.collectionDefaults.retrievalDistanceThreshold : "",
                 hybridSearch: data?.collectionDefaults?.hybridSearch === true,
                 neighbourPassages: data?.collectionDefaults?.neighbourPassages === true,
+                rerankModel: typeof data?.collectionDefaults?.rerankModel === "string" ? data.collectionDefaults.rerankModel : "",
             },
             modelDefaults: {
                 embeddingProvider: typeof data?.modelDefaults?.embeddingProvider === "string" ? data.modelDefaults.embeddingProvider : "",
@@ -479,6 +480,8 @@ export async function loadConfigDefaults() {
     if (token === loadTokens.configDefaults) {
         syncHybridCreateDefault();
         syncNeighbourCreateDefault();
+        // A form for a new collection that was opened before the defaults were here.
+        if (!elements.editId?.value && !elements.editRerankModel?.dataset.value) syncRerankFields(null);
         syncConfigDefaultsPanel();
         renderChatLlmStatus();
     }
@@ -600,11 +603,11 @@ export function syncRerankOptions() {
     }
 }
 
-/** Fills the reranking fields from a collection (null: an empty form) and shows the state of its model. */
+/** Fills the reranking fields from a collection (null: a new one, with the default reranker) and shows the state of its model. */
 export function syncRerankFields(collection) {
     const select = elements.editRerankModel;
     if (!select) return;
-    const model = collection?.rerankModel || "";
+    const model = (collection ? collection.rerankModel : state.configDefaults?.collectionDefaults?.rerankModel) || "";
     select.dataset.value = model;
     select.value = model;
     syncRerankOptions();
@@ -880,7 +883,8 @@ export function buildCollectionPayload(mode) {
         addIfNumber(payload, "chunkOverlap", values.chunkOverlap);
         addIfNumber(payload, "retrievalK", values.retrievalK);
         addIfNumber(payload, "retrievalDistanceThreshold", values.retrievalDistanceThreshold);
-        addIfText(payload, "rerankModel", values.rerankModel);
+        // "Off" is sent too: what is left out gets the server's default reranker.
+        payload.rerankModel = values.rerankModel || null;
         addIfNumber(payload, "rerankCandidates", values.rerankCandidates);
         addIfNumber(payload, "rerankMinScore", values.rerankMinScore);
         // Left untouched, a new collection takes the server default (the setting Hybrid search).

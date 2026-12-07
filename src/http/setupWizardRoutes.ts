@@ -58,6 +58,8 @@ export type SetupWizardRouteDeps = CollectionDefaultsRouteDeps & {
     checkOllamaModel(context: RequestContext, model: string): Promise<string[]>;
     chooseOllamaModel(context: RequestContext, model: string): Promise<{ serviceId: string; serviceName: string; model: string }>;
   };
+  /** Starts the chosen reranker in the background. */
+  prepareRerankModel?: (model: string) => void;
   /** Creates the first-run sample collection (injectable for tests). */
   ensureSampleCollection?: typeof ensureSampleCollection;
 };
@@ -117,7 +119,7 @@ export function registerSetupWizardRoutes(
         runtimeConfig,
         logEvent: deps.logEvent,
         checkEmbedding: deps.healthChecks?.checkEmbeddingTarget,
-        defaults: { embedding: defaults.embedding, vectorStoreId: defaults.vectorStoreId },
+        defaults: { embedding: defaults.embedding, vectorStoreId: defaults.vectorStoreId, rerankModel: defaults.rerankModel },
         vectorStores: deps.vectorStores,
         context,
       });
@@ -166,7 +168,7 @@ export function registerSetupWizardRoutes(
       const body = parseBody(
         setupWizardBodySchema,
         req.body,
-        "Send { vectorStoreId, embedding: { provider, model, serviceId?, source? }, chat?: { model, source: \"ollama\" } | null, createSample? }.",
+        "Send { vectorStoreId, embedding: { provider, model, serviceId?, source? }, chat?: { model, source: \"ollama\" } | null, rerankModel?, createSample? }.",
       );
       if ((await getSetupWizardState(deps.registry)) !== SETUP_WIZARD_PENDING) throw notPending();
       const context = res.locals.requestContext as RequestContext;
@@ -184,6 +186,8 @@ export function registerSetupWizardRoutes(
       const chat = body.chat
         ? { ...await deps.chat!.chooseOllamaModel(context, body.chat.model), warnings: chatWarnings }
         : null;
+      // Loaded now, so the first search is reranked already.
+      if (defaults.rerankModel) deps.prepareRerankModel?.(defaults.rerankModel);
       const sample = await createSample(context, defaults, body.createSample !== false);
       res.locals.auditDetails = {
         ...defaultsAuditDetails(input),

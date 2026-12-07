@@ -147,7 +147,7 @@ describe("installing from the setup page and Settings over HTTP", () => {
     assert.equal(before.body.defaults.vectorStoreId, null);
     assert.deepEqual(helper.installed, [], "listing installs nothing");
 
-    const choices = { vectorStoreId: "pgvector", embedding: { provider: "ollama", model: "bge-m3" }, chat: { model: "gemma3:4b" }, createSample: false };
+    const choices = { vectorStoreId: "pgvector", embedding: { provider: "ollama", model: "bge-m3" }, chat: { model: "gemma3:4b" }, rerankModel: null, createSample: false };
     const started = await mutate(owner, "POST", INSTALLATIONS, {
       vectorStores: ["pgvector"], embeddingModels: [{ provider: "ollama", model: "bge-m3" }], chatModels: ["gemma3:4b"], ollama: "docker", choices,
     });
@@ -207,7 +207,7 @@ describe("installing from the setup page and Settings over HTTP", () => {
 
     const listing = await call("GET", INSTALLATIONS, owner);
     assert.equal(listing.headers.get("cache-control"), "no-store");
-    assert.deepEqual(Object.keys(listing.body).sort(), ["chatModels", "current", "embeddingModels", "installer", "ollama", "vectorStores"]);
+    assert.deepEqual(Object.keys(listing.body).sort(), ["chatModels", "current", "embeddingModels", "installer", "ollama", "rerankModels", "vectorStores"]);
   });
 
   it("refuses a second installation, an unknown choice, and an Ollama model without an Ollama", async () => {
@@ -239,7 +239,7 @@ describe("installing from the setup page and Settings over HTTP", () => {
       installer: { status: async () => ({ ok: true, project: "p", running: null, composeProfiles: [], vectorStores: [] }), install: async () => { await gate; return {}; } },
     });
     const context = { tenantId: "default", userId: "owner", requestId: "r" };
-    const request = { vectorStores: ["qdrant" as const], embeddingModels: [], chatModels: [] };
+    const request = { vectorStores: ["qdrant" as const], embeddingModels: [], chatModels: [], rerankModels: [] };
     await slow.start(request, context);
     await assert.rejects(slow.start(request, context), { code: "INSTALLATION_RUNNING", statusCode: 409 });
     release();
@@ -327,6 +327,28 @@ describe("installing from the setup page and Settings over HTTP", () => {
     assert.equal((await mutate(admin, "POST", INSTALLATIONS, { vectorStores: ["qdrant"] })).status, 202);
     await installations.whenIdle();
     assert.equal((await call("GET", "/v1/admin/setup-wizard", admin)).body.required, false);
+  });
+
+  it("installs several models at once and makes their Ollama a service of each kind, once", async () => {
+    const ollama = await ollamaWith(["bge-m3", "nomic-embed-text", "gemma3:4b", "gemma3:1b"]);
+    await start({ ollamaHostUrl: ollama.url, helper: await helperWith() });
+    const owner = await firstAdmin();
+    const body = {
+      embeddingModels: [{ provider: "ollama", model: "bge-m3" }, { provider: "ollama", model: "nomic-embed-text" }],
+      chatModels: ["gemma3:4b", "gemma3:1b"],
+      ollama: "host",
+    };
+    for (let round = 0; round < 2; round += 1) {
+      assert.equal((await mutate(owner, "POST", INSTALLATIONS, body)).status, 202);
+      await installations.whenIdle();
+      const { current } = (await call("GET", INSTALLATIONS, owner)).body;
+      assert.deepEqual(current.items.map((item: { status: string }) => item.status), Array(5).fill("ready"), JSON.stringify(current));
+    }
+    const embedding = (await call("GET", "/v1/admin/embedding-services", owner)).body.services.filter((service: { source: string }) => service.source !== "builtin");
+    const chat = (await call("GET", "/v1/admin/chat-services", owner)).body.services;
+    assert.deepEqual([embedding.length, embedding[0].name, chat.length, chat[0].name], [1, "Ollama", 1, "Ollama"]);
+    // Nobody asked for answers yet: the service is there, the choice is the admin's.
+    assert.equal((await call("GET", "/v1/admin/chat-settings", owner)).body.source, "none");
   });
 
   it("offers the Ollama on this computer when one answers", async () => {

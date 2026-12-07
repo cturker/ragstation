@@ -16,7 +16,9 @@ import {
     isOllamaModel,
     modelSizeMb,
     needsOllamaQuestion,
+    rerankerLanguageNote,
     setupWizardBody,
+    toggleChoice,
 } from "../installPlan.js";
 import {
     createInstallPoller,
@@ -28,12 +30,12 @@ import {
 import { modelKey, preselectedChatModel, preselectedModelKey } from "../setupWizardModels.js";
 import { elements, state } from "../state.js";
 
-// The one-time setup after the first admin, a checkout-like flow: 1 vector databases, 2 embedding model, 3 answers,
-// 4 review, 5 install. The install step posts the choice to /v1/admin/installations, shows the progress, and then
+// The one-time setup after the first admin, a checkout-like flow: 1 vector databases, 2 embedding models, 3 answers,
+// 4 reranking, 5 review, 6 install. The install step posts the choice to /v1/admin/installations, shows the progress, and then
 // saves the defaults with POST /v1/admin/setup-wizard. Everything it lists comes from the server, and the server
 // keeps the choice with the installation, so a reloaded page finishes the same way.
 
-const STEPS = ["store", "model", "answers", "review", "install"];
+const STEPS = ["store", "model", "answers", "rerank", "review", "install"];
 const OPTION = "flex cursor-pointer items-start gap-3 rounded-xl border border-slate-200 bg-white px-4 py-3 shadow-sm hover:border-indigo-300";
 const NOTE = "text-xs text-slate-500";
 const BUTTON = "rounded-xl border border-slate-200 bg-white px-4 py-2 text-sm font-semibold text-slate-700 shadow-sm hover:bg-slate-50";
@@ -52,8 +54,15 @@ export function emptySetupWizardState() {
         reached: 0,
         stores: [],
         defaultStore: "",
+        // The chosen embedding models (keys) and the default of new collections among them.
+        modelKeys: [],
         modelKey: "",
+        // The chosen chat models (none = search only) and the one that writes the answers.
+        chatModels: [],
         chatModel: "",
+        // The chosen rerankers (none = no reranking) and the one new collections use.
+        rerankModels: [],
+        rerankModel: "",
         ollamaWhere: "",
         createSample: false,
         // Once the installation starts the steps before it are closed; "Change choices" opens them again.
@@ -84,13 +93,36 @@ function selectedModel() {
     return models().find((model) => modelKey(model) === wizard().modelKey) || null;
 }
 
+function selectedModels() {
+    return models().filter((model) => wizard().modelKeys.includes(modelKey(model)));
+}
+
 function selectedChatModel() {
     return (wizard().data?.chatModels || []).find((model) => model.model === wizard().chatModel) || null;
 }
 
+function selectedChatModels() {
+    return (wizard().data?.chatModels || []).filter((model) => wizard().chatModels.includes(model.model));
+}
+
+function rerankers() {
+    return wizard().data?.rerankModels || [];
+}
+
 function selection() {
     const w = wizard();
-    return { stores: w.stores, defaultStore: w.defaultStore, embedding: selectedModel(), chat: selectedChatModel(), ollamaWhere: w.ollamaWhere, createSample: w.createSample };
+    return {
+        stores: w.stores,
+        defaultStore: w.defaultStore,
+        embeddings: selectedModels(),
+        embedding: selectedModel(),
+        chats: selectedChatModels(),
+        chat: selectedChatModel(),
+        rerankers: rerankers().filter((model) => w.rerankModels.includes(model.model)),
+        reranker: rerankers().find((model) => model.model === w.rerankModel) || null,
+        ollamaWhere: w.ollamaWhere,
+        createSample: w.createSample,
+    };
 }
 
 function currentPlan() {
@@ -127,13 +159,23 @@ export async function openSetupWizardIfRequired(onDone) {
     const recommended = vectorStores.find((store) => store.recommended) || vectorStores[0];
     const stores = installed.length > 0 ? installed : recommended ? [recommended.id] : [];
     const storedDefault = data.defaults?.vectorStoreId;
+    const firstModel = preselectedModelKey(embeddingModels, data.defaults);
+    const firstChatModel = preselectedChatModel(chatModels);
+    const rerankModels = Array.isArray(data.rerankModels) ? data.rerankModels : [];
+    // As for the databases: the stored one, else an installed one, else the recommended one.
+    const firstReranker = (rerankModels.find((model) => model.model === data.defaults?.rerankModel)
+        || rerankModels.find((model) => model.installed) || rerankModels.find((model) => model.recommended))?.model || "";
     state.setupWizard = {
         ...emptySetupWizardState(),
-        data: { ...data, embeddingModels, vectorStores, chatModels },
+        data: { ...data, embeddingModels, vectorStores, chatModels, rerankModels },
         stores,
         defaultStore: stores.includes(storedDefault) ? storedDefault : stores[0] || "",
-        modelKey: preselectedModelKey(embeddingModels, data.defaults),
-        chatModel: preselectedChatModel(chatModels),
+        modelKeys: firstModel ? [firstModel] : [],
+        modelKey: firstModel,
+        chatModels: firstChatModel ? [firstChatModel] : [],
+        chatModel: firstChatModel,
+        rerankModels: firstReranker ? [firstReranker] : [],
+        rerankModel: firstReranker,
         ollamaWhere: defaultOllamaWhere(data),
         createSample: Boolean(data.sample?.willCreate),
         onDone,
@@ -155,9 +197,14 @@ function resumeInstallation(installation) {
         if (!w.stores.includes(choices.vectorStoreId)) w.stores = [...w.stores, choices.vectorStoreId];
         w.defaultStore = choices.vectorStoreId;
     }
+    const items = bodyFromInstallation(installation, w.data);
     const model = modelOfChoice(choices.embedding);
     if (model) w.modelKey = modelKey(model);
+    w.modelKeys = [...new Set([w.modelKey, ...items.embeddingModels.map((entry) => modelKey(modelOfChoice(entry)))])].filter(Boolean);
     w.chatModel = choices.chat?.model || "";
+    w.chatModels = [...new Set([w.chatModel, ...items.chatModels])].filter(Boolean);
+    w.rerankModel = choices.rerankModel || "";
+    w.rerankModels = [...new Set([w.rerankModel, ...items.rerankModels])].filter(Boolean);
     w.createSample = Boolean(choices.createSample);
     w.installation = installation;
     w.locked = true;
@@ -189,7 +236,7 @@ function showWizardError(message) {
 }
 
 function focusHeading() {
-    const ids = { store: "Store", model: "Model", answers: "Answers", review: "Review", install: "Install" };
+    const ids = { store: "Store", model: "Model", answers: "Answers", rerank: "Rerank", review: "Review", install: "Install" };
     document.getElementById(`setupWizardHeading${ids[STEPS[wizard().step]]}`)?.focus();
 }
 
@@ -215,6 +262,29 @@ function choiceOption({ type, name, id, value, checked, title, installed = false
     return row;
 }
 
+/** Which of several chosen things is the default: a small radio group, only when there is more than one. */
+function renderDefaultChoice(box, { name, title, note, entries, value, onPick }) {
+    if (!clearNode(box) || entries.length < 2) return;
+    const group = createEl("fieldset", "mt-4 rounded-xl border border-slate-200 bg-slate-50 px-4 py-3");
+    group.appendChild(createEl("legend", "px-1 text-sm font-semibold text-slate-900", title));
+    group.appendChild(createEl("p", NOTE, note));
+    entries.forEach((entry) => {
+        const row = createEl("div", "mt-2 flex items-center gap-2");
+        const input = createEl("input", "h-4 w-4");
+        input.type = "radio";
+        input.name = name;
+        input.id = `${name}-${entry.id}`;
+        input.value = entry.value;
+        input.checked = entry.value === value;
+        input.addEventListener("change", () => { if (input.checked) onPick(entry.value); });
+        const label = createEl("label", "break-all-words text-sm text-slate-800", entry.label);
+        label.htmlFor = input.id;
+        row.append(input, label);
+        group.appendChild(row);
+    });
+    box.appendChild(group);
+}
+
 function renderStores() {
     const list = clearNode(elements.setupWizardStores);
     if (!list) return;
@@ -225,29 +295,14 @@ function renderStores() {
         return;
     }
     const defaultBox = createEl("div", "");
-    const renderDefault = () => {
-        clearNode(defaultBox);
-        const chosen = stores.filter((store) => w.stores.includes(store.id));
-        if (chosen.length < 2) return;
-        const group = createEl("fieldset", "mt-4 rounded-xl border border-slate-200 bg-slate-50 px-4 py-3");
-        group.appendChild(createEl("legend", "px-1 text-sm font-semibold text-slate-900", "Default"));
-        group.appendChild(createEl("p", NOTE, "New collections use this one when they name none."));
-        chosen.forEach((store) => {
-            const row = createEl("div", "mt-2 flex items-center gap-2");
-            const input = createEl("input", "h-4 w-4");
-            input.type = "radio";
-            input.name = "setupWizardDefaultStore";
-            input.id = `setupWizardDefaultStore-${store.id}`;
-            input.value = store.id;
-            input.checked = store.id === w.defaultStore;
-            input.addEventListener("change", () => { if (input.checked) w.defaultStore = store.id; });
-            const label = createEl("label", "text-sm text-slate-800", store.label || store.id);
-            label.htmlFor = input.id;
-            row.append(input, label);
-            group.appendChild(row);
-        });
-        defaultBox.appendChild(group);
-    };
+    const renderDefault = () => renderDefaultChoice(defaultBox, {
+        name: "setupWizardDefaultStore",
+        title: "Default",
+        note: "New collections use this one when they name none.",
+        entries: stores.filter((store) => w.stores.includes(store.id)).map((store) => ({ id: store.id, value: store.id, label: store.label || store.id })),
+        value: w.defaultStore,
+        onPick: (value) => { w.defaultStore = value; },
+    });
     stores.forEach((store) => {
         const facts = [];
         if (store.container === false) facts.push({ text: "Runs inside RAGStation, no container.", className: "text-xs text-emerald-700" });
@@ -266,8 +321,9 @@ function renderStores() {
             installed: store.installed === true,
             details: [store.description ? { text: store.description } : null, ...facts],
             onChange: (checked) => {
-                w.stores = checked ? [...w.stores, store.id] : w.stores.filter((id) => id !== store.id);
-                if (!w.stores.includes(w.defaultStore)) w.defaultStore = w.stores[0] || "";
+                const next = toggleChoice(w.stores, w.defaultStore, store.id, checked);
+                w.stores = next.chosen;
+                w.defaultStore = next.defaultKey;
                 renderDefault();
             },
         }));
@@ -293,14 +349,21 @@ function renderModels() {
     const list = clearNode(elements.setupWizardModels);
     if (!list) return;
     const w = wizard();
+    const renderDefault = () => renderDefaultChoice(elements.setupWizardDefaultModel, {
+        name: "setupWizardDefaultModel",
+        title: "Default",
+        note: "New collections use this one when they name none. Each collection can choose another one.",
+        entries: models().map((model, index) => ({ id: index, value: modelKey(model), label: modelTitle(model) })).filter((entry) => w.modelKeys.includes(entry.value)),
+        value: w.modelKey,
+        onPick: (value) => { w.modelKey = value; },
+    });
     models().forEach((model, index) => {
         const where = model.provider === "builtin" ? "Built in: runs inside RAGStation on the CPU." : isOllamaModel(model) ? "Runs in Ollama." : `Embedding service: ${model.serviceName || model.serviceId}.`;
         list.appendChild(choiceOption({
-            type: "radio",
-            name: "setupWizardModel",
+            type: "checkbox",
             id: `setupWizardModel-${index}`,
             value: modelKey(model),
-            checked: modelKey(model) === w.modelKey,
+            checked: w.modelKeys.includes(modelKey(model)),
             title: modelTitle(model),
             installed: isModelInstalled(model),
             details: [
@@ -309,12 +372,19 @@ function renderModels() {
                 Array.isArray(model.languages) && model.languages.length > 0 ? { text: `Languages: ${model.languages.join(", ")}.` } : null,
                 TURKISH[model.turkish] || null,
             ],
-            onChange: (checked, value) => { if (checked) { w.modelKey = value; renderOllamaQuestion(); } },
+            onChange: (checked, value) => {
+                const next = toggleChoice(w.modelKeys, w.modelKey, value, checked);
+                w.modelKeys = next.chosen;
+                w.modelKey = next.defaultKey;
+                renderDefault();
+                renderOllamaQuestion();
+            },
         }));
     });
     (w.data?.embeddingServices || []).filter((service) => !service.reachable || service.authOk === false).forEach((service) => {
         list.appendChild(createEl("p", "text-xs text-amber-700", `${service.name} is not reachable right now${service.error ? ` (${service.error})` : ""}, so its models are not listed.`));
     });
+    renderDefault();
     renderOllamaQuestion();
 }
 
@@ -322,24 +392,41 @@ function renderAnswers() {
     const list = clearNode(elements.setupWizardChatModels);
     if (!list) return;
     const w = wizard();
-    const onChange = (checked, value) => { if (checked) { w.chatModel = value; renderOllamaQuestion(); } };
+    const chatModels = w.data?.chatModels || [];
+    const renderDefault = () => renderDefaultChoice(elements.setupWizardDefaultChat, {
+        name: "setupWizardDefaultChat",
+        title: "Writes the answers",
+        note: "This one is used at first. Change it at any time under Chat services.",
+        entries: chatModels.map((model, index) => ({ id: index, value: model.model, label: modelTitle(model) })).filter((entry) => w.chatModels.includes(entry.value)),
+        value: w.chatModel,
+        onPick: (value) => { w.chatModel = value; },
+    });
+    // "Search only" is the state with no model ticked: ticking it unticks the models, ticking a model unticks it.
+    const onChange = (checked, value) => {
+        const next = value === "" ? { chosen: [], defaultKey: "" } : toggleChoice(w.chatModels, w.chatModel, value, checked);
+        w.chatModels = next.chosen;
+        w.chatModel = next.defaultKey;
+        list.querySelectorAll("input").forEach((input) => {
+            input.checked = input.value === "" ? w.chatModels.length === 0 : w.chatModels.includes(input.value);
+        });
+        renderDefault();
+        renderOllamaQuestion();
+    };
     list.appendChild(choiceOption({
-        type: "radio",
-        name: "setupWizardChatModel",
+        type: "checkbox",
         id: "setupWizardChatModel-none",
         value: "",
-        checked: !selectedChatModel(),
+        checked: w.chatModels.length === 0,
         title: "Search only",
         details: [{ text: "No answers are written: a search finds the passages. Add a chat model later under Chat services or Settings." }],
         onChange,
     }));
-    (w.data?.chatModels || []).forEach((model, index) => {
+    chatModels.forEach((model, index) => {
         list.appendChild(choiceOption({
-            type: "radio",
-            name: "setupWizardChatModel",
+            type: "checkbox",
             id: `setupWizardChatModel-${index}`,
             value: model.model,
-            checked: model.model === w.chatModel,
+            checked: w.chatModels.includes(model.model),
             title: modelTitle(model),
             installed: isModelInstalled(model),
             details: [
@@ -349,14 +436,67 @@ function renderAnswers() {
             onChange,
         }));
     });
+    renderDefault();
     renderOllamaQuestion();
+}
+
+function renderRerankers() {
+    const list = clearNode(elements.setupWizardRerankers);
+    if (!list) return;
+    const w = wizard();
+    const renderDefault = () => renderDefaultChoice(elements.setupWizardDefaultReranker, {
+        name: "setupWizardDefaultReranker",
+        title: "Default",
+        note: "New collections use this one. Each collection can choose another one or none.",
+        entries: rerankers().map((model, index) => ({ id: index, value: model.model, label: model.label || model.model })).filter((entry) => w.rerankModels.includes(entry.value)),
+        value: w.rerankModel,
+        onPick: (value) => { w.rerankModel = value; },
+    });
+    // "No reranking" is the state with no model ticked, like "Search only" of the answers.
+    const onChange = (checked, value) => {
+        const next = value === "" ? { chosen: [], defaultKey: "" } : toggleChoice(w.rerankModels, w.rerankModel, value, checked);
+        w.rerankModels = next.chosen;
+        w.rerankModel = next.defaultKey;
+        list.querySelectorAll("input").forEach((input) => {
+            input.checked = input.value === "" ? w.rerankModels.length === 0 : w.rerankModels.includes(input.value);
+        });
+        renderDefault();
+    };
+    list.appendChild(choiceOption({
+        type: "checkbox",
+        id: "setupWizardReranker-none",
+        value: "",
+        checked: w.rerankModels.length === 0,
+        title: "No reranking",
+        details: [{ text: "Searches are faster. A reranker can be turned on later in each collection's settings." }],
+        onChange,
+    }));
+    rerankers().forEach((model, index) => {
+        const language = rerankerLanguageNote(model);
+        list.appendChild(choiceOption({
+            type: "checkbox",
+            id: `setupWizardReranker-${index}`,
+            value: model.model,
+            checked: w.rerankModels.includes(model.model),
+            title: modelTitle(model),
+            installed: isModelInstalled(model),
+            details: [
+                { text: [model.note, model.license ? `license ${model.license}` : ""].filter(Boolean).join("; ") },
+                !isModelInstalled(model) && Number.isFinite(model.downloadMb) ? { text: `Download: about ${formatSize(model.downloadMb)}.` } : null,
+                language ? { text: language.text, className: language.warning ? "text-xs text-amber-700" : "text-xs text-emerald-700" } : null,
+                model.recommended ? { text: "Recommended for a first start.", className: "text-xs text-indigo-700" } : null,
+            ],
+            onChange,
+        }));
+    });
+    renderDefault();
 }
 
 /** "Where does Ollama run?", shown under the model list that picked an Ollama model (and nothing is configured). */
 function renderOllamaQuestion() {
     const w = wizard();
     const data = w.data;
-    const asked = needsOllamaQuestion(data, selectedModel(), selectedChatModel());
+    const asked = needsOllamaQuestion(data, selectedModels(), selectedChatModels());
     [elements.setupWizardOllamaModel, elements.setupWizardOllamaAnswers].forEach((box) => clearNode(box));
     if (!asked) return;
     const box = STEPS[w.step] === "answers" ? elements.setupWizardOllamaAnswers : elements.setupWizardOllamaModel;
@@ -365,7 +505,7 @@ function renderOllamaQuestion() {
     if (!ollama.hostAvailable && w.ollamaWhere === "host") w.ollamaWhere = "docker";
     const group = createEl("fieldset", "space-y-2 rounded-xl border border-indigo-200 bg-indigo-50 px-4 py-3");
     group.appendChild(createEl("legend", "px-1 text-sm font-semibold text-slate-900", "Where does Ollama run?"));
-    group.appendChild(createEl("p", NOTE, "The model you chose runs in Ollama, and this server has none yet."));
+    group.appendChild(createEl("p", NOTE, "A model you chose runs in Ollama, and this server has none yet."));
     const onChange = (checked, value) => { if (checked) w.ollamaWhere = value; };
     group.appendChild(choiceOption({
         type: "radio",
@@ -432,6 +572,7 @@ function renderReview() {
     line(defaults, "Vector database", store ? store.label || store.id : "-");
     line(defaults, "Embedding model", model ? model.model : "-");
     line(defaults, "Answers", chat ? chat.model : "Search only");
+    line(defaults, "Reranking", w.rerankModel || "None");
 
     const sample = w.data?.sample;
     if (elements.setupWizardSample) {
@@ -511,7 +652,7 @@ function renderInstall() {
         const summary = w.result;
         result.appendChild(createEl("p", "font-semibold", "Your choices are saved."));
         const store = (w.data?.vectorStores || []).find((entry) => entry.id === summary?.vectorStoreId);
-        result.appendChild(createEl("p", "mt-1", `New collections use ${store?.label || summary?.vectorStoreId || w.defaultStore} and ${summary?.embedding?.model || selectedModel()?.model || "the chosen model"}${summary?.chat ? `; answers are written by ${summary.chat.model}` : "; answers are off (search only)"}.`));
+        result.appendChild(createEl("p", "mt-1", `New collections use ${store?.label || summary?.vectorStoreId || w.defaultStore} and ${summary?.embedding?.model || selectedModel()?.model || "the chosen model"}${summary?.chat ? `; answers are written by ${summary.chat.model}` : "; answers are off (search only)"}${w.rerankModel ? `; results are reranked by ${w.rerankModel}` : ""}.`));
         const sample = describeSample(summary?.sample);
         if (sample) result.appendChild(createEl("p", "mt-1", sample));
     }
@@ -541,7 +682,7 @@ export function renderSetupWizard() {
     const w = wizard();
     if (!w.data) return;
     const step = STEPS[w.step] || STEPS[0];
-    const panels = { store: "Store", model: "Model", answers: "Answers", review: "Review", install: "Install" };
+    const panels = { store: "Store", model: "Model", answers: "Answers", rerank: "Rerank", review: "Review", install: "Install" };
     Object.entries(panels).forEach(([key, name]) => {
         elements[`setupWizardStep${name}`]?.classList.toggle("hidden", step !== key);
     });
@@ -565,6 +706,7 @@ export function renderSetupWizard() {
     if (step === "store") renderStores();
     if (step === "model") renderModels();
     if (step === "answers") renderAnswers();
+    if (step === "rerank") renderRerankers();
     if (step === "review") renderReview();
     if (step === "install") renderInstall();
 }
@@ -578,7 +720,7 @@ function goToStep(next, { validate = true } = {}) {
             return;
         }
         if (STEPS[w.step] === "model" && !selectedModel()) {
-            showWizardError("Choose an embedding model.");
+            showWizardError("Choose at least one embedding model.");
             return;
         }
     }

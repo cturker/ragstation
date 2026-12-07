@@ -1,3 +1,4 @@
+import { builtinRerankModelIds } from "../reranking/models.js";
 import { DEFAULT_BUILTIN_EMBEDDING_MODEL, type EmbeddingProvider } from "../embeddings/models.js";
 import type { VectorStoreKind, VectorStoreResolver } from "../vectorstores/types.js";
 import {
@@ -61,6 +62,8 @@ export type ResolvedCollectionDefaults = {
   /** Always an installed store; null while none is installed. */
   vectorStoreId: string | null;
   embedding: EmbeddingDefault;
+  /** The reranker of new collections; null: none (nothing chosen, or the chosen one was removed). */
+  rerankModel: string | null;
   /** "stored": chosen by an admin (setup wizard, Settings); "fallback": nothing chosen (see resolveCollectionDefaults). */
   source: "stored" | "fallback";
   updatedBy: string | null;
@@ -85,6 +88,7 @@ export async function resolveCollectionDefaults(
     return {
       vectorStoreId: fallbackStoreId,
       embedding: fallbackEmbedding ? await fallbackEmbedding() : { ...FALLBACK_EMBEDDING_DEFAULT },
+      rerankModel: null,
       source: "fallback",
       updatedBy: null,
       updatedAt: null,
@@ -97,6 +101,7 @@ export async function resolveCollectionDefaults(
       model: stored.embeddingModel,
       serviceId: stored.embeddingProvider === "openai-compatible" ? stored.embeddingServiceId : null,
     },
+    rerankModel: stored.rerankModel && builtinRerankModelIds().includes(stored.rerankModel) ? stored.rerankModel : null,
     source: "stored",
     updatedBy: stored.updatedBy,
     updatedAt: stored.updatedAt,
@@ -108,6 +113,7 @@ export function serializeCollectionDefaults(defaults: ResolvedCollectionDefaults
   return {
     vectorStoreId: defaults.vectorStoreId,
     embedding: { ...defaults.embedding },
+    rerankModel: defaults.rerankModel,
     source: defaults.source,
     updatedBy: defaults.updatedBy,
     updatedAt: defaults.updatedAt,

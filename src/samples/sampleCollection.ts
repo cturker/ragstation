@@ -60,7 +60,7 @@ export async function ensureSampleCollection(input: {
    * The defaults to create it with (the setup wizard's choice). Without them, the tenant's stored defaults, else the
    * built-in model and the first installed store.
    */
-  defaults?: { embedding: EmbeddingDefault; vectorStoreId?: string | null };
+  defaults?: { embedding: EmbeddingDefault; vectorStoreId?: string | null; rerankModel?: string | null };
   /** The installed vector stores; without them, Chroma only. */
   vectorStores?: Pick<VectorStoreResolver, "list">;
   /** Who creates it: the admin finishing the setup wizard; the server itself at startup. */
@@ -91,6 +91,7 @@ export async function ensureSampleCollection(input: {
     displayName: SAMPLE_COLLECTION_NAME,
     description: "English documents about this backend and how RAG works. Created on the first start; delete it any time.",
     ...(vectorStoreId ? { vectorStoreId } : {}),
+    rerankModel: input.defaults ? input.defaults.rerankModel ?? null : stored!.rerankModel,
   }, runtimeConfig, embedding));
 
   // The collection exists now, and an existing collection stops every later start from trying again. So a failed

@@ -622,6 +622,8 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
         neighbourPassages: runtimeConfig.collectionDefaults.neighbourPassages,
         // The vector database of a NEW collection (GET/PUT /v1/admin/collection-defaults lists the installed ones).
         vectorStoreId: defaults.vectorStoreId,
+        // The reranker of a NEW collection; null: none.
+        rerankModel: defaults.rerankModel,
       },
       // The embedding of a NEW collection that names none: the tenant's default (setup wizard, Settings), else the
       // built-in model. Others come from /embedding-services.
@@ -668,7 +670,7 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
   // ---- Installing databases and models (/v1/admin/installations, and what the setup wizard lists) ----
 
   const installations = deps.installations
-    ?? createInstallationService({ runtimeConfig, vectorStores, registry: deps.registry, logEvent: deps.logEvent });
+    ?? createInstallationService({ runtimeConfig, vectorStores, registry: deps.registry, localModels: deps.localModels, logEvent: deps.logEvent });
   const listInstallations = createInstallationListing({
     registry: deps.registry,
     runtimeConfig,
@@ -687,9 +689,14 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
     vectorStores: deps.vectorStores,
     installations,
     list: listInstallations,
+    // The chat routes are registered below; this runs during an installation.
+    ensureOllamaService: (kind, context) => (kind === "chat" ? chatRoutes.ensureOllamaService(context) : ensureOllamaEmbeddingService(context)),
   }, { middleware: [requireRegistry] });
   registerSetupWizardRoutes(router, {
     ...defaultsRouteDeps,
+    prepareRerankModel: (model) => (deps.prepareRerankModel ?? prepareRerankModel)(model, runtimeConfig.embedding.cacheDir, {
+      threads: runtimeConfig.embedding.builtinThreads,
+    }),
     jobRunner: deps.jobRunner,
     logEvent: deps.logEvent,
     list: listInstallations,
@@ -1081,7 +1088,12 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
       // installed (422 otherwise).
       const defaults = await collectionDefaultsFor(context);
       const input: CreateCollectionInput = buildCreateCollectionInput(
-        { ...parsed.data, vectorStoreId: parsed.data.vectorStoreId ?? defaults.vectorStoreId ?? undefined },
+        {
+          ...parsed.data,
+          vectorStoreId: parsed.data.vectorStoreId ?? defaults.vectorStoreId ?? undefined,
+          // null is a choice (no reranker); only a request that says nothing gets the default one.
+          rerankModel: parsed.data.rerankModel !== undefined ? parsed.data.rerankModel : defaults.rerankModel,
+        },
         runtimeConfig,
         defaults.embedding,
       );
@@ -1446,7 +1458,12 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
       const context = res.locals.requestContext as RequestContext;
       const defaults = await collectionDefaultsFor(context);
       const input = buildCreateCollectionInput(
-        { ...parsed.data, vectorStoreId: parsed.data.vectorStoreId ?? defaults.vectorStoreId ?? undefined },
+        {
+          ...parsed.data,
+          vectorStoreId: parsed.data.vectorStoreId ?? defaults.vectorStoreId ?? undefined,
+          // null is a choice (no reranker); only a request that says nothing gets the default one.
+          rerankModel: parsed.data.rerankModel !== undefined ? parsed.data.rerankModel : defaults.rerankModel,
+        },
         runtimeConfig,
         defaults.embedding,
       );

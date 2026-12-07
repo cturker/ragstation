@@ -5609,6 +5609,9 @@ components:
               description: >-
                 The vector database of a NEW collection (GET /v1/admin/collection-defaults lists the installed
                 ones); null while none is installed.
+            rerankModel:
+              type: [string, "null"]
+              description: The reranker of a NEW collection that names none; null = none.
         modelDefaults:
           type: object
           description: >-
@@ -6590,7 +6593,7 @@ components:
             openai-compatible provider (400). With a serviceId it changes nothing.
     CollectionDefaults:
       type: object
-      required: [vectorStoreId, embedding, source, updatedBy, updatedAt]
+      required: [vectorStoreId, embedding, rerankModel, source, updatedBy, updatedAt]
       properties:
         vectorStoreId:
           type: [string, "null"]
@@ -6607,6 +6610,9 @@ components:
               type: string
             serviceId:
               type: [string, "null"]
+        rerankModel:
+          type: [string, "null"]
+          description: The reranker of new collections; null = none (also when the chosen one was removed).
         source:
           type: string
           enum: [stored, fallback]
@@ -6625,6 +6631,9 @@ components:
           type: string
         embedding:
           $ref: "#/components/schemas/EmbeddingChoice"
+        rerankModel:
+          type: ["string", "null"]
+          description: A reranker of GET /v1/admin/models (rerankModels); null = none. Left out, the stored one stays.
     CollectionDefaultsResponse:
       type: object
       required: [defaults, vectorStores]
@@ -6637,7 +6646,7 @@ components:
             $ref: "#/components/schemas/InstalledVectorStore"
     InstallationsResponse:
       type: object
-      required: [installer, vectorStores, embeddingModels, chatModels, ollama, current]
+      required: [installer, vectorStores, embeddingModels, chatModels, rerankModels, ollama, current]
       properties:
         installer:
           type: object
@@ -6754,6 +6763,36 @@ components:
               pullCommand:
                 type: string
                 description: 'ollama with installed false: the command that pulls it, e.g. "ollama pull bge-m3".'
+        rerankModels:
+          type: array
+          description: >-
+            The rerankers of catalog/reranker-models.json, in its order, then the other ready ones an admin added under
+            Retrieval models. All of them run inside RAGStation.
+          items:
+            type: object
+            required: [model, label, recommended, installed]
+            properties:
+              model:
+                type: string
+                examples: [Horizon-Labs/multilingual-reranker-small]
+              label:
+                type: string
+              downloadMb:
+                type: integer
+              languages:
+                type: string
+              turkish:
+                type: string
+                enum: [focused, supported, "no"]
+              license:
+                type: string
+              note:
+                type: string
+              recommended:
+                type: boolean
+              installed:
+                type: boolean
+                description: Its files are on this machine, or it was added and is ready.
         chatModels:
           type: array
           description: >-
@@ -6873,6 +6912,10 @@ components:
             model:
               type: string
               maxLength: 200
+        rerankModel:
+          type: [string, "null"]
+          default: null
+          maxLength: 200
         createSample:
           type: boolean
           default: true
@@ -6904,6 +6947,15 @@ components:
           type: array
           default: []
           description: Models of catalog/chat-models.json.
+          items:
+            type: string
+            maxLength: 200
+        rerankModels:
+          type: array
+          default: []
+          description: >-
+            Models of catalog/reranker-models.json. The one that comes with RAGStation is downloaded; the others are added as
+            under Retrieval models (checked, downloaded and tested).
           items:
             type: string
             maxLength: 200
@@ -6946,11 +6998,11 @@ components:
       properties:
         id:
           type: string
-          description: '"store:<id>", "ollama", "embedding:<provider>:<model>" or "chat:<model>".'
+          description: '"store:<id>", "ollama", "embedding:<provider>:<model>", "chat:<model>" or "rerank:<model>".'
           examples: [store:qdrant, ollama, embedding:ollama:bge-m3, chat:gemma3:4b]
         kind:
           type: string
-          enum: [vector-store, ollama, embedding-model, chat-model]
+          enum: [vector-store, ollama, embedding-model, chat-model, rerank-model]
         label:
           type: string
         status:
@@ -7044,6 +7096,9 @@ components:
             source:
               type: string
               enum: [ollama]
+        rerankModel:
+          type: ["string", "null"]
+          description: The reranker of new collections; null = none. Left out, the stored one stays.
         createSample:
           type: boolean
           default: true

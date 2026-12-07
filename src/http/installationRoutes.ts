@@ -2,7 +2,7 @@ import type { RequestHandler, Response, Router } from "express";
 import { z } from "zod";
 import { getSetupWizardState, installedVectorStores } from "../collections/defaults.js";
 import { isServerStateStore, SETUP_WIZARD_PENDING, SETUP_WIZARD_STATE_KEY, type CollectionRegistry } from "../collections/types.js";
-import type { InstallationService } from "../installations/service.js";
+import type { InstallationService, OllamaServiceHook } from "../installations/service.js";
 import type { InstallationRequest } from "../installations/types.js";
 import { INSTALLABLE_VECTOR_STORE_KINDS } from "../vectorstores/settings.js";
 import type { VectorStoreResolver } from "../vectorstores/types.js";
@@ -27,6 +27,7 @@ const choicesSchema = z.object({
     serviceId: z.string().trim().min(1).max(200).nullable().optional(),
   }).strict(),
   chat: z.object({ model: modelName }).strict().nullable().default(null),
+  rerankModel: modelName.nullable().default(null),
   createSample: z.boolean().default(true),
 }).strict();
 
@@ -34,6 +35,7 @@ const installationBodySchema: z.ZodType<InstallationRequest, z.ZodTypeDef, unkno
   vectorStores: z.array(z.enum(INSTALLABLE_VECTOR_STORE_KINDS)).max(20).default([]),
   embeddingModels: z.array(z.object({ provider: z.enum(["builtin", "ollama"]), model: modelName }).strict()).max(20).default([]),
   chatModels: z.array(modelName).max(20).default([]),
+  rerankModels: z.array(modelName).max(20).default([]),
   ollama: z.enum(["docker", "host"]).optional(),
   choices: choicesSchema.optional(),
 }).strict();
@@ -45,6 +47,8 @@ export function registerInstallationRoutes(
     vectorStores?: VectorStoreResolver;
     installations: InstallationService;
     list: InstallationListing;
+    /** Adds the Ollama of RAG_OLLAMA_URL to the embedding or chat services when a model was installed into it. */
+    ensureOllamaService?: OllamaServiceHook;
   },
   options: { middleware: RequestHandler[] },
 ) {
@@ -91,7 +95,7 @@ export function registerInstallationRoutes(
         ...(body.ollama ? { ollama: body.ollama } : {}),
       };
       const hadNoStore = installedVectorStores(deps.vectorStores).length === 0;
-      const installation = await installations.start(body, context);
+      const installation = await installations.start(body, context, deps.ensureOllamaService);
       res.locals.auditDetails.installationId = installation.id;
       await keepSetupPagePending(context, hadNoStore);
       res.setHeader("Cache-Control", "no-store");
