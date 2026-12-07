@@ -17,8 +17,8 @@ import type {
 } from "./types.js";
 
 /**
- * The installed vector stores (RAG_VECTOR_STORES): one resolver per process, created by src/server.ts and src/index.ts
- * and injected everywhere (app, job runner, build, cleanup). A store's adapter and its database client are created on
+ * The installed vector stores (RAG_VECTOR_STORES, and the ones installed while the server runs): one resolver per
+ * process, created by src/server.ts and src/index.ts and injected everywhere (app, job runner, build, cleanup). A store's adapter and its database client are created on
  * its first use and kept; a store that is not installed is never loaded. Client modules are imported one at a time:
  * some (Milvus's CommonJS SDK, Weaviate's gRPC stack) fail when loaded while another one is still loading.
  */
@@ -38,6 +38,22 @@ export interface InstalledVectorStores extends VectorStoreResolver {
   describe(): InstalledVectorStoreInfo[];
   /** Closes the clients of the stores that were loaded. */
   close(): Promise<void>;
+}
+
+/**
+ * The resolver that can take a store installed while the server runs: everyone who holds it sees the store at once (no
+ * restart, which would sign everyone out).
+ */
+export interface ExtendableVectorStores extends InstalledVectorStores {
+  /** A store that is not installed (not listed), to try its connection first; the caller closes it. */
+  connect(settings: VectorStoreSettings): VectorStore;
+  /** Installs a store. One with this id that is there already is kept: false. */
+  add(settings: VectorStoreSettings): boolean;
+}
+
+export function isExtendableVectorStores(resolver: VectorStoreResolver): resolver is ExtendableVectorStores {
+  const candidate = resolver as Partial<ExtendableVectorStores>;
+  return typeof candidate.add === "function" && typeof candidate.connect === "function";
 }
 
 /** Creates one store's adapter from its settings; may import its client module (called one at a time). */
@@ -235,28 +251,30 @@ class LazyVectorStore implements VectorStore {
 function notInstalled(storeId: string, installed: string[]): VectorStoreError {
   return new VectorStoreError(
     "not_configured",
-    `Vector store "${storeId}" is not installed on this server (installed: ${installed.join(", ") || "none"}; RAG_VECTOR_STORES in .env).`,
+    `Vector store "${storeId}" is not installed on this server (installed: ${installed.join(", ") || "none"}). An admin installs it in the admin panel (Settings).`,
     { storeId },
   );
 }
 
-/** The resolver of the stores in `runtimeConfig.vectorStores`; `factories` replace adapters by kind (tests). */
+/**
+ * The resolver of the stores in `runtimeConfig.vectorStores`; `factories` replace adapters by kind (tests). A store
+ * added later is put into `runtimeConfig.vectorStores` too: its secrets are redacted from there.
+ */
 export function createVectorStoreResolver(
   runtimeConfig: { vectorStores?: VectorStoreSettings[]; chromaUrl?: string },
   factories: VectorStoreFactories = {},
-): InstalledVectorStores {
-  const configured = runtimeConfig.vectorStores
+): ExtendableVectorStores {
+  const configured: VectorStoreSettings[] = runtimeConfig.vectorStores
     ?? [{ id: LEGACY_VECTOR_STORE_ID, kind: "chroma", label: VECTOR_STORE_LABELS.chroma, url: runtimeConfig.chromaUrl ?? "http://localhost:8000" }];
   const stores = new Map<string, LazyVectorStore>();
-  for (const entry of configured) {
-    if (stores.has(entry.id)) continue;
+  const create = (entry: VectorStoreSettings): LazyVectorStore => {
     // runtimeConfig.chromaUrl stays the one source of Chroma's address (a copied config may change it).
     const settings: VectorStoreSettings = entry.kind === "chroma" && runtimeConfig.chromaUrl
       ? { ...entry, url: runtimeConfig.chromaUrl }
       : entry;
-    const factory = factories[settings.kind] ?? DEFAULT_VECTOR_STORE_FACTORIES[settings.kind];
-    stores.set(settings.id, new LazyVectorStore(settings, factory));
-  }
+    return new LazyVectorStore(settings, factories[settings.kind] ?? DEFAULT_VECTOR_STORE_FACTORIES[settings.kind]);
+  };
+  for (const entry of configured) if (!stores.has(entry.id)) stores.set(entry.id, create(entry));
   return {
     get(storeId) {
       const store = stores.get(storeId);
@@ -265,6 +283,15 @@ export function createVectorStoreResolver(
     },
     list: () => [...stores.values()],
     describe: () => [...stores.values()].map((store) => store.describe()),
+    connect: create,
+    add(settings) {
+      if (stores.has(settings.id)) return false;
+      stores.set(settings.id, create(settings));
+      const listed = runtimeConfig.vectorStores ?? configured;
+      // A new array: copies of the config made before keep their own list.
+      if (!listed.some((entry) => entry.id === settings.id)) runtimeConfig.vectorStores = [...listed, settings];
+      return true;
+    },
     async close() {
       await Promise.allSettled([...stores.values()].map((store) => store.close()));
     },
@@ -315,9 +342,9 @@ export function isVectorStoreInstalled(resolver: VectorStoreResolver, storeId: s
   return resolver.list().some((store) => store.id === storeId);
 }
 
-/** The store new collections get when they name none: the first installed one. */
-export function defaultVectorStoreId(resolver: VectorStoreResolver): string {
-  return resolver.list()[0]?.id ?? LEGACY_VECTOR_STORE_ID;
+/** The store new collections get when they name none: the first installed one; null while there is none. */
+export function defaultVectorStoreId(resolver: VectorStoreResolver): string | null {
+  return resolver.list()[0]?.id ?? null;
 }
 
 /**

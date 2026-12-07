@@ -898,6 +898,18 @@ class SqliteCollectionRegistry implements CollectionRegistry, AdminUserStore, Se
     return rows.map((row) => row.rerank_model);
   }
 
+  listVectorStoresInUse(): string[] {
+    const rows = this.db
+      .prepare(`
+        SELECT vector_store_id AS id FROM collections WHERE status != 'archived'
+        UNION SELECT active_vector_store_id FROM collections WHERE status != 'archived' AND active_vector_store_id IS NOT NULL
+        UNION SELECT vector_store_id FROM physical_collections WHERE status != 'deleted'
+        ORDER BY id
+      `)
+      .all() as Array<{ id: string }>;
+    return rows.map((row) => row.id);
+  }
+
   setIndexJobSourceFingerprint(jobId: string, fingerprint: string, files?: SourceFileStamp[]): void {
     if (files) {
       this.db

@@ -1,8 +1,9 @@
 import { normalizeModelId, type FetchLike } from "../providers/openaiCompatible.js";
 
 /**
- * The Ollama of RAG_OLLAMA_URL (install.sh writes it): which models it has, and how its address compares with an
- * embedding service's base URL. Free GET requests only; never a pull, an embedding or a generation.
+ * The Ollama of RAG_OLLAMA_URL (the setup page installs it): which models it has, and how its address compares with an
+ * embedding service's base URL. Free GET requests only, never an embedding or a generation (a pull is an
+ * installation: src/installations/ollamaPull.ts).
  */
 
 /** The name of the embedding service the setup page creates for this Ollama. */

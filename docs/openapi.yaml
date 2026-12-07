@@ -909,12 +909,12 @@ paths:
       summary: The one-time setup wizard after the first admin, with what it offers
       description: >-
         required is true from the first admin's creation (POST /v1/admin/setup) until an admin finishes the wizard;
-        servers from before the wizard, and admins added any other way, never have one. Lists the installed vector
-        databases with a reachability check, the built-in models (size, downloaded or not) and the models every
-        embedding service of the tenant offers, the chat models of the server's Ollama (chatModels, for the
-        optional "Answers" step), the current defaults and whether finishing it creates the sample collection. An
-        Ollama that does not answer is never an error: nothing of it is installed then. Needs the read capability;
-        only manageSettings can finish it.
+        servers from before the wizard, and admins added any other way, have one only while no vector database is
+        installed. Everything GET /v1/admin/installations lists (what can be installed, what is, the running
+        installation), plus the models every embedding service of the tenant offers, the current defaults and whether
+        finishing it creates the sample collection. The page has what was chosen installed first (POST
+        /v1/admin/installations) and then finishes. An Ollama that does not answer is never an error: nothing of it is
+        installed then. Needs the read capability; only manageSettings can install and finish.
       security:
         - AdminSessionCookie: []
       responses:
@@ -988,6 +988,126 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ApiErrorResponse"
+  /v1/admin/installations:
+    get:
+      tags: [Admin Settings]
+      operationId: getInstallations
+      summary: What can be installed on this server and what is (manageSettings)
+      description: >-
+        Every vector database and every model of the catalogs, installed or not, the server's Ollama, whether the
+        installer helper is there and the current installation. The installed databases are pinged and the Ollama is
+        asked for its models; nothing is downloaded.
+      security:
+        - AdminSessionCookie: []
+      responses:
+        "200":
+          description: The databases, the models, Ollama and the helper
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/CacheControlNoStore"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InstallationsResponse"
+        "401":
+          $ref: "#/components/responses/ApiError"
+        "403":
+          $ref: "#/components/responses/ApiError"
+    post:
+      tags: [Admin Settings]
+      operationId: startInstallation
+      summary: Install databases and models (manageSettings; action token)
+      description: >-
+        Installs exactly what the request names, in the background, in this order: databases, Ollama, models. A database
+        or an Ollama in a container is installed by the installer helper (it downloads the image, names it in .env and
+        starts it) and used as soon as it answers, without a restart. One failed item does not stop the others, except
+        that the models of an Ollama that failed also fail. What is installed already is skipped, so the same request
+        again is a retry. Only models of the catalogs can be installed (embedding provider builtin: any built-in model).
+        The audit log records installation_start and, at the end, installation_finish.
+      security:
+        - AdminSessionCookie: []
+      parameters:
+        - $ref: "#/components/parameters/XAdminActionToken"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/InstallationRequest"
+      responses:
+        "202":
+          description: The installation that was started; its progress is at GET /v1/admin/installations/current
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/CacheControlNoStore"
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [installation]
+                properties:
+                  installation:
+                    $ref: "#/components/schemas/Installation"
+        "400":
+          description: INVALID_REQUEST_BODY (also for a model outside the catalogs)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiErrorResponse"
+        "401":
+          $ref: "#/components/responses/ApiError"
+        "403":
+          $ref: "#/components/responses/ApiError"
+        "409":
+          description: INSTALLATION_RUNNING (one at a time)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiErrorResponse"
+        "422":
+          description: OLLAMA_REQUIRED (an Ollama model was asked, the server has no Ollama and "ollama" was not sent)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiErrorResponse"
+        "503":
+          description: >-
+            INSTALLER_UNAVAILABLE (a container was asked and the installer helper is not there; details.reason, and
+            details.manual with the .env lines and the command to do it by hand)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiErrorResponse"
+  /v1/admin/installations/current:
+    get:
+      tags: [Admin Settings]
+      operationId: getCurrentInstallation
+      summary: The running installation, or the last one (manageSettings)
+      description: >-
+        Cheap: the progress is read from memory, so a page can ask every second. null before the first installation and
+        after a restart of the server.
+      security:
+        - AdminSessionCookie: []
+      responses:
+        "200":
+          description: The installation, or null
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/CacheControlNoStore"
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [installation]
+                properties:
+                  installation:
+                    oneOf:
+                      - $ref: "#/components/schemas/Installation"
+                      - type: "null"
+        "401":
+          $ref: "#/components/responses/ApiError"
+        "403":
+          $ref: "#/components/responses/ApiError"
   /v1/admin/collections:
     post:
       tags: [Admin Collections]
@@ -1034,6 +1154,12 @@ paths:
                 $ref: "#/components/schemas/ApiErrorResponse"
         "404":
           description: EMBEDDING_SERVICE_NOT_FOUND (embeddingServiceId names no embedding service of the tenant); nothing is created.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiErrorResponse"
+        "409":
+          description: NO_VECTOR_STORE (no vector database is installed on this server yet; the setup page installs one)
           content:
             application/json:
               schema:
@@ -1097,6 +1223,12 @@ paths:
           $ref: "#/components/responses/ApiError"
         "400":
           $ref: "#/components/responses/ApiError"
+        "409":
+          description: NO_VECTOR_STORE (no vector database is installed on this server yet; the setup page installs one)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiErrorResponse"
         "404":
           description: EMBEDDING_SERVICE_NOT_FOUND (embeddingServiceId names no embedding service of the tenant)
           content:
@@ -1226,8 +1358,9 @@ paths:
       operationId: listAdminVectorStores
       summary: The vector databases installed on this server, their reachability and how many collections use each
       description: >-
-        Only the stores listed in RAG_VECTOR_STORES (.env) are installed; a collection can use only these
-        (vectorStoreId on create and update). The first one is the default of new collections. Each store is
+        The stores of RAG_VECTOR_STORES (.env) and the ones installed since the server started (POST
+        /v1/admin/installations); none on a new install. A collection can use only these (vectorStoreId on create and
+        update). The first one is the default of new collections. Each store is
         checked (a free reachability call) on every request; addresses are shown with passwords and keys
         redacted. Needs the read capability (every role); no action token.
       security:
@@ -3168,6 +3301,10 @@ components:
             - LAST_ADMIN
             - PASSWORD_INVALID
             - VECTOR_STORE_NOT_INSTALLED
+            - NO_VECTOR_STORE
+            - INSTALLATION_RUNNING
+            - INSTALLER_UNAVAILABLE
+            - OLLAMA_REQUIRED
             - INTERNAL_ERROR
         message:
           type: string
@@ -3189,8 +3326,8 @@ components:
         vectorStores:
           type: array
           description: >-
-            The vector databases installed on this server (RAG_VECTOR_STORES), in order: the first is the default of
-            new collections. A collection's vectorStoreId must be one of these ids. Reachability and use: GET
+            The vector databases installed on this server, in order: the first is the default of new collections; empty
+            on a new install. A collection's vectorStoreId must be one of these ids. Reachability and use: GET
             /v1/admin/vector-stores.
           items:
             $ref: "#/components/schemas/VectorStoreSummary"
@@ -3379,7 +3516,7 @@ components:
               description: Its address (a folder for LanceDB) with passwords and keys replaced by ***.
             default:
               type: boolean
-              description: The default of new collections (the first store of RAG_VECTOR_STORES).
+              description: The default of new collections (the first installed store).
             reachable:
               type: boolean
             latencyMs:
@@ -3402,8 +3539,8 @@ components:
           items:
             $ref: "#/components/schemas/AdminVectorStore"
         defaultVectorStoreId:
-          type: string
-          description: The store a new collection gets when the request names none.
+          type: [string, "null"]
+          description: The store a new collection gets when the request names none; null while none is installed.
     ReadyVectorStore:
       allOf:
         - $ref: "#/components/schemas/VectorStoreSummary"
@@ -3569,7 +3706,7 @@ components:
               $ref: "#/components/schemas/DependencyAvailability"
             chroma:
               $ref: "#/components/schemas/DependencyAvailability"
-              description: Only when Chroma is installed (RAG_VECTOR_STORES); every store is in vectorStores.
+              description: Only when Chroma is installed; every store is in vectorStores.
             chat:
               type: object
               required: [ok, configured]
@@ -3580,7 +3717,7 @@ components:
                   type: boolean
         vectorStores:
           type: array
-          description: Every installed vector store (RAG_VECTOR_STORES), in order (the first is the default of new collections).
+          description: Every installed vector store, in order (the first is the default of new collections).
           items:
             $ref: "#/components/schemas/ReadyVectorStore"
         config:
@@ -3712,11 +3849,12 @@ components:
         vectorStores:
           type: array
           description: >-
-            Every installed vector store (RAG_VECTOR_STORES) with its reachability and the request tenant's active
+            Every installed vector store with its reachability and the request tenant's active
             indexes in it. Chroma's check keeps the codes CHROMA_REACHABLE / CHROMA_UNREACHABLE; the others are
             VECTOR_STORE_REACHABLE / VECTOR_STORE_UNREACHABLE with details.vectorStoreId. Active indexes of the tenant
             in a store that is not installed are the blocker VECTOR_STORE_NOT_INSTALLED (retrieve and query;
-            details.vectorStoreId, details.activeCollections).
+            details.vectorStoreId, details.activeCollections). Empty on a new install: the blocker NO_VECTOR_STORE
+            then says which step of the setup is next.
           items:
             $ref: "#/components/schemas/ReadyVectorStore"
         capabilities:
@@ -3754,7 +3892,7 @@ components:
           properties:
             chroma:
               type: object
-              description: Only when Chroma is installed (RAG_VECTOR_STORES).
+              description: Only when Chroma is installed.
               additionalProperties: true
             vectorStores:
               type: array
@@ -5040,8 +5178,9 @@ components:
           maxLength: 64
           description: >-
             The vector store the collection's index is built in: the id of an installed store (GET
-            /v1/admin/vector-stores, server-info vectorStores). Omitted: the server's default store (the first of
-            RAG_VECTOR_STORES). A store that is not installed: 422 VECTOR_STORE_NOT_INSTALLED.
+            /v1/admin/vector-stores, server-info vectorStores). Omitted: the default store (GET
+            /v1/admin/collection-defaults). A store that is not installed: 422 VECTOR_STORE_NOT_INSTALLED; none is
+            installed yet: 409 NO_VECTOR_STORE.
         embeddingModel:
           type: string
           minLength: 1
@@ -5466,10 +5605,10 @@ components:
             neighbourPassages:
               type: boolean
             vectorStoreId:
-              type: string
+              type: [string, "null"]
               description: >-
                 The vector database of a NEW collection (GET /v1/admin/collection-defaults lists the installed
-                ones).
+                ones); null while none is installed.
         modelDefaults:
           type: object
           description: >-
@@ -6454,8 +6593,10 @@ components:
       required: [vectorStoreId, embedding, source, updatedBy, updatedAt]
       properties:
         vectorStoreId:
-          type: string
-          description: Always an installed store (a stored one that is no longer installed gives way to the first).
+          type: [string, "null"]
+          description: >-
+            Always an installed store (a stored one that is no longer installed gives way to the first); null while none
+            is installed.
         embedding:
           type: object
           required: [provider, model, serviceId]
@@ -6494,35 +6635,67 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/InstalledVectorStore"
-    SetupWizardResponse:
+    InstallationsResponse:
       type: object
-      required: [required, vectorStores, embeddingModels, embeddingServices, ollama, chatModels, defaults, sample]
+      required: [installer, vectorStores, embeddingModels, chatModels, ollama, current]
       properties:
-        required:
-          type: boolean
-          description: True while the wizard is pending (from the first admin until an admin finishes it).
+        installer:
+          type: object
+          required: [available]
+          description: The helper that installs containers. Without it, the databases and Ollama are installed by hand.
+          properties:
+            available:
+              type: boolean
+            reason:
+              type: string
+              description: Only when it is not available.
+            manual:
+              $ref: "#/components/schemas/ManualInstallation"
         vectorStores:
           type: array
+          description: Every database of catalog/vector-stores.json, in its order.
           items:
-            allOf:
-              - $ref: "#/components/schemas/InstalledVectorStore"
-              - type: object
-                required: [reachable]
-                properties:
-                  reachable:
-                    type: boolean
-                  latencyMs:
-                    type: integer
-                  version:
-                    type: string
-                  error:
-                    type: string
+            type: object
+            required: [id, kind, label, description, container, downloadMb, recommended, note, installed]
+            properties:
+              id:
+                type: string
+                examples: [qdrant]
+              kind:
+                type: string
+              label:
+                type: string
+              description:
+                type: string
+                description: What it is good for, in one sentence.
+              container:
+                type: boolean
+                description: Runs in a container of its own (installing it needs the helper); false for LanceDB.
+              downloadMb:
+                type: integer
+                description: Download size of its image; 0 when there is nothing to download.
+              recommended:
+                type: boolean
+              note:
+                type: string
+              installed:
+                type: boolean
+              reachable:
+                type: boolean
+                description: Only when installed, like the fields below.
+              latencyMs:
+                type: integer
+              version:
+                type: string
+              error:
+                type: string
         embeddingModels:
           type: array
           description: >-
             In this order: the built-in models (with size and whether they are downloaded already), the catalog's
-            Ollama models that are pulled into the Ollama of RAG_OLLAMA_URL, every model the tenant's embedding
-            services list, and the catalog's Ollama models that are not pulled yet (never a default).
+            Ollama models that are pulled into the server's Ollama, every model the tenant's embedding services list,
+            and the catalog's Ollama models that are not pulled yet (all of them without an Ollama; never a default
+            until they are installed).
           items:
             type: object
             required: [provider, model, serviceId, serviceName, source]
@@ -6562,6 +6735,9 @@ components:
               contextTokens:
                 type: integer
                 description: The longest input in tokens (builtin when the catalog has it, ollama).
+              languages:
+                type: string
+                description: The languages of the model, from the catalog (builtin when the catalog has it, ollama).
               turkish:
                 type: string
                 enum: [focused, supported, "no"]
@@ -6578,54 +6754,13 @@ components:
               pullCommand:
                 type: string
                 description: 'ollama with installed false: the command that pulls it, e.g. "ollama pull bge-m3".'
-        ollama:
-          type: object
-          description: >-
-            The Ollama of RAG_OLLAMA_URL. An Ollama that does not answer is never an error: reachable is false, a
-            note says so and no Ollama model is listed.
-          required: [configured]
-          properties:
-            configured:
-              type: boolean
-              description: Whether RAG_OLLAMA_URL is set. False, the other fields are left out.
-            baseUrl:
-              type: string
-              description: Its OpenAI-compatible base URL (RAG_OLLAMA_URL with /v1), what its embedding service uses.
-            serviceId:
-              type: [string, "null"]
-              description: The tenant's embedding service with that base URL, or null.
-            reachable:
-              type: boolean
-              description: Whether it listed its models (GET /api/tags, else GET /v1/models).
-            note:
-              type: string
-              description: Why no Ollama model can be chosen (it does not answer, or none of the catalog's is pulled).
-        embeddingServices:
-          type: array
-          description: The tenant's embedding services with their reachability (a free GET /models).
-          items:
-            type: object
-            required: [id, name, reachable, authOk, modelCount]
-            properties:
-              id:
-                type: string
-              name:
-                type: string
-              reachable:
-                type: boolean
-              authOk:
-                type: boolean
-              modelCount:
-                type: integer
-              error:
-                type: string
         chatModels:
           type: array
           description: >-
-            The "Answers" step: chat models of the Ollama of RAG_OLLAMA_URL. The installed ones first (the models of
-            catalog/chat-models.json that are pulled, then other pulled models Ollama itself calls chat-only), then
-            the catalog's models that are not pulled, with their pull command; those cannot be chosen. Empty without
-            RAG_OLLAMA_URL; nothing is installed while Ollama does not answer. Embedding models are never listed.
+            Chat models for the server's Ollama. The installed ones first (the models of catalog/chat-models.json that
+            are pulled, then other pulled models Ollama itself calls chat-only), then the catalog's models that are not
+            pulled, with their pull command; those are installed first. Without an Ollama, and while it does not
+            answer, nothing is installed. Embedding models are never listed.
           items:
             type: object
             required: [model, label, source, serviceId, installed]
@@ -6651,17 +6786,241 @@ components:
               pullCommand:
                 type: string
                 description: Only when not installed, e.g. "ollama pull gemma3:4b".
-        defaults:
-          $ref: "#/components/schemas/CollectionDefaults"
-        sample:
+        ollama:
           type: object
-          required: [name, willCreate]
+          description: >-
+            The server's Ollama (RAG_OLLAMA_URL, or the one installed since the server started). One that does not
+            answer is never an error: reachable is false and a note says so.
+          required: [configured, reachable, where, hostAvailable, imageDownloadMb, baseUrl, serviceId]
           properties:
-            name:
-              type: string
-            willCreate:
+            configured:
               type: boolean
-              description: Whether finishing the wizard creates the sample collection (first start, documents present).
+              description: Whether the server has an Ollama address.
+            reachable:
+              type: boolean
+              description: Whether it listed its models (GET /api/tags, else GET /v1/models).
+            where:
+              type: [string, "null"]
+              enum: [docker, host, other, null]
+              description: >-
+                docker: the ollama container of docker-compose.yml. host: an Ollama on this computer
+                (host.docker.internal). other: an address of one's own. null: not configured.
+            hostAvailable:
+              type: boolean
+              description: Whether an Ollama on this computer answers (http://host.docker.internal:11434).
+            imageDownloadMb:
+              type: [integer, "null"]
+              description: Download size of the Ollama container's image; null when the catalog cannot be read.
+            baseUrl:
+              type: [string, "null"]
+              description: Its OpenAI-compatible base URL (with /v1), what its embedding and chat service use.
+            serviceId:
+              type: [string, "null"]
+              description: The tenant's embedding service with that base URL, or null.
+            note:
+              type: string
+              description: Why its models are not known (it does not answer, or the catalog cannot be read).
+        current:
+          description: The running or last installation, as GET /v1/admin/installations/current returns it.
+          oneOf:
+            - $ref: "#/components/schemas/Installation"
+            - type: "null"
+    ManualInstallation:
+      type: object
+      required: [env, command]
+      description: How to install by hand. Never a secret; a password is a placeholder to replace.
+      properties:
+        env:
+          type: array
+          description: Lines for the .env next to docker-compose.yml.
+          items:
+            type: string
+          examples: [["RAG_VECTOR_STORES=qdrant", "COMPOSE_PROFILES=qdrant"]]
+        command:
+          type: string
+          examples: [docker compose up -d]
+    InstallationChoices:
+      type: object
+      additionalProperties: false
+      required: [vectorStoreId, embedding]
+      description: >-
+        The setup page's answers. They are only kept with the installation, so that a reloaded page can finish with
+        POST /v1/admin/setup-wizard; they install nothing by themselves.
+      properties:
+        vectorStoreId:
+          type: string
+          maxLength: 64
+        embedding:
+          type: object
+          additionalProperties: false
+          required: [provider, model]
+          properties:
+            provider:
+              type: string
+              enum: [builtin, ollama, openai-compatible]
+              description: 'openai-compatible: a model of an embedding service the tenant has already (serviceId).'
+            model:
+              type: string
+              maxLength: 200
+            serviceId:
+              type: [string, "null"]
+        chat:
+          type: [object, "null"]
+          default: null
+          additionalProperties: false
+          required: [model]
+          properties:
+            model:
+              type: string
+              maxLength: 200
+        createSample:
+          type: boolean
+          default: true
+    InstallationRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        vectorStores:
+          type: array
+          default: []
+          items:
+            type: string
+            enum: [chroma, qdrant, pgvector, weaviate, milvus, lancedb]
+        embeddingModels:
+          type: array
+          default: []
+          items:
+            type: object
+            additionalProperties: false
+            required: [provider, model]
+            properties:
+              provider:
+                type: string
+                enum: [builtin, ollama]
+              model:
+                type: string
+                maxLength: 200
+        chatModels:
+          type: array
+          default: []
+          description: Models of catalog/chat-models.json.
+          items:
+            type: string
+            maxLength: 200
+        ollama:
+          type: string
+          enum: [docker, host]
+          description: >-
+            Where the Ollama runs when the server has none yet: in a container (downloaded) or on this computer (it must
+            answer already). Needed for an Ollama model then; ignored when the server has an Ollama.
+        choices:
+          $ref: "#/components/schemas/InstallationChoices"
+    Installation:
+      type: object
+      required: [id, status, startedAt, finishedAt, choices, items]
+      properties:
+        id:
+          type: string
+        status:
+          type: string
+          enum: [running, succeeded, failed]
+          description: failed when at least one item failed.
+        startedAt:
+          type: string
+          format: date-time
+        finishedAt:
+          type: [string, "null"]
+          format: date-time
+        choices:
+          oneOf:
+            - $ref: "#/components/schemas/InstallationChoices"
+            - type: "null"
+        items:
+          type: array
+          description: In the order they are installed.
+          items:
+            $ref: "#/components/schemas/InstallationItem"
+    InstallationItem:
+      type: object
+      required: [id, kind, label, status, percent]
+      properties:
+        id:
+          type: string
+          description: '"store:<id>", "ollama", "embedding:<provider>:<model>" or "chat:<model>".'
+          examples: [store:qdrant, ollama, embedding:ollama:bge-m3, chat:gemma3:4b]
+        kind:
+          type: string
+          enum: [vector-store, ollama, embedding-model, chat-model]
+        label:
+          type: string
+        status:
+          type: string
+          enum: [waiting, downloading, starting, ready, failed]
+          description: ready also for something that was installed already.
+        percent:
+          type: [integer, "null"]
+          description: 0 to 100; null while it is not known.
+        doneBytes:
+          type: integer
+        totalBytes:
+          type: integer
+        error:
+          type: object
+          required: [code, message]
+          description: Only when failed.
+          properties:
+            code:
+              type: string
+              enum: [tls_inspection, no_space, network, timeout, installer, failed]
+              description: >-
+                tls_inspection: a proxy re-signs the connection and its certificate is not trusted (the hint names
+                EXTRA_CA_CERTS in .env). installer: Docker or .env could not be used.
+            message:
+              type: string
+            hint:
+              type: string
+              description: What to do about it.
+    SetupWizardResponse:
+      allOf:
+        - $ref: "#/components/schemas/InstallationsResponse"
+        - type: object
+          required: [required, embeddingServices, defaults, sample]
+          properties:
+            required:
+              type: boolean
+              description: >-
+                True while the wizard is pending (from the first admin until an admin finishes it), and for a server
+                without a stored wizard state while no vector database is installed.
+            embeddingServices:
+              type: array
+              description: The tenant's embedding services with their reachability (a free GET /models).
+              items:
+                type: object
+                required: [id, name, reachable, authOk, modelCount]
+                properties:
+                  id:
+                    type: string
+                  name:
+                    type: string
+                  reachable:
+                    type: boolean
+                  authOk:
+                    type: boolean
+                  modelCount:
+                    type: integer
+                  error:
+                    type: string
+            defaults:
+              $ref: "#/components/schemas/CollectionDefaults"
+            sample:
+              type: object
+              required: [name, willCreate]
+              properties:
+                name:
+                  type: string
+                willCreate:
+                  type: boolean
+                  description: Whether finishing the wizard creates the sample collection (first start, documents present).
     SetupWizardRequest:
       type: object
       additionalProperties: false
@@ -6719,12 +7078,12 @@ components:
           required: [status]
           description: >-
             created-and-indexing (collectionId, jobId), created-not-indexed (collectionId, reason), declined
-            (createSample false), not-first-start (collections exist), no-sample-documents, disabled
-            (RAG_SAMPLE_COLLECTION=false) or failed (reason).
+            (createSample false), not-first-start (collections exist), no-sample-documents, no-vector-store (none is
+            installed), disabled (RAG_SAMPLE_COLLECTION=false) or failed (reason).
           properties:
             status:
               type: string
-              enum: [created-and-indexing, created-not-indexed, declined, not-first-start, no-sample-documents, disabled, failed]
+              enum: [created-and-indexing, created-not-indexed, declined, not-first-start, no-sample-documents, no-vector-store, disabled, failed]
             collectionId:
               type: string
             jobId:

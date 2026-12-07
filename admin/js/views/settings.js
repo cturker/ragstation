@@ -3,6 +3,7 @@ import { canAdminAction } from "../auth.js";
 import { clearNode, createButton, createEl, formatDateTime, setButtonLoading, showErrorToast, showToast } from "../dom.js";
 import { elements, state } from "../state.js";
 import { loadConfigDefaults, loadModelDiscovery } from "./editor.js";
+import { createInstallationsCard, loadInstallations, renderSettingsCard as renderInstallationsCard } from "./installations.js";
 
 // Settings: the server's settings (GET/PUT /v1/admin/settings). Every label, description, limit, default and option
 // comes from the API; a saved value applies at once. Only the machine (port, Chroma address, folders, CPU threads)
@@ -27,7 +28,7 @@ export function settingValues() {
 export async function loadSettings() {
     state.settings.loading = true;
     try {
-        const [data] = await Promise.all([apiRequest(adminSettingsUrl()), loadCollectionDefaults()]);
+        const [data] = await Promise.all([apiRequest(adminSettingsUrl()), loadCollectionDefaults(), canAdminAction("manageSettings") ? loadInstallations() : null]);
         state.settings.data = data;
         state.settings.error = null;
         state.settings.loaded = true;
@@ -229,6 +230,10 @@ export function renderSettings() {
             : "Server settings for everyone who uses this server. Only admins change them.");
     grid.appendChild(intro);
     grid.appendChild(renderCollectionDefaultsCard(canChange));
+    if (canChange) {
+        grid.appendChild(createInstallationsCard());
+        renderInstallationsCard();
+    }
 
     const form = createEl("form", "space-y-6");
     const fields = [];

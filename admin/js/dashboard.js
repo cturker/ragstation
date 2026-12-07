@@ -19,6 +19,7 @@ import { setPlaygroundMode } from "./views/playground.js";
 import { SERVICE_VIEWS, closeServiceForm, emptyEmbeddingServicesState, emptyServiceViewState, loadServices, openServiceForm, serviceEl } from "./views/services.js";
 import { closeLocalModelForm, emptyLocalModelsState, hasDownloadingLocalModel, loadLocalModels, openLocalModelForm } from "./views/localModels.js";
 import { emptyUsersState, loadUsers } from "./views/users.js";
+import { resetInstallations } from "./views/installations.js";
 import { emptySettingsState, loadSettings } from "./views/settings.js";
 import { emptySetupWizardState, openSetupWizardIfRequired } from "./views/setupWizard.js";
 
@@ -108,6 +109,7 @@ export function resetDashboardState() {
     state.settings = emptySettingsState();
     state.collectionDefaults = { data: null, error: null, saving: false };
     state.setupWizard = emptySetupWizardState();
+    resetInstallations();
     Object.values(SERVICE_VIEWS).forEach((view) => {
         closeServiceForm(view);
         clearNode(serviceEl(view, "TableBody"));

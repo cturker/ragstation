@@ -16,7 +16,7 @@ import {
 import { describeEmbeddingReadiness } from "../readiness.js";
 import { resolveEmbeddingTarget } from "../embeddings/services.js";
 import { activeVectorStoreId, desiredVectorStoreId, normalizeEmbeddingServiceId } from "../collections/indexState.js";
-import { FALLBACK_EMBEDDING_DEFAULT, type EmbeddingDefault } from "../collections/defaults.js";
+import { FALLBACK_EMBEDDING_DEFAULT, INSTALL_VECTOR_STORE_ACTION, type EmbeddingDefault } from "../collections/defaults.js";
 import { recommendedActionFor, unique } from "../readiness.js";
 import { HttpError } from "./errors.js";
 import { describeVectorStore, describeVectorStores, vectorStoresFor } from "../vectorstores/resolver.js";
@@ -25,11 +25,17 @@ import type { VectorStoreResolver } from "../vectorstores/types.js";
 
 /**
  * A collection may only use an installed store: any other id is refused with 422 VECTOR_STORE_NOT_INSTALLED (the
- * request is well-formed, the server just does not have that store), listing the installed ones.
+ * request is well-formed, the server just does not have that store), listing the installed ones. While there is no
+ * store at all (a new install before the setup page is done): 409 NO_VECTOR_STORE.
  */
 export function assertVectorStoreInstalled(vectorStores: VectorStoreResolver, vectorStoreId: string): void {
   if (describeVectorStore(vectorStores, vectorStoreId)) return;
   const installed = describeVectorStores(vectorStores).map((store) => store.id);
+  if (installed.length === 0) {
+    throw new HttpError(409, "NO_VECTOR_STORE", `No vector database is installed on this server yet. ${INSTALL_VECTOR_STORE_ACTION}`, {
+      recommendedActions: [INSTALL_VECTOR_STORE_ACTION],
+    });
+  }
   throw new HttpError(
     422,
     "VECTOR_STORE_NOT_INSTALLED",

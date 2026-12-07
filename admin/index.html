@@ -78,8 +78,8 @@
         </div>
     </section>
 
-    <!-- One-time setup after the first admin (GET/POST /v1/admin/setup-wizard): the vector database and embedding model
-         new collections use by default. Not a dashboard view: it takes the dashboard's place until it is finished. -->
+    <!-- One-time setup after the first admin (GET/POST /v1/admin/setup-wizard, /v1/admin/installations): a checkout-like
+         flow, vector databases, embedding model, answers, review, install. It takes the dashboard's place until it is finished. -->
     <section id="setupWizardShell" class="hidden auth-shell setup-wizard-shell" aria-labelledby="setupWizardTitle">
         <div class="auth-shell__backdrop"></div>
         <div class="auth-shell__content setup-wizard__content">
@@ -88,49 +88,68 @@
                 <p class="auth-shell__eyebrow">First start</p>
                 <h1 id="setupWizardTitle" class="auth-shell__title">Set up RAGStation</h1>
                 <p class="auth-shell__copy">
-                    Choose what new collections use by default: one of the vector databases installed on this server and an
-                    embedding model. Each collection can still choose another one, and Settings changes these defaults later.
+                    Choose the vector databases and models you want. Only what you choose is downloaded and installed,
+                    and you can add more later under Settings.
                 </p>
-                <ol id="setupWizardSteps" class="mt-6 space-y-1 text-sm text-slate-600">
-                    <li data-step="store">1. Default vector database</li>
-                    <li data-step="model">2. Default embedding model</li>
-                    <li data-step="answers">3. Answers (optional)</li>
-                    <li data-step="finish">4. Finish</li>
-                </ol>
+                <nav aria-label="Setup steps" class="mt-6">
+                    <ol id="setupWizardSteps" class="flex flex-wrap gap-x-4 gap-y-1 text-sm text-slate-600 lg:block lg:space-y-1">
+                        <li><button type="button" data-step="store" class="setup-step"><span class="setup-step__mark" aria-hidden="true">1</span><span>Vector database</span></button></li>
+                        <li><button type="button" data-step="model" class="setup-step"><span class="setup-step__mark" aria-hidden="true">2</span><span>Embedding model</span></button></li>
+                        <li><button type="button" data-step="answers" class="setup-step"><span class="setup-step__mark" aria-hidden="true">3</span><span>Answers</span></button></li>
+                        <li><button type="button" data-step="review" class="setup-step"><span class="setup-step__mark" aria-hidden="true">4</span><span>Review</span></button></li>
+                        <li><button type="button" data-step="install" class="setup-step"><span class="setup-step__mark" aria-hidden="true">5</span><span>Install</span></button></li>
+                    </ol>
+                </nav>
             </div>
             <div class="auth-panel">
                 <div id="setupWizardError" class="hidden mb-4 rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700" role="alert"></div>
                 <form id="setupWizardForm" class="space-y-4">
                     <fieldset id="setupWizardStepStore" class="space-y-3">
-                        <legend class="text-xl font-semibold text-slate-900">Default vector database</legend>
-                        <p class="text-sm text-slate-500">Where new collections keep their vectors. Only the databases installed on this server are listed; another one is installed on the server machine.</p>
+                        <legend class="sr-only">Vector database</legend>
+                        <h2 id="setupWizardHeadingStore" tabindex="-1" class="text-xl font-semibold text-slate-900">1. Vector database</h2>
+                        <p class="text-sm text-slate-500">Where collections keep their vectors. Choose one or more; the default one is used by new collections. Each collection can still choose another one.</p>
                         <div id="setupWizardStores" class="space-y-2"></div>
                     </fieldset>
                     <fieldset id="setupWizardStepModel" class="hidden space-y-3">
-                        <legend class="text-xl font-semibold text-slate-900">Default embedding model</legend>
-                        <p class="text-sm text-slate-500">The model that turns documents and questions into vectors. A collection keeps the model it was indexed with.</p>
+                        <legend class="sr-only">Embedding model</legend>
+                        <h2 id="setupWizardHeadingModel" tabindex="-1" class="text-xl font-semibold text-slate-900">2. Embedding model</h2>
+                        <p class="text-sm text-slate-500">The model that turns documents and questions into vectors. It becomes the default of new collections; a collection keeps the model it was indexed with.</p>
                         <div id="setupWizardModels" class="max-h-96 space-y-2 overflow-y-auto pr-1"></div>
+                        <div id="setupWizardOllamaModel"></div>
                     </fieldset>
                     <fieldset id="setupWizardStepAnswers" class="hidden space-y-3">
-                        <legend class="text-xl font-semibold text-slate-900">Answers (optional)</legend>
-                        <p class="text-sm text-slate-500">A chat model writes an answer from the passages a search finds. Without one RAGStation is search only; a chat service can be added at any time.</p>
+                        <legend class="sr-only">Answers</legend>
+                        <h2 id="setupWizardHeadingAnswers" tabindex="-1" class="text-xl font-semibold text-slate-900">3. Answers (optional)</h2>
+                        <p class="text-sm text-slate-500">A chat model writes an answer from the passages a search finds. Without one RAGStation is search only; a chat model can be added at any time.</p>
                         <div id="setupWizardChatModels" class="max-h-96 space-y-2 overflow-y-auto pr-1"></div>
+                        <div id="setupWizardOllamaAnswers"></div>
                     </fieldset>
-                    <fieldset id="setupWizardStepFinish" class="hidden space-y-3">
-                        <legend class="text-xl font-semibold text-slate-900">Finish</legend>
-                        <dl id="setupWizardSummary" class="rounded-xl border border-slate-200 bg-white px-4 py-3"></dl>
+                    <fieldset id="setupWizardStepReview" class="hidden space-y-3">
+                        <legend class="sr-only">Review</legend>
+                        <h2 id="setupWizardHeadingReview" tabindex="-1" class="text-xl font-semibold text-slate-900">4. Review</h2>
+                        <div id="setupWizardReview" class="space-y-3"></div>
                         <div class="flex items-start gap-3">
                             <input id="setupWizardSample" type="checkbox" class="mt-1 h-4 w-4">
                             <label for="setupWizardSample" class="text-sm text-slate-700">Create the sample collection with these defaults and index it</label>
                         </div>
                         <p id="setupWizardSampleNote" class="text-xs text-slate-500"></p>
+                        <div id="setupWizardManual" class="hidden rounded-xl border border-amber-200 bg-amber-50 px-4 py-3"></div>
                     </fieldset>
-                    <div class="flex items-center justify-between gap-3 pt-2">
+                    <section id="setupWizardStepInstall" class="hidden space-y-3" aria-labelledby="setupWizardHeadingInstall">
+                        <h2 id="setupWizardHeadingInstall" tabindex="-1" class="text-xl font-semibold text-slate-900">5. Install</h2>
+                        <p id="setupWizardInstallStatus" class="text-sm font-medium text-slate-700" role="status" aria-live="polite"></p>
+                        <ul id="setupWizardInstallItems" class="space-y-2"></ul>
+                        <p id="setupWizardInstallLost" class="hidden text-xs text-amber-700">The connection to the server was lost. Trying again; the installation keeps running.</p>
+                        <div id="setupWizardInstallManual" class="hidden rounded-xl border border-amber-200 bg-amber-50 px-4 py-3"></div>
+                        <div id="setupWizardInstallResult" class="hidden rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-900"></div>
+                        <div id="setupWizardInstallActions" class="flex flex-wrap justify-end gap-2 pt-2"></div>
+                    </section>
+                    <div id="setupWizardNav" class="flex items-center justify-between gap-3 pt-2">
                         <button id="setupWizardBack" type="button" class="invisible rounded-xl border border-slate-200 bg-white px-4 py-2 text-sm font-semibold text-slate-700 shadow-sm hover:bg-slate-50">Back</button>
                         <div class="flex items-center gap-2">
                             <button id="setupWizardLater" type="button" class="rounded-xl px-3 py-2 text-sm font-medium text-slate-500 hover:text-slate-800" title="Open the dashboard now; this page shows again the next time you open the panel">Later</button>
                             <button id="setupWizardNext" type="button" class="rounded-xl bg-slate-900 px-4 py-2 text-sm font-semibold text-white shadow-sm hover:bg-slate-800">Next</button>
-                            <button id="setupWizardFinish" type="submit" class="hidden rounded-xl bg-indigo-600 px-4 py-2 text-sm font-semibold text-white shadow-sm hover:bg-indigo-700">Finish setup</button>
+                            <button id="setupWizardFinish" type="submit" class="hidden rounded-xl bg-indigo-600 px-4 py-2 text-sm font-semibold text-white shadow-sm hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-50">Install and finish</button>
                         </div>
                     </div>
                 </form>

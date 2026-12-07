@@ -1,28 +1,26 @@
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
+import { catalogModelName } from "./embeddings/catalog.js";
 
 /**
- * The chat model catalog, catalog/chat-models.json: the chat LLMs (they write the answers of Query) install.sh
- * offers and the setup page lists. One file for both readers; it is read from the project root (the repository,
- * /app in the image). The embedding models have their own catalog, src/embeddings/catalog.ts.
+ * The chat model catalog, catalog/chat-models.json: the chat LLMs (they write the answers of Query) the setup page
+ * offers and installs. It is read from the project root (the repository, /app in the image). The embedding models have
+ * their own catalog, src/embeddings/catalog.ts.
  */
 
 /** Relative to the project root. */
 export const CHAT_CATALOG_PATH = path.join("catalog", "chat-models.json");
 
-/** install.sh reads these values with sed, so they hold no double quote, backslash or line break. */
-const installerText = z.string().regex(/^[^"\\\r\n]*$/, "no double quote, backslash or line break (install.sh reads it without a JSON parser)");
-
 const chatCatalogModelSchema = z.object({
-  /** The short name install.sh accepts. */
+  /** The entry's short name in this file. */
   id: z.string().regex(/^[a-z0-9][a-z0-9._-]*$/),
   /** Pulled into an Ollama with `ollama pull <model>`. */
   provider: z.literal("ollama"),
-  model: installerText.min(1).max(200),
-  label: installerText.min(1).max(100),
+  model: catalogModelName,
+  label: z.string().min(1).max(100),
   downloadMb: z.number().int().positive(),
-  note: installerText,
+  note: z.string(),
 }).strict();
 
 export type ChatCatalogModel = z.infer<typeof chatCatalogModelSchema>;

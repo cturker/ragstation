@@ -127,18 +127,18 @@ Server facts a client needs to build its UI, so it never keeps its own copy of t
 - `release` says where the releases live: `notesUrl` (the running version's notes, which the panel links from the version), `releasesUrl`, `composeUrl` (the `docker-compose.yml` of the latest release, for the update commands), `docsUrl` (the repository at the running version's tag, with a trailing slash: append a path such as `docs/configuration.md`, so the panel's Help links show the documentation of the version that runs) and `latestReleaseApi`. `checkForUpdates` follows the Settings value *Check for new versions* live. While it is true, the panel asks `latestReleaseApi` from the admin's browser (admins only, once per page load) and shows "vX.Y.Z available" when the release is newer; the server itself never contacts GitHub.
 - `uploads.maxFileSizeBytes` follows the Settings value *Largest file* live (a saved change shows at once).
 - `uploads.formats` has one entry per extension in `uploads.extensions` (the example shows three): a label to show and `locations`, the source fields passages of that format carry (see [where a passage is in its file](user_api_endpoints.md#post-v1ragcollectionscollectionidretrieve)).
-- `vectorStores` are the vector databases installed on this server (`RAG_VECTOR_STORES` in `.env`, see [configuration](./configuration.md#vector-databases)), in order: the first is the default of new collections. A collection's `vectorStoreId` must be one of these ids. Their reachability and use: [`GET /v1/admin/vector-stores`](#get-v1adminvector-stores).
+- `vectorStores` are the vector databases installed on this server (see [installations](#installations)), in order: the first is the default of new collections; empty on a new install. A collection's `vectorStoreId` must be one of these ids. Their reachability and use: [`GET /v1/admin/vector-stores`](#get-v1adminvector-stores).
 - `generation.note` states the limit of answer generation, for clients to show: the LLM runs outside RAGStation.
 - `reranking` gives the limits of `rerankCandidates`. The rerankers a collection can choose are in [`GET /v1/admin/models`](#get-v1adminmodels) (`rerankModels`), because they change while a client is open. See [Reranking](#reranking).
 - `hybridSearch` gives the limits of `keywordWeight`, for forms. See [Hybrid search](#hybrid-search).
 - `neighbourPassages` gives the limits of `neighbourWindow`, for forms. See [Neighbouring passages](#neighbouring-passages).
 - `sourceFolders.configured` is `true` when the machine setting `RAG_SOURCE_FOLDERS_DIR` is set (see [configuration](./configuration.md)): collections can then read a [server folder](#server-folders). A create form hides the folder choice when it is `false`.
 - `builtinThreads` is the built-in model's CPU threads (the effective number; a machine setting, `RAG_EMBEDDING_BUILTIN_THREADS`, see [configuration](./configuration.md)). The server-wide limits (queue wait, index jobs at once, requests per minute, ...) and the public API settings are in [`GET /v1/admin/settings`](#server-settings), not here.
-- `servicePresets` are starting points for `POST /v1/admin/embedding-services` and `POST /v1/admin/chat-services` (`kinds` says which fit). When the server has `RAG_OLLAMA_URL` (the Ollama `install.sh` set up), the `ollama` preset carries that address (for example `http://ollama:11434/v1`) and the label "Ollama (set up by the installer)". Their URLs assume the backend runs in Docker and the service on the same computer; outside Docker use `localhost`.
+- `servicePresets` are starting points for `POST /v1/admin/embedding-services` and `POST /v1/admin/chat-services` (`kinds` says which fit). When the server has an Ollama (`RAG_OLLAMA_URL`, or one installed from the setup page), the `ollama` preset carries its address (for example `http://ollama:11434/v1`) and the label "Ollama (of this server)". Their URLs assume the backend runs in Docker and the service on the same computer; outside Docker use `localhost`.
 
 ### `GET /v1/admin/vector-stores`
 
-The vector databases installed on this server, whether each answers right now, and how many of the tenant's collections use it. Capability: `read` (every role); no action token. Only the stores listed in `RAG_VECTOR_STORES` (`.env`) are installed ([configuration](./configuration.md#vector-databases)); a collection can use only these. Each store gets one free reachability call per request (`Cache-Control: no-store`).
+The vector databases installed on this server, whether each answers right now, and how many of the tenant's collections use it. Capability: `read` (every role); no action token. Installed are the stores of `RAG_VECTOR_STORES` (`.env`, see [configuration](./configuration.md#vector-databases)) and the ones [installed](#installations) since the server started; none on a new install (`defaultVectorStoreId` is then `null`). A collection can use only these. Each store gets one free reachability call per request (`Cache-Control: no-store`).
 
 ```json
 {
@@ -154,7 +154,7 @@ The vector databases installed on this server, whether each answers right now, a
 
 - `url` is the store's address (a folder for LanceDB) with passwords and keys replaced by `***`; API keys and tokens are never returned.
 - `collectionCount`: collections that build in the store (their `vectorStoreId`) or whose active index is in it; `activeCollectionCount`: collections whose searches read it now.
-- `default`: the store a new collection gets when the request names none (the first of `RAG_VECTOR_STORES`).
+- `default`: the store a new collection gets when the request names none (the first installed one).
 
 ### `GET /v1/admin/runtime`
 
@@ -402,9 +402,103 @@ Response `200`: the same body as `GET`, plus `changed: ["rateLimitPerMinute", "m
 
 Errors: `400 INVALID_REQUEST_BODY` with `details.issues: [{ key, message }]` (the message names the settings as the panel labels them); `403 FORBIDDEN` for other roles.
 
+## Installations
+
+An admin chooses databases and models on the setup page (later: **Settings**) and the server installs exactly those; what nobody chose is never downloaded. Databases and an Ollama that run in a container are installed by the **installer helper**, a small container next to the backend (`RAG_INSTALLER_SOCKET`, see [configuration](./configuration.md)): it downloads the image, names it in `.env` and starts it. The server uses a database as soon as it answers, without a restart (which would sign everyone out), and remembers it until `docker compose up -d` gives its container the new `.env`.
+
+All three routes need `manageSettings` (admins) and answer with `Cache-Control: no-store`.
+
+### `GET /v1/admin/installations`
+
+```json
+{
+  "installer": { "available": true },
+  "vectorStores": [
+    { "id": "chroma", "kind": "chroma", "label": "Chroma", "description": "A simple database that ...", "container": true, "downloadMb": 176, "recommended": true, "note": "the default",
+      "installed": true, "reachable": true, "latencyMs": 4 },
+    { "id": "qdrant", "kind": "qdrant", "label": "Qdrant", "description": "A fast database that ...", "container": true, "downloadMb": 74, "recommended": false, "note": "...", "installed": false }
+  ],
+  "embeddingModels": [
+    { "provider": "builtin", "model": "onnx-community/embeddinggemma-2-ONNX", "serviceId": null, "serviceName": "Built-in (inside the backend)", "source": "builtin", "dimensions": 768, "approxDownloadMb": 346, "downloaded": false, "installed": false, "label": "EmbeddingGemma 2", "contextTokens": 8192, "languages": "multilingual", "turkish": "supported" },
+    { "provider": "openai-compatible", "model": "bge-m3", "serviceId": null, "serviceName": "Ollama", "source": "ollama", "label": "bge-m3", "downloadMb": 1158, "dimensions": 1024, "contextTokens": 8192, "languages": "multilingual", "turkish": "supported", "installed": true },
+    { "provider": "openai-compatible", "model": "text-embedding-3-small", "serviceId": "openai-7b1c2d3e4f", "serviceName": "OpenAI", "source": "service" },
+    { "provider": "openai-compatible", "model": "alibayram/embeddingmagibu-200m", "serviceId": null, "serviceName": "Ollama", "source": "ollama", "label": "embeddingmagibu-200m", "downloadMb": 411, "dimensions": 768, "contextTokens": 8192, "languages": "multilingual", "turkish": "focused", "installed": false, "pullCommand": "ollama pull alibayram/embeddingmagibu-200m" }
+  ],
+  "chatModels": [
+    { "model": "gemma3:4b", "label": "Gemma 3 4B", "downloadMb": 3350, "note": "a good default: quality for its size", "source": "ollama", "serviceId": null, "installed": true },
+    { "model": "gemma3:1b", "label": "Gemma 3 1B", "downloadMb": 815, "note": "...", "source": "ollama", "serviceId": null, "installed": false, "pullCommand": "ollama pull gemma3:1b" }
+  ],
+  "ollama": { "configured": true, "reachable": true, "where": "docker", "hostAvailable": false, "imageDownloadMb": 3435, "baseUrl": "http://ollama:11434/v1", "serviceId": null },
+  "current": null
+}
+```
+
+`installer`: without the helper `{ "available": false, "reason": "...", "manual": { "env": ["RAG_VECTOR_STORES=chroma", "COMPOSE_PROFILES=chroma"], "command": "docker compose up -d" } }`: the lines for `.env` and the command to install by hand.
+
+`vectorStores` lists all six databases in the order of `catalog/vector-stores.json`. The installed ones are pinged (reachability only; nothing is created) and have `reachable`, `latencyMs` and, when known, `version` or `error`.
+
+`embeddingModels` lists, in this order: the built-in models (`source: "builtin"`, with their size and whether they are downloaded already), the Ollama models that are pulled (`source: "ollama"`, `installed: true`), every model the tenant's embedding services list (`source: "service"`) and the Ollama models that are not pulled (`installed: false` with their `pullCommand`; they cannot be a default until they are installed). The Ollama models are those of `catalog/embedding-models.json` (`bge-m3` is `bge-m3:latest`), and they are listed without an Ollama too. The server asks its Ollama which models it has (`GET /api/tags`, else the OpenAI-compatible `GET /v1/models`; the address works with and without `/v1` and a trailing slash). The catalog gives `label`, `downloadMb`, `dimensions`, `contextTokens` (the longest input), `languages` and `turkish`: `focused` (built for Turkish), `supported` (a multilingual model) or `no` (an English model); the built-in model has `label`, `contextTokens`, `languages` and `turkish` from it too. `installed` is `true` for a built-in model whose files are in the model cache and for a pulled Ollama model. `serviceId` is the tenant's embedding service with the Ollama's base URL, or `null` while there is none: send such a choice as `{ "provider": "openai-compatible", "model": "bge-m3", "source": "ollama" }` and the server adds the service (see `PUT /v1/admin/collection-defaults`); a model listed once as an Ollama entry is not repeated among its service's models.
+
+`chatModels` are the chat models for the same Ollama: first the installed ones (the models of `catalog/chat-models.json` that are pulled, then other pulled models Ollama itself calls chat-only), then the catalog's models that are not pulled. `serviceId` is the tenant's chat service at that address (`null`: finishing the setup page creates it). Embedding models are not listed.
+
+`ollama.where` is `docker` (the `ollama` container of `docker-compose.yml`), `host` (an Ollama on this computer), `other` (an address of your own) or `null` (none); `hostAvailable` says whether an Ollama on this computer answers. An Ollama that does not answer is never an error: `reachable` is `false`, `note` says why, and no Ollama model counts as installed.
+
+### `POST /v1/admin/installations`
+
+Action token. Every field is optional; unknown fields are `400`.
+
+```json
+{
+  "vectorStores": ["qdrant"],
+  "embeddingModels": [{ "provider": "builtin", "model": "onnx-community/embeddinggemma-2-ONNX" }],
+  "chatModels": ["gemma3:4b"],
+  "ollama": "docker",
+  "choices": {
+    "vectorStoreId": "qdrant",
+    "embedding": { "provider": "builtin", "model": "onnx-community/embeddinggemma-2-ONNX" },
+    "chat": { "model": "gemma3:4b" },
+    "createSample": true
+  }
+}
+```
+
+- `embeddingModels`: `provider` is `builtin` (any built-in model) or `ollama` (a model of the catalog); `chatModels` are models of the chat catalog. Anything else is `400`.
+- `ollama`: needed when an Ollama model is asked and the server has no Ollama yet (`422 OLLAMA_REQUIRED`): `docker` installs the container, `host` uses the Ollama on this computer, which must answer already. Ignored when the server has an Ollama.
+- `choices`: the setup page's answers. They are only kept with the installation, so that a reloaded page can finish with `POST /v1/admin/setup-wizard`. `embedding` can also be a model of an embedding service the tenant has already: `{ "provider": "openai-compatible", "model": "text-embedding-3-small", "serviceId": "openai-7b1c2d3e4f" }`.
+
+Response `202` with `{ "installation": { ... } }`, as below. What is installed already is skipped, so the same request again is a retry. Errors: `409 INSTALLATION_RUNNING` (one at a time), `503 INSTALLER_UNAVAILABLE` when a container is asked and the helper does not answer (`details.reason`, and `details.manual` with the lines for exactly this request). The audit log records `installation_start` (what was asked) and, at the end, `installation_finish` (what became of each item).
+
+### `GET /v1/admin/installations/current`
+
+`{ "installation": null }`, or the running or last installation. It is read from memory, so a page can ask every second; after a restart of the server it is `null`.
+
+```json
+{
+  "installation": {
+    "id": "0c6f...", "status": "running", "startedAt": "2026-12-07T09:30:00.000Z", "finishedAt": null, "choices": null,
+    "items": [
+      { "id": "store:qdrant", "kind": "vector-store", "label": "Qdrant", "status": "ready", "percent": 100 },
+      { "id": "ollama", "kind": "ollama", "label": "Ollama", "status": "downloading", "percent": 41, "doneBytes": 1408000000, "totalBytes": 3435000000 },
+      { "id": "chat:gemma3:4b", "kind": "chat-model", "label": "Gemma 3 4B", "status": "waiting", "percent": null }
+    ]
+  }
+}
+```
+
+The items run one after the other: databases, Ollama, models. One failed item does not stop the others (`status` is `failed` at the end), except that the models of an Ollama that failed fail too. An item goes from `waiting` over `downloading` and `starting` (the container starts, until it answers: up to 3 minutes) to `ready`, or to `failed` with `error: { code, message, hint }`:
+
+| `error.code` | Meaning |
+| --- | --- |
+| `tls_inspection` | A proxy of the network re-signs the connection and its certificate is not trusted. For downloads inside the containers the hint names the line of `.env`: `EXTRA_CA_CERTS=<path of this computer's CA bundle>`, then `docker compose up -d` |
+| `no_space` | The disk is full |
+| `network` | The download server or the Ollama on this computer cannot be reached |
+| `timeout` | A download made no progress, or a database or Ollama does not answer after its start |
+| `installer` | The helper could not use Docker or write `.env`, or stopped answering |
+| `failed` | Anything else |
+
 ## Defaults for new collections and the setup wizard
 
-Which vector database and which embedding model a **new** collection uses when the request names none (admin panel: **Settings** > *Defaults for new collections*). Without a stored choice (`source: "fallback"`) it is the built-in model and the first installed vector database, as before. A collection can still pick any other installed database or model; existing collections keep theirs. The vector databases a server has are a machine setting (installed with the server, not in the panel): only those can be chosen.
+Which vector database and which embedding model a **new** collection uses when the request names none (admin panel: **Settings** > *Defaults for new collections*). Without a stored choice (`source: "fallback"`) it is the built-in model and the first installed vector database, as before. A collection can still pick any other installed database or model; existing collections keep theirs. Only an installed vector database can be chosen; others are [installed](#installations) first.
 
 ### `GET /v1/admin/collection-defaults`
 
@@ -426,7 +520,7 @@ Capability: `read` (everyone signed in).
 }
 ```
 
-`vectorStoreId` is always an installed store: a stored one that is no longer installed gives way to the first installed one.
+`vectorStoreId` is always an installed store: a stored one that is no longer installed gives way to the first installed one. It is `null` while no database is installed.
 
 ### `PUT /v1/admin/collection-defaults`
 
@@ -438,39 +532,20 @@ An embedding service that is the default cannot be deleted: `DELETE /v1/admin/em
 
 ### `GET /v1/admin/setup-wizard`
 
-Capability: `read`. The one-time setup that follows the first admin: `required` is `true` from `POST /v1/admin/setup` until an admin finishes it, then `false` for good. Servers from before the wizard, and admins added any other way, never have one. The admin panel shows it in place of the dashboard to users with `manageSettings`.
+Capability: `read`. The one-time setup that follows the first admin: `required` is `true` from `POST /v1/admin/setup` until an admin finishes it, then `false` for good. Servers from before the wizard, and admins added any other way, have one only while no vector database is installed. The answer has every field of [`GET /v1/admin/installations`](#get-v1admininstallations) (what can be installed and what is, the installer helper and the running installation; left out in this example) and the fields below; the page has what was chosen installed first (`POST /v1/admin/installations`) and then finishes with `POST /v1/admin/setup-wizard`. The admin panel shows it in place of the dashboard to users with `manageSettings`.
 
 ```json
 {
   "required": true,
-  "vectorStores": [
-    { "id": "chroma", "kind": "chroma", "label": "Chroma", "reachable": true, "latencyMs": 4 },
-    { "id": "pgvector", "kind": "pgvector", "label": "pgvector (PostgreSQL)", "reachable": false, "latencyMs": 2001, "error": "connection refused" }
-  ],
-  "embeddingModels": [
-    { "provider": "builtin", "model": "onnx-community/embeddinggemma-2-ONNX", "serviceId": null, "serviceName": "Built-in (inside the backend)", "source": "builtin", "dimensions": 768, "approxDownloadMb": 346, "downloaded": false, "label": "EmbeddingGemma 2", "contextTokens": 8192, "turkish": "supported" },
-    { "provider": "openai-compatible", "model": "bge-m3", "serviceId": null, "serviceName": "Ollama", "source": "ollama", "label": "bge-m3", "downloadMb": 1158, "dimensions": 1024, "contextTokens": 8192, "turkish": "supported", "installed": true },
-    { "provider": "openai-compatible", "model": "text-embedding-3-small", "serviceId": "openai-7b1c2d3e4f", "serviceName": "OpenAI", "source": "service" },
-    { "provider": "openai-compatible", "model": "alibayram/embeddingmagibu-200m", "serviceId": null, "serviceName": "Ollama", "source": "ollama", "label": "embeddingmagibu-200m", "downloadMb": 411, "dimensions": 768, "contextTokens": 8192, "turkish": "focused", "installed": false, "pullCommand": "ollama pull alibayram/embeddingmagibu-200m" }
-  ],
   "embeddingServices": [
     { "id": "openai-7b1c2d3e4f", "name": "OpenAI", "reachable": true, "authOk": true, "modelCount": 1 }
-  ],
-  "ollama": { "configured": true, "baseUrl": "http://ollama:11434/v1", "serviceId": null, "reachable": true },
-  "chatModels": [
-    { "model": "gemma3:4b", "label": "Gemma 3 4B", "downloadMb": 3350, "note": "a good default: quality for its size", "source": "ollama", "serviceId": null, "installed": true },
-    { "model": "gemma3:1b", "label": "Gemma 3 1B", "downloadMb": 815, "note": "...", "source": "ollama", "serviceId": null, "installed": false, "pullCommand": "ollama pull gemma3:1b" }
   ],
   "defaults": { "vectorStoreId": "chroma", "embedding": { "provider": "builtin", "model": "onnx-community/embeddinggemma-2-ONNX", "serviceId": null }, "source": "fallback", "updatedBy": null, "updatedAt": null },
   "sample": { "name": "Sample documents", "willCreate": true }
 }
 ```
 
-`vectorStores` are pinged (reachability only; nothing is created). `embeddingModels` lists, in this order: the built-in models (`source: "builtin"`, with their size and whether they are downloaded already), the Ollama models that are pulled (`source: "ollama"`, `installed: true`), every model the tenant's embedding services list (`source: "service"`; a free `GET /models`; an unreachable service has `reachable: false` in `embeddingServices` and no models) and the Ollama models still to pull (`installed: false` with their `pullCommand`; they cannot be a default).
-
-The Ollama entries exist when `RAG_OLLAMA_URL` is set (`install.sh` writes it). The server asks that Ollama which models it has (`GET /api/tags`, else the OpenAI-compatible `GET /v1/models`; the address works with and without `/v1` and a trailing slash) and matches them with the Ollama models of `catalog/embedding-models.json` (`bge-m3` is `bge-m3:latest`); models outside the catalog, such as chat models, are not offered. The catalog gives `label`, `downloadMb`, `dimensions`, `contextTokens` (the longest input) and `turkish`: `focused` (built for Turkish), `supported` (a multilingual model) or `no` (an English model); the built-in model has `label`, `contextTokens` and `turkish` from it too. `serviceId` is the tenant's embedding service with that base URL, or `null` while there is none: send such a choice as `{ "provider": "openai-compatible", "model": "bge-m3", "source": "ollama" }` and the server adds the service (see `PUT /v1/admin/collection-defaults`); a model listed once as an Ollama entry is not repeated among its service's models. `ollama` is `{ "configured": false }` without `RAG_OLLAMA_URL`. A model that nobody selected is never downloaded: `installed` is `true` for a built-in model whose files are in the model cache and for a pulled Ollama model, and while no default is stored `defaults.embedding` (here, in `GET /v1/admin/collection-defaults` and for a new collection that names no embedding) is the first installed model, the built-in one first, then Ollama's (using it adds the Ollama service); the built-in model is the default only when it is installed or when nothing is, and it is then downloaded on its first use (the panel says so and preselects by the same rule). An Ollama that does not answer is never an error: `ollama.reachable` is `false`, `ollama.note` says why, and no Ollama model is listed (the built-in model and the services stay). `sample.willCreate` says whether finishing creates the sample collection (first start, sample documents present, `RAG_SAMPLE_COLLECTION` not `false`).
-
-`chatModels` is the optional **Answers** step: the chat models of the same Ollama. First the installed ones (the models of `catalog/chat-models.json` that are pulled, then other pulled models Ollama itself calls chat-only), then the catalog's models that are not pulled, with `installed: false` and their `pullCommand`; those cannot be chosen, and nothing is ever pulled by the server. `serviceId` is the tenant's chat service at that address (`null`: `POST` creates it). The list is empty without `RAG_OLLAMA_URL`, and nothing is installed while Ollama does not answer (never an error). Embedding models are not listed.
+`embeddingServices` are the tenant's embedding services (a free `GET /models` each; one that cannot be reached has `reachable: false` and no models). While no default is stored, `defaults.embedding` (here, in `GET /v1/admin/collection-defaults` and for a new collection that names no embedding) is the first installed model, the built-in one first, then Ollama's (using it adds the Ollama service); the built-in model is the default only when it is installed or when nothing is, and it is then downloaded on its first use. `sample.willCreate` says whether finishing creates the sample collection (first start, sample documents present, `RAG_SAMPLE_COLLECTION` not `false`).
 
 ### `POST /v1/admin/setup-wizard`
 
@@ -486,7 +561,7 @@ Capability: `manageSettings`, action token. Body: like `PUT /v1/admin/collection
 
 Optional `"chat": { "model": "gemma3:4b", "source": "ollama" }` also chooses the chat model that writes the answers of `/query`: an installed model of `chatModels`. It is checked exactly as [`PUT /v1/admin/chat-settings`](#put-v1adminchat-settings) checks one, before anything is stored (`422 CHAT_MODEL_MISSING` when it is not pulled, `422 CHAT_MODEL_EMBEDDING_ONLY` for an embedding model, `422 CHAT_NOT_CONFIGURED` without `RAG_OLLAMA_URL`). Then the tenant's chat service at the Ollama address is used, or one named "Ollama" is created (once; audited as `chat_service_create`), and the choice is saved. The response has `"chat": { "serviceId", "serviceName", "model", "warnings" }`. Without `chat` (or with `null`) the response has `"chat": null`, the server stays search only and nothing about chat is created or changed.
 
-`sample.status`: `created-and-indexing` (`collectionId`, `jobId`), `created-not-indexed` (`collectionId`, `reason`), `declined` (`createSample: false`), `not-first-start` (collections exist), `no-sample-documents`, `disabled` (`RAG_SAMPLE_COLLECTION=false`) or `failed` (`reason`; the defaults are saved anyway). `409 SETUP_DONE` once the wizard is done (also for a second request at the same time); change the defaults with `PUT /v1/admin/collection-defaults` then. The audit log records `setup_wizard_complete`.
+`sample.status`: `created-and-indexing` (`collectionId`, `jobId`), `created-not-indexed` (`collectionId`, `reason`), `declined` (`createSample: false`), `not-first-start` (collections exist), `no-sample-documents`, `no-vector-store`, `disabled` (`RAG_SAMPLE_COLLECTION=false`) or `failed` (`reason`; the defaults are saved anyway). `409 SETUP_DONE` once the wizard is done (also for a second request at the same time); change the defaults with `PUT /v1/admin/collection-defaults` then. The audit log records `setup_wizard_complete`.
 
 ### Create request
 
@@ -518,7 +593,7 @@ Behavior:
 - Returns `201 Created` on success.
 - Documents: every collection gets its own folder, `data/collections/<collection id>`. The folder is worked out from the collection id; a request never gives it, and `sourcePath` is not accepted (`400 INVALID_REQUEST_BODY`). Add the documents with the [files endpoints](#documents-of-a-collection). The one alternative is `sourceFolder`: a folder of the machine owner's server folders root, read instead of uploads (see [Server folders](#server-folders)).
 - Embedding service (`openai-compatible` only): `embeddingServiceId` must be one of the tenant's services (`404 EMBEDDING_SERVICE_NOT_FOUND` otherwise; `400` with the `builtin` provider). Left out, the server picks the service of the tenant's default for new collections when that is one, else the tenant's only service; with several services it asks for `embeddingServiceId` (`400`), with none it returns `422 EMBEDDING_PROVIDER_NOT_CONFIGURED` (add a service first). The response's `collection.embeddingServiceId` shows the choice. Changing it later (PATCH) is a re-index field, like the model; a PATCH that switches a collection to `openai-compatible` without `embeddingServiceId` picks the service the same way.
-- Vector store: omitted `vectorStoreId` means the tenant's default store (chosen on the setup page or under Settings, `GET /v1/admin/collection-defaults`; else the first installed one); a store that is not installed returns `422 VECTOR_STORE_NOT_INSTALLED` (`details.vectorStoreId`, `details.installedVectorStores`) and nothing is created. The response's `collection.vectorStoreId` shows the choice.
+- Vector store: omitted `vectorStoreId` means the tenant's default store (chosen on the setup page or under Settings, `GET /v1/admin/collection-defaults`; else the first installed one); a store that is not installed returns `422 VECTOR_STORE_NOT_INSTALLED` (`details.vectorStoreId`, `details.installedVectorStores`) and nothing is created; while no database is installed at all, the answer is `409 NO_VECTOR_STORE`. The response's `collection.vectorStoreId` shows the choice.
 - Embedding: omitted `embeddingProvider` / `embeddingModel` mean the built-in model (`modelDefaults`). `openai-compatible` needs an explicit `embeddingModel` (otherwise `422 UNAVAILABLE_MODEL`). The stored provider and model belong to the collection and never change by themselves.
 - Collections have no chat model. Sending `chatModel` (or any other unknown field) returns `400 INVALID_REQUEST_BODY`. The chat LLM used by `/query` is chosen per tenant and optional (see [chat services and the chat choice](#chat-services-and-the-chat-choice)).
 - Omitted create fields are filled from the *New collections* settings and the model defaults.
@@ -1717,7 +1792,7 @@ Rules:
 | `CHAT_MODEL_EMBEDDING_ONLY` | `422` | `PUT /chat-settings`, `POST /setup-wizard` with `chat`: the model is an embedding model and cannot write answers; pull or choose a chat model (`details.availableModels`) |
 | `ACCESS_KEY_NOT_FOUND` | `404` | The access key does not exist for this tenant (or, for snippets, not for this collection) |
 | `COLLECTION_STORAGE_INCONSISTENT` | `503` | Document delete: the document's chunks could not be removed from the search index (its vector store is unreachable, `details.vectorStoreId`); nothing was deleted, retry later |
-| `VECTOR_STORE_NOT_INSTALLED` | `422` or `503` | `422`: create, update or validate names a `vectorStoreId` that is not installed (`details.installedVectorStores`). `503`: the active index is in a store that is not installed any more (document delete, searches); add it to `RAG_VECTOR_STORES` again or move the collection and re-index |
+| `VECTOR_STORE_NOT_INSTALLED` | `422` or `503` | `422`: create, update or validate names a `vectorStoreId` that is not installed (`details.installedVectorStores`). `503`: the active index is in a store that is not installed any more (document delete, searches); install it again or move the collection and re-index |
 | `INVALID_JOB_STATUS` | `400` | Job action was attempted in the wrong job state |
 | `UNAVAILABLE_MODEL` | `422` | Create or reindex preflight: no embedding model for `openai-compatible`, a built-in model outside the catalog, or a model the embedding service does not offer; see `details.availableModels` and `details.recommendedActions` |
 | `EMBEDDING_PROVIDER_NOT_CONFIGURED` | `422` | Create: `openai-compatible` was chosen without a service and the tenant has no embedding service yet; create or reindex: the collection's embedding service was removed |
@@ -1726,6 +1801,10 @@ Rules:
 | `RATE_LIMIT_EXCEEDED` | `429` | Reindex limit was hit, too many failed sign-ins (`Retry-After`), or a setup attempt within a second of a wrong setup code |
 | `SETUP_DONE` | `409` | `POST /setup`: a user exists already; `POST /setup-wizard`: the setup wizard is done |
 | `VECTOR_STORE_NOT_INSTALLED` | `422` | `PUT /collection-defaults`, `POST /setup-wizard`: the vector database is not installed on this server (`details.installed`) |
+| `NO_VECTOR_STORE` | `409` | Create or validate a collection while no vector database is installed: finish the setup page, or [install](#installations) one |
+| `INSTALLATION_RUNNING` | `409` | `POST /installations`: an installation is running already |
+| `INSTALLER_UNAVAILABLE` | `503` | `POST /installations`: a container was asked and the installer helper does not answer (`details.reason`, `details.manual`) |
+| `OLLAMA_REQUIRED` | `422` | `POST /installations`: an Ollama model was asked, but the server has no Ollama and the request names none (`ollama`) |
 | `SETUP_CODE_INVALID` | `403` | `POST /setup`: the setup code is wrong |
 | `USER_EXISTS` | `409` | `POST /users`: the username is taken |
 | `USER_NOT_FOUND` | `404` | `PATCH` / `DELETE /users/:username`: no such user |

@@ -284,6 +284,10 @@ export function getHttpOperationTarget(req: Request): { operation: string; colle
       return { operation: "setup_wizard_complete" };
     }
 
+    if (/^\/v1\/admin\/installations$/.test(req.path)) {
+      return { operation: "installation_start" };
+    }
+
     const jobDeleteMatch = /^\/v1\/admin\/jobs\/bulk-delete$/.exec(req.path);
     if (jobDeleteMatch) {
       return {

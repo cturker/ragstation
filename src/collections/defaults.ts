@@ -32,16 +32,17 @@ export const VECTOR_STORE_LABELS: Record<VectorStoreKind, string> = {
 export const FALLBACK_VECTOR_STORE_ID = "chroma";
 
 /**
- * The vector databases this server has (installed on the machine and listed in its .env), in the configured order:
- * the first one is the fallback default. Without a resolver, Chroma alone, as before there was a choice.
+ * The vector databases this server has, in the order they were installed: the first one is the fallback default. None
+ * on a new install, until the setup page installed one. Without a resolver, Chroma alone, as before there was a choice.
  */
 export function installedVectorStores(resolver?: Pick<VectorStoreResolver, "list">): InstalledVectorStore[] {
-  const stores = resolver?.list() ?? [];
-  if (stores.length === 0) {
-    return [{ id: FALLBACK_VECTOR_STORE_ID, kind: "chroma", label: VECTOR_STORE_LABELS.chroma }];
-  }
-  return stores.map((store) => ({ id: store.id, kind: store.kind, label: VECTOR_STORE_LABELS[store.kind] ?? store.kind }));
+  if (!resolver) return [{ id: FALLBACK_VECTOR_STORE_ID, kind: "chroma", label: VECTOR_STORE_LABELS.chroma }];
+  return resolver.list().map((store) => ({ id: store.id, kind: store.kind, label: VECTOR_STORE_LABELS[store.kind] ?? store.kind }));
 }
+
+/** What to do while no database is installed; shown wherever one is needed. */
+export const INSTALL_VECTOR_STORE_ACTION = "Open the admin panel and finish the setup page, which installs the database you choose "
+  + "(later: Settings, or POST /v1/admin/installations).";
 
 /** The embedding a new collection gets when the request names none. */
 export type EmbeddingDefault = { provider: EmbeddingProvider; model: string; serviceId: string | null };
@@ -57,8 +58,8 @@ export const FALLBACK_EMBEDDING_DEFAULT: Readonly<EmbeddingDefault> = Object.fre
 });
 
 export type ResolvedCollectionDefaults = {
-  /** Always an installed store. */
-  vectorStoreId: string;
+  /** Always an installed store; null while none is installed. */
+  vectorStoreId: string | null;
   embedding: EmbeddingDefault;
   /** "stored": chosen by an admin (setup wizard, Settings); "fallback": nothing chosen (see resolveCollectionDefaults). */
   source: "stored" | "fallback";
@@ -78,7 +79,7 @@ export async function resolveCollectionDefaults(
   stores: InstalledVectorStore[],
   fallbackEmbedding?: () => Promise<EmbeddingDefault>,
 ): Promise<ResolvedCollectionDefaults> {
-  const fallbackStoreId = stores[0]?.id ?? FALLBACK_VECTOR_STORE_ID;
+  const fallbackStoreId = stores[0]?.id ?? null;
   const stored = isCollectionDefaultsStore(registry) ? await registry.getCollectionDefaults(context) : null;
   if (!stored) {
     return {

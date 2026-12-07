@@ -54,8 +54,10 @@ export const MACHINE_ENV = {
   trustProxy: "RAG_TRUST_PROXY",
   // Vector databases (src/vectorstores/settings.ts): which are installed, and how to reach each.
   ...VECTOR_STORE_ENV,
-  /** An Ollama server's address (install.sh writes it): the setup page offers the embedding models pulled into it. */
+  /** An Ollama server's address (the setup page has it written to .env): its models are offered for both uses. */
   ollamaUrl: "RAG_OLLAMA_URL",
+  /** The unix socket of the installer helper (src/installer/); docker-compose.yml sets it. */
+  installerSocket: "RAG_INSTALLER_SOCKET",
 } as const;
 
 function envValue(env: NodeJS.ProcessEnv, name: string): string | undefined {
@@ -187,10 +189,15 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, cwd = process.c
     port: envInteger(env, MACHINE_ENV.port, 3010, (value) => value > 0 && value < 65536, "a port number"),
     registryPath: path.resolve(cwd, envValue(env, MACHINE_ENV.registryPath) ?? "data/registry.sqlite"),
     chromaUrl,
-    /** The installed vector stores (RAG_VECTOR_STORES) with their connections; reported only with secrets redacted. */
+    /**
+     * The installed vector stores (RAG_VECTOR_STORES; empty on a new install, and the resolver adds the ones installed
+     * while the server runs) with their connections; reported only with secrets redacted.
+     */
     vectorStores,
-    /** RAG_OLLAMA_URL, or null. */
+    /** RAG_OLLAMA_URL, or null; an Ollama installed while the server runs is put here too. */
     ollamaUrl,
+    /** RAG_INSTALLER_SOCKET; null: no helper, databases and Ollama are installed by hand (the API says how). */
+    installerSocket: envValue(env, MACHINE_ENV.installerSocket) ?? null,
     embedding: {
       /** Where built-in models are downloaded and cached. */
       cacheDir: path.resolve(cwd, envValue(env, MACHINE_ENV.embeddingCacheDir) ?? "models"),

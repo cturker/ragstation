@@ -32,7 +32,7 @@ export const SAMPLE_SOURCE_CANDIDATES = ["data/sample", "samples"] as const;
 const SAMPLE_CONTEXT: RequestContext = { tenantId: "default", userId: "system", requestId: "startup-sample" };
 
 export type SampleCollectionResult =
-  | { status: "disabled" | "not-first-start" | "no-sample-documents" }
+  | { status: "disabled" | "not-first-start" | "no-sample-documents" | "no-vector-store" }
   | { status: "created-not-indexed"; collectionId: string; reason: string }
   | { status: "created-and-indexing"; collectionId: string; jobId: string };
 
@@ -60,8 +60,8 @@ export async function ensureSampleCollection(input: {
    * The defaults to create it with (the setup wizard's choice). Without them, the tenant's stored defaults, else the
    * built-in model and the first installed store.
    */
-  defaults?: { embedding: EmbeddingDefault; vectorStoreId?: string };
-  /** The installed vector stores (RAG_VECTOR_STORES); without them, Chroma only. */
+  defaults?: { embedding: EmbeddingDefault; vectorStoreId?: string | null };
+  /** The installed vector stores; without them, Chroma only. */
   vectorStores?: Pick<VectorStoreResolver, "list">;
   /** Who creates it: the admin finishing the setup wizard; the server itself at startup. */
   context?: RequestContext;
@@ -78,6 +78,9 @@ export async function ensureSampleCollection(input: {
     log.log("Sample collection skipped: no sample documents found (data/sample or samples/).");
     return { status: "no-sample-documents" };
   }
+
+  // No database yet (a new install before its setup page is done): the setup page creates the sample later.
+  if (input.vectorStores?.list().length === 0) return { status: "no-vector-store" };
 
   // The defaults for new collections: the wizard's choice, the tenant's stored one, else the built-in model (it needs
   // no setup, so the sample works on the very first start).

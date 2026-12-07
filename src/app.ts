@@ -44,6 +44,7 @@ import type { prepareRerankModel } from "./reranking/builtinReranker.js";
 import type { LocalModelService } from "./localModels/service.js";
 import type { KeywordIndex } from "./keywordIndex/index.js";
 import { activeVectorStoreId } from "./collections/indexState.js";
+import type { InstallationService } from "./installations/service.js";
 import { describeVectorStores, vectorStoresFor } from "./vectorstores/resolver.js";
 import { redactSecrets, redactSecretsInText } from "./vectorstores/settings.js";
 import type { VectorStoreResolver } from "./vectorstores/types.js";
@@ -59,7 +60,7 @@ export type AppDependencies = {
   registry?: CollectionRegistry;
   jobRunner?: IndexJobRunner;
   /**
-   * The installed vector stores (RAG_VECTOR_STORES); every index is read, written and deleted in its own store.
+   * The installed vector stores; every index is read, written and deleted in its own store.
    * Default: a resolver of the runtime config's stores.
    */
   vectorStores?: VectorStoreResolver;
@@ -73,6 +74,11 @@ export type AppDependencies = {
    * responses show `keywordIndex: "missing"`.
    */
   keywordIndex?: KeywordIndex;
+  /**
+   * Installs databases and models an admin chooses (/v1/admin/installations). Default: one over this app's registry and
+   * vector stores; the server passes its own, which also updates old installs.
+   */
+  installations?: InstallationService;
   /** Retrieval models an admin adds (/v1/admin/retrieval-models); without it those routes answer 503. */
   localModels?: LocalModelService;
   ragHandlers?: {
@@ -484,7 +490,21 @@ async function getReadinessPayload(registry: CollectionRegistry | undefined, con
       },
     });
   }
-  // Active indexes in a store that is not installed (any more: removed from RAG_VECTOR_STORES) cannot be searched at
+  // A new install has no database until the setup page installed one: say which step is missing.
+  if (storeReports.length === 0) {
+    const firstAdminMissing = await adminAuth.setup.isRequired().catch(() => false);
+    checks.push({
+      code: "NO_VECTOR_STORE",
+      name: "Vector database",
+      status: "fail",
+      blocking: true,
+      capabilities: ["retrieve", "query", "index"],
+      message: firstAdminMissing
+        ? "No vector database is installed yet. First step: open /admin and create the first admin with the setup code the server printed; the setup page then installs the database you choose."
+        : "No vector database is installed yet. Next step: open /admin and finish the setup page, which installs the database you choose.",
+    });
+  }
+  // Active indexes in a store that is not installed (any more: .env does not name it) cannot be searched at
   // all (503 VECTOR_STORE_NOT_INSTALLED): like a store that is down while it holds active indexes, it blocks.
   for (const [storeId, activeCollections] of activeIndexes) {
     if (installedStores.some((info) => info.id === storeId)) continue;
@@ -623,7 +643,7 @@ async function getReadinessPayload(registry: CollectionRegistry | undefined, con
       warnings,
       checks,
       dependencies: {
-        // Only when Chroma is installed (RAG_VECTOR_STORES); every store is in vectorStores.
+        // Only when Chroma is installed; every store is in vectorStores.
         ...(chroma ? { chroma: { url: chromaUrl, ...chroma, ...(chroma.error ? { error: redactSecretsInText(chroma.error, runtimeConfig.vectorStores) } : {}) } } : {}),
         vectorStores: storeReports.map((report) => ({ id: report.id, ok: report.reachable, latencyMs: report.latencyMs })),
         registry: {
@@ -717,10 +737,12 @@ app.get("/ready", async (req, res) => {
     const session = await adminAuth?.getSessionSummaryFromRequest(req);
     if (!session) {
       const anonymous = await getReadinessPayload(app.locals.dependencies?.registry, { ...context, tenantId: "default" });
+      // A new install: whoever set it up asks here first, and can only be told the next step.
+      const setupStep = anonymous.payload.blockers.find((issue) => issue.code === "NO_VECTOR_STORE")?.message;
       res.status(isStrict && !anonymous.ready ? 503 : 200).json({
         status: anonymous.payload.status,
         ready: anonymous.ready,
-        message: "Sign in to the admin panel for the full report (the public API needs an access key: Settings > Apps & websites).",
+        message: setupStep ?? "Sign in to the admin panel for the full report (the public API needs an access key: Settings > Apps & websites).",
       });
       return;
     }

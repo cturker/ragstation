@@ -1,4 +1,5 @@
 import type { ChatProviderStatus, ChatTarget } from "./chat.js";
+import { INSTALL_VECTOR_STORE_ACTION } from "./collections/defaults.js";
 import type { ResolvedConfig } from "./config.js";
 import type { EmbeddingTargetStatus } from "./embeddings/index.js";
 
@@ -19,7 +20,9 @@ export function recommendedActionFor(code: string, runtimeConfig: ResolvedConfig
     case "VECTOR_STORE_UNREACHABLE":
       return "Start the vector database named in details.vectorStoreId and check its address in .env (RAG_QDRANT_URL, RAG_PGVECTOR_URL, RAG_WEAVIATE_URL, RAG_MILVUS_ADDRESS or RAG_LANCEDB_DIR), then restart RAGStation if you changed it.";
     case "VECTOR_STORE_NOT_INSTALLED":
-      return "Add the vector store (details.vectorStoreId) to RAG_VECTOR_STORES in .env with its address and restart, or choose an installed store for the collection and re-index it.";
+      return "Install the vector store (details.vectorStoreId) in the admin panel (Settings), or choose an installed store for the collection and re-index it.";
+    case "NO_VECTOR_STORE":
+      return INSTALL_VECTOR_STORE_ACTION;
     case "COLLECTION_MISSING":
     case "COLLECTION_EMPTY":
       return "Run npm run index to create or populate the Chroma collection before sending RAG queries.";

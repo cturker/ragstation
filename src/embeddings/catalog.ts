@@ -3,9 +3,9 @@ import path from "node:path";
 import { z } from "zod";
 
 /**
- * The embedding model catalog, catalog/embedding-models.json: the models install.sh offers and the facts the setup
- * page shows about them (download size, vector length, longest input, Turkish support, recommended prompts). One
- * file for both readers; it is read from the project root (the repository, /app in the image).
+ * The embedding model catalog, catalog/embedding-models.json: the models the setup page offers and installs, with the
+ * facts it shows about them (download size, vector length, longest input, Turkish support, recommended prompts). It is
+ * read from the project root (the repository, /app in the image).
  */
 
 /** Relative to the project root. */
@@ -15,16 +15,16 @@ export const EMBEDDING_CATALOG_PATH = path.join("catalog", "embedding-models.jso
 export const CATALOG_TURKISH_RATINGS = ["focused", "supported", "no"] as const;
 export type CatalogTurkishRating = (typeof CATALOG_TURKISH_RATINGS)[number];
 
-/** install.sh reads these values with sed, so they hold no double quote, backslash or line break. */
-const installerText = z.string().regex(/^[^"\\\r\n]*$/, "no double quote, backslash or line break (install.sh reads it without a JSON parser)");
+/** A model's name: it is shown in a command to copy (`ollama pull <model>`), so it holds no space, quote or backslash. */
+export const catalogModelName = z.string().min(1).max(200).regex(/^[^\s"'`\\]+$/, "no space, quote or backslash (it is shown in a command to copy)");
 
 const catalogModelSchema = z.object({
-  /** The short name install.sh --models accepts. */
+  /** The entry's short name in this file. */
   id: z.string().regex(/^[a-z0-9][a-z0-9._-]*$/),
   /** builtin: runs inside the backend; ollama: pulled into an Ollama with `ollama pull <model>`. */
   provider: z.enum(["builtin", "ollama"]),
-  model: installerText.min(1).max(200),
-  label: installerText.min(1).max(100),
+  model: catalogModelName,
+  label: z.string().min(1).max(100),
   downloadMb: z.number().int().positive(),
   /** The longest input, in tokens. */
   contextTokens: z.number().int().positive(),
@@ -33,7 +33,7 @@ const catalogModelSchema = z.object({
   languages: z.string().min(1),
   turkish: z.enum(CATALOG_TURKISH_RATINGS),
   license: z.string().min(1),
-  note: installerText,
+  note: z.string(),
   /** The text the model card recommends before a question / a document ("" = none). */
   queryPrefix: z.string().optional(),
   documentPrefix: z.string().optional(),

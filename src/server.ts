@@ -13,6 +13,8 @@ import { loadStoredSettings } from "./settings.js";
 import { ensureSampleCollection } from "./samples/sampleCollection.js";
 import { closeBuiltinModels } from "./embeddings/index.js";
 import { closeRerankModels, prepareRerankModel, rerankModelState } from "./reranking/builtinReranker.js";
+import { applyInstalledAdditions } from "./installations/additions.js";
+import { createInstallationService, type InstallationService } from "./installations/service.js";
 import { createLocalModelService } from "./localModels/service.js";
 import { isLocalModelStore } from "./localModels/types.js";
 import {
@@ -207,16 +209,19 @@ export function formatSetupCode(runtimeConfig: Pick<ResolvedConfig, "port">, cod
  */
 export function formatChatStatus(
   embedding: EmbeddingDefault = FALLBACK_EMBEDDING_DEFAULT,
-  vectorStore?: { id: string; label: string; installed: InstalledVectorStore[] },
+  /** null: no database is installed yet. */
+  vectorStore?: { id: string; label: string; installed: InstalledVectorStore[] } | null,
 ): string {
   const embeddingLine = embedding.provider === "builtin"
     ? `  Embedding:     built-in / ${embedding.model} for new collections (downloaded on first use); `
       + "add embedding services in the admin panel"
     : `  Embedding:     ${embedding.model} on embedding service ${embedding.serviceId ?? "-"} for new collections `
       + "(the default chosen in the admin panel)";
-  const vectorLine = vectorStore
-    ? `  Vector DB:     ${vectorStore.label} for new collections (installed: ${vectorStore.installed.map((store) => store.id).join(", ")})`
-    : null;
+  const vectorLine = vectorStore === null
+    ? "  Vector DB:     none installed yet; the setup page in the admin panel installs the one you choose"
+    : vectorStore
+      ? `  Vector DB:     ${vectorStore.label} for new collections (installed: ${vectorStore.installed.map((store) => store.id).join(", ")})`
+      : undefined;
   const chatLine = "  Chat LLM:      chosen in the admin panel (Chat services); without one, /query is off (retrieve-only)";
   return ["Models:", ...(vectorLine ? [vectorLine] : []), embeddingLine, chatLine].join("\n");
 }
@@ -251,14 +256,25 @@ export async function startServer(input: {
   startupSampleCollection?: (input: Parameters<typeof ensureSampleCollection>[0]) => Promise<unknown>;
   /** How often the maintenance cycle (interrupted jobs, retired collections, old logs) runs while up (default 60 s; 0 turns it off, as in tests). */
   staleJobCheckIntervalMs?: number;
-  /** The installed vector stores; default: the ones RAG_VECTOR_STORES lists (one resolver for the whole server). */
+  /**
+   * The installed vector stores; default: the ones RAG_VECTOR_STORES lists and the ones installed since the container
+   * was made (one resolver for the whole server).
+   */
   vectorStores?: VectorStoreResolver & { close?(): Promise<void> };
+  /** The environment the process started with (tests). */
+  env?: NodeJS.ProcessEnv;
+  /** Installs what an admin chooses; default: through the helper at RAG_INSTALLER_SOCKET. */
+  installations?: InstallationService;
 } = {}) {
   const runtimeConfig = input.runtimeConfig ?? config;
   const registry = input.registry ?? createSqliteCollectionRegistry({ dbPath: runtimeConfig.registryPath });
   const keywordIndex = input.keywordIndex
     ?? (input.registry ? undefined : new SqliteKeywordIndex(keywordIndexPath(runtimeConfig.registryPath)));
   const log = input.log ?? console;
+  // What was installed while the server ran is not in this process's environment yet: the registry remembers it.
+  if (!input.vectorStores) {
+    await applyInstalledAdditions({ registry, runtimeConfig, env: input.env, log: (message) => log.log(message) });
+  }
   // One resolver for the server: every store's client is created on first use and closed on shutdown.
   const vectorStores = input.vectorStores ?? createVectorStoreResolver(runtimeConfig);
   // The settings saved in the admin panel, over their defaults (before anything reads them).
@@ -289,7 +305,17 @@ export async function startServer(input: {
   await localModels?.resumeInterrupted();
 
   const adminAuth = createAdminAuthService({ users: isAdminUserStore(registry) ? registry : NO_ADMIN_USERS });
-  const app = createApp({ registry, jobRunner, runtimeConfig, logEvent: rawLogEvent, adminAuth, localModels, keywordIndex, vectorStores });
+  const installations = input.installations ?? createInstallationService({
+    runtimeConfig,
+    vectorStores,
+    registry,
+    env: input.env,
+    logEvent,
+    log: (message) => log.log(message),
+  });
+  const app = createApp({
+    registry, jobRunner, runtimeConfig, logEvent: rawLogEvent, adminAuth, localModels, keywordIndex, vectorStores, installations,
+  });
   // The defaults of new collections (one organisation per server: the default tenant's), for the startup lines.
   const installedStores = installedVectorStores(vectorStores);
   const startupDefaults = await resolveCollectionDefaults(
@@ -297,13 +323,17 @@ export async function startServer(input: {
     { tenantId: DEFAULT_TENANT_ID, userId: "system", requestId: "startup" },
     installedStores,
   );
-  const defaultStore = installedStores.find((store) => store.id === startupDefaults.vectorStoreId) ?? installedStores[0];
+  // None on a new install: the setup page installs the first one.
+  const defaultStore = installedStores.find((store) => store.id === startupDefaults.vectorStoreId) ?? null;
   const server = await new Promise<ReturnType<typeof app.listen>>((resolve) => {
     const startedServer = app.listen(runtimeConfig.port, () => {
       log.log(`RAGStation listening on http://localhost:${runtimeConfig.port}`);
       log.log(formatStartupLinks(runtimeConfig));
-      log.log(formatChatStatus(startupDefaults.embedding, { id: defaultStore.id, label: defaultStore.label, installed: installedStores }));
-      log.log(formatVectorStores(vectorStores));
+      log.log(formatChatStatus(
+        startupDefaults.embedding,
+        defaultStore && { id: defaultStore.id, label: defaultStore.label, installed: installedStores },
+      ));
+      if (defaultStore) log.log(formatVectorStores(vectorStores));
       log.log("  Settings:      admin panel → Settings (only the machine settings are in .env)");
       resolve(startedServer);
     });
@@ -314,6 +344,9 @@ export async function startServer(input: {
   if (await adminAuth.setup.isRequired()) {
     log.log(formatSetupCode(runtimeConfig, adminAuth.setup.code()));
   }
+
+  // After an update from an older docker-compose.yml: databases in use that .env does not start yet are added to it.
+  void installations.reconcile();
 
   // Rerank models used by a collection and already downloaded are loaded now, so the first search after a restart is
   // reranked (a model that is not downloaded yet waits until a collection turns it on or a search needs it).
@@ -366,12 +399,13 @@ export async function startServer(input: {
 
   const stopBackgroundChecks = () => {
     clearInterval(staleJobTimer);
+    installations.close();
   };
 
   return { app, server, registry, keywordIndex, jobRunner, vectorStores, startupMaintenancePromise, stopBackgroundChecks };
 }
 
-/** Startup line: the installed vector stores (RAG_VECTOR_STORES), addresses with secrets redacted. */
+/** Startup line: the installed vector stores, addresses with secrets redacted. */
 export function formatVectorStores(vectorStores: VectorStoreResolver): string {
   const stores = describeVectorStores(vectorStores)
     .map((store) => `${store.label}${store.location ? ` (${store.location})` : ""}`);

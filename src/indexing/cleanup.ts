@@ -63,8 +63,8 @@ export async function cleanupRetiredPhysicalCollections(input: {
         // Never a crash, never a silent "deleted": the index stays listed until its store is installed again.
         const reason = error instanceof Error ? error.message : String(error);
         throw new Error(
-          `Cannot delete ${record.name}: its vector store "${storeId}" is not installed on this server. Add "${storeId}" to RAG_VECTOR_STORES `
-            + `(with its address) and restart to delete it, or remove the index in that database by hand. (${reason})`,
+          `Cannot delete ${record.name}: its vector store "${storeId}" is not installed on this server. Install it in the admin `
+            + `panel (Settings) to delete it, or remove the index in that database by hand. (${reason})`,
         );
       }
       await deletePhysicalCollection({

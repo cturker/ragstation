@@ -23,13 +23,13 @@ export const SERVICE_PRESETS: readonly ServicePreset[] = [
 ];
 
 /**
- * The presets of this server. When the installer set up an Ollama (RAG_OLLAMA_URL, for example the `ollama` container
- * at http://ollama:11434/v1), the Ollama preset points at that one: "this computer" (host.docker.internal) would be
+ * The presets of this server. When this server has an Ollama (RAG_OLLAMA_URL, for example the `ollama` container at
+ * http://ollama:11434/v1, installed by the setup page), the Ollama preset points at that one: "this computer" (host.docker.internal) would be
  * refused, because no Ollama listens there.
  */
 export function servicePresetsFor(ollamaBaseUrl: string | null): readonly ServicePreset[] {
   if (!ollamaBaseUrl) return SERVICE_PRESETS;
   return SERVICE_PRESETS.map((preset) => preset.id === "ollama"
-    ? { ...preset, label: "Ollama (set up by the installer)", baseUrl: ollamaBaseUrl }
+    ? { ...preset, label: "Ollama (of this server)", baseUrl: ollamaBaseUrl }
     : preset);
 }

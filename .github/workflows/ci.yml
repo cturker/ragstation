@@ -33,54 +33,6 @@ jobs:
         # admin/tailwind.css is built from the classes in admin/ and committed; rebuild it after changing them.
         run: npm run build:admin-css && git diff --exit-code admin/tailwind.css
 
-  installer-windows:
-    # install.ps1 on Windows, with Windows PowerShell 5.1 and with PowerShell 7: dry runs (no Docker, nothing is written).
-    runs-on: windows-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        shell: [powershell, pwsh]
-    steps:
-      - uses: actions/checkout@v4
-      - name: install.ps1 -DryRun
-        shell: ${{ matrix.shell }}
-        run: |
-          $ErrorActionPreference = 'Stop'
-          Set-StrictMode -Version 2
-          # Runs install.ps1 as a user does (a new ${{ matrix.shell }} with -File) and looks for the lines it must print.
-          function Check([string]$Name, [string[]]$Arguments, [string[]]$Patterns) {
-            $output = @(& ${{ matrix.shell }} -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -DryRun -Yes @Arguments)
-            if ($LASTEXITCODE -ne 0) { throw ('{0}: exit code {1}' -f $Name, $LASTEXITCODE) }
-            foreach ($pattern in $Patterns) {
-              if (@($output -cmatch $pattern).Count -eq 0) { throw ("{0}: no line matches {1}`n{2}" -f $Name, $pattern, ($output -join "`n")) }
-            }
-            Write-Host ('ok: ' + $Name)
-          }
-          Check 'the defaults' @() @('^RAG_VECTOR_STORES=chroma$', '^COMPOSE_PROFILES=$', '^\+ docker compose pull$',
-            '^\+ curl\.exe -fL -o models/\S+/onnx/model_quantized\.onnx https://huggingface\.co/\S+/resolve/main/onnx/model_quantized\.onnx$',
-            '^\+ \(check from a container, several times per address, whether a TLS-inspecting proxy re-signs HTTPS\)$')
-          Check 'databases by number and name, a chat model' @('-Stores', '2,pgvector', '-Models', 'none', '-ChatModels', '1', '-Ollama', 'docker') @(
-            '^RAG_VECTOR_STORES=qdrant,pgvector$', '^COMPOSE_PROFILES=qdrant,pgvector,ollama$', '^PGVECTOR_PASSWORD=[0-9a-f]{32}$',
-            '^COMPOSE_FILE=docker-compose\.yml:docker-compose\.no-chroma\.yml$', '^COMPOSE_PATH_SEPARATOR=:$',
-            '^RAG_OLLAMA_URL=http://ollama:11434/v1$', '^\+ docker compose exec( -T)? ollama ollama pull \S+$')
-          [System.IO.File]::WriteAllText((Join-Path $PWD 'company-ca.pem'), "-----BEGIN CERTIFICATE-----`n")
-          Check 'Ollama on this computer, a CA bundle' @('-Stores', 'lancedb', '-Models', 'none', '-ChatModels', '1', '-Ollama', 'host', '-CaBundle', 'company-ca.pem') @(
-            '^RAG_VECTOR_STORES=lancedb$', '^COMPOSE_PROFILES=$', '^RAG_OLLAMA_URL=http://host\.docker\.internal:11434/v1$',
-            '^EXTRA_CA_CERTS=''?[A-Za-z]:/[^\\]+/company-ca\.pem''?$',
-            '^COMPOSE_FILE=docker-compose\.yml:docker-compose\.no-chroma\.yml:docker-compose\.ca\.yml$')
-          Check 'a build' @('-Build', '-Stores', 'chroma', '-Models', 'none', '-NoCa') @('^RAGSTATION_IMAGE=ragstation:local$', '^\+ docker build --tag ragstation:local \.$')
-          if (Test-Path -LiteralPath .env) { throw 'a dry run wrote .env' }
-          # .env is merged: lines that are not the installer's stay.
-          [System.IO.File]::WriteAllText((Join-Path $PWD '.env'), "# mine`r`nFOO=bar`r`nRAG_VECTOR_STORES=qdrant`r`n")
-          Check 'an earlier .env' @('-Stores', 'chroma', '-Models', 'none') @('^# mine$', '^FOO=bar$', '^RAG_VECTOR_STORES=chroma,qdrant$', '^COMPOSE_PROFILES=qdrant$',
-            '^Keeping qdrant: install\.ps1 does not remove a database that is installed\.$')
-          Remove-Item -LiteralPath .env
-          $models = @(& ${{ matrix.shell }} -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -ListModels)
-          if ($LASTEXITCODE -ne 0 -or $models.Count -eq 0 -or -not $models[0].StartsWith("1`t")) { throw '-ListModels' }
-          & ${{ matrix.shell }} -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -DryRun -Yes -Stores sqlite
-          if ($LASTEXITCODE -ne 1) { throw ('an unknown database must be refused, exit code {0}' -f $LASTEXITCODE) }
-          exit 0
-
   publish:
     needs: test
     if: github.event_name == 'push'
@@ -122,7 +74,7 @@ jobs:
           cache-to: type=gha,mode=max
 
   release:
-    # A v* tag also gets a GitHub Release, after its image is published, with the compose files, the installers and env.example attached. The notes
+    # A v* tag also gets a GitHub Release, after its image is published, with the compose files and env.example attached. The notes
     # are the version's section of CHANGELOG.md (scripts/release-notes.sh fails, and no release is made, if it has none).
     needs: publish
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
@@ -143,11 +95,9 @@ jobs:
           bash scripts/release-notes.sh "$TAG" > release-notes.md
           flags="--latest"
           case "$TAG" in *-*) flags="--prerelease --latest=false" ;; esac
-          # The compose files and the installer are attached, so README's releases/latest/download links always match
-          # the latest image. install.sh and install.ps1 find the model catalogs next to themselves (embedding-models.json,
-          # chat-models.json). .env.example too, as env.example (GitHub renames assets that start with a dot), which the
-          # install steps download as .env.
+          # The compose file is attached, so README's releases/latest/download links always match the latest image
+          # (the model catalogs are in the image). .env.example too, as env.example (GitHub renames assets that start with a
+          # dot), which the install steps download as .env.
           cp .env.example env.example
           gh release create "$TAG" --verify-tag --title "RAGStation ${TAG#v}" --notes-file release-notes.md $flags \
-            docker-compose.yml docker-compose.ca.yml docker-compose.no-chroma.yml install.sh install.ps1 \
-            catalog/embedding-models.json catalog/chat-models.json env.example
+            docker-compose.yml env.example

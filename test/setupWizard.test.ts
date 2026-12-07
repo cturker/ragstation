@@ -449,7 +449,11 @@ describe("setup wizard and collection defaults over HTTP", () => {
     const wizard = await call("GET", "/v1/admin/setup-wizard", undefined, { cookie: owner });
     assert.equal(wizard.status, 200, JSON.stringify(wizard.body));
     assert.equal(wizard.body.required, true);
-    assert.deepEqual(wizard.body.vectorStores, [{ id: "chroma", kind: "chroma", label: "Chroma", reachable: true, latencyMs: 2 }]);
+    // Every database that can be installed, the installed one with its state.
+    assert.deepEqual(
+      wizard.body.vectorStores.map((store: any) => [store.id, store.installed, store.reachable, store.latencyMs]),
+      [["chroma", true, true, 2], ...["qdrant", "pgvector", "weaviate", "milvus", "lancedb"].map((id) => [id, false, undefined, undefined])],
+    );
     const builtin = wizard.body.embeddingModels.find((model: any) => model.provider === "builtin");
     assert.equal(builtin.model, DEFAULT_BUILTIN_EMBEDDING_MODEL);
     assert.equal(typeof builtin.downloaded, "boolean");
@@ -458,9 +462,13 @@ describe("setup wizard and collection defaults over HTTP", () => {
     assert.deepEqual(wizard.body.embeddingServices.map((entry: any) => [entry.id, entry.reachable, entry.modelCount]), [[service.id, true, 2]]);
     assert.equal(wizard.body.defaults.source, "fallback");
     assert.deepEqual(wizard.body.sample, { name: SAMPLE_COLLECTION_NAME, willCreate: true });
-    // No RAG_OLLAMA_URL: nothing about Ollama is listed, and an Ollama choice has no address to go to.
-    assert.deepEqual(wizard.body.ollama, { configured: false });
-    assert.ok(!wizard.body.embeddingModels.some((model: any) => model.source === "ollama"));
+    // No RAG_OLLAMA_URL: an Ollama choice has no address to go to until one is installed. (This project root has no
+    // catalog: its Ollama models are missing, the page works.)
+    const { hostAvailable, note, ...ollama } = wizard.body.ollama;
+    assert.deepEqual(ollama, { configured: false, reachable: false, where: null, baseUrl: null, serviceId: null, imageDownloadMb: null });
+    assert.equal(typeof hostAvailable, "boolean");
+    assert.match(note, /catalog could not be read/);
+    assert.deepEqual([wizard.body.installer.available, wizard.body.current], [false, null]);
     const noOllama = await mutate(owner, "POST", "/v1/admin/setup-wizard", { vectorStoreId: "chroma", embedding: ollamaChoice("bge-m3") });
     assert.deepEqual([noOllama.status, noOllama.body.code], [422, "EMBEDDING_PROVIDER_NOT_CONFIGURED"]);
     const builtinFromOllama = await mutate(owner, "POST", "/v1/admin/setup-wizard", {
@@ -623,7 +631,10 @@ describe("setup wizard and collection defaults over HTTP", () => {
 
     const wizard = await call("GET", "/v1/admin/setup-wizard", undefined, { cookie: owner });
     assert.equal(wizard.status, 200, JSON.stringify(wizard.body));
-    assert.deepEqual(wizard.body.ollama, { configured: true, baseUrl: `${ollama.url}/v1`, serviceId: null, reachable: true });
+    const { hostAvailable: _host, ...ollamaState } = wizard.body.ollama;
+    assert.deepEqual(ollamaState, {
+      configured: true, baseUrl: `${ollama.url}/v1`, serviceId: null, reachable: true, where: "other", imageDownloadMb: null,
+    });
     const models: any[] = wizard.body.embeddingModels;
     // The built-in model stays first (the page preselects it), with the catalog's facts.
     assert.deepEqual(
@@ -652,6 +663,7 @@ describe("setup wizard and collection defaults over HTTP", () => {
       downloadMb: 1158,
       dimensions: 1024,
       contextTokens: 8192,
+      languages: "multilingual",
       turkish: "supported",
       installed: true,
     });
@@ -787,8 +799,9 @@ describe("setup wizard and collection defaults over HTTP", () => {
       [wizard.body.ollama.configured, wizard.body.ollama.reachable, wizard.body.ollama.serviceId],
       [true, false, null],
     );
-    assert.match(wizard.body.ollama.note, /^Ollama at http:\/\/127\.0\.0\.1:\d+ does not answer \(.+\), so its models are not listed\./);
-    assert.ok(!wizard.body.embeddingModels.some((model: any) => model.source === "ollama"));
+    assert.match(wizard.body.ollama.note, /^Ollama at http:\/\/127\.0\.0\.1:\d+ does not answer \(.+\), so it is not known which models it has\./);
+    const listed = wizard.body.embeddingModels.filter((model: any) => model.source === "ollama");
+    assert.ok(listed.length > 0 && listed.every((model: any) => model.installed === false));
     // Nothing is installed: the built-in model, not downloaded yet, is all there is to propose.
     assert.deepEqual(
       [wizard.body.embeddingModels[0].provider, wizard.body.embeddingModels[0].installed, wizard.body.defaults.embedding.provider],
@@ -807,11 +820,8 @@ describe("setup wizard and collection defaults over HTTP", () => {
 
     const wizard = await call("GET", "/v1/admin/setup-wizard", undefined, { cookie: owner });
     // Chroma goes through the injectable health check (as in GET /ready); the other stores are pinged.
-    assert.deepEqual(wizard.body.vectorStores[0], { id: "chroma", kind: "chroma", label: "Chroma", reachable: true, latencyMs: 2 });
-    assert.deepEqual(
-      [wizard.body.vectorStores[1].id, wizard.body.vectorStores[1].reachable, wizard.body.vectorStores[1].error],
-      ["pgvector", false, "connection refused"],
-    );
+    const listed = wizard.body.vectorStores.filter((store: any) => store.installed);
+    assert.deepEqual(listed.map((store: any) => [store.id, store.reachable, store.error]), [["chroma", true, undefined], ["pgvector", false, "connection refused"]]);
     assert.equal(wizard.body.defaults.vectorStoreId, "chroma", "the first installed store until one is chosen");
 
     const done = await mutate(owner, "POST", "/v1/admin/setup-wizard", {

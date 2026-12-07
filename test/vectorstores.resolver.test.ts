@@ -12,9 +12,12 @@ import {
   describeVectorStores,
 } from "../src/vectorstores/resolver.js";
 import {
+  isComposeVectorStore,
   redactSecrets,
   redactSecretsInText,
   vectorStoreLocation,
+  vectorStoreSettingsFor,
+  withPgvectorPassword,
   type VectorStoreSettings,
 } from "../src/vectorstores/settings.js";
 import type { VectorStore } from "../src/vectorstores/types.js";
@@ -65,6 +68,31 @@ describe("RAG_VECTOR_STORES and the store connections (machine settings)", () =>
     ]);
   });
 
+  it("has no store with the word none, which means nothing next to a database", () => {
+    assert.deepEqual(loadConfig({ RAG_VECTOR_STORES: "none" }, cwd).vectorStores, []);
+    assert.deepEqual(loadConfig({ RAG_VECTOR_STORES: " None " }, cwd).vectorStores, []);
+    assert.deepEqual(loadConfig({ RAG_VECTOR_STORES: "none,chroma" }, cwd).vectorStores.map((store) => store.id), ["chroma"]);
+    assert.equal(loadConfig({}, cwd).installerSocket, null);
+    assert.equal(loadConfig({ RAG_INSTALLER_SOCKET: "/run/ragstation/installer.sock" }, cwd).installerSocket, "/run/ragstation/installer.sock");
+  });
+
+  it("builds one store's settings later, knows a database of docker-compose.yml and puts a new password into its address", () => {
+    const env = { RAG_VECTOR_STORES: "none", RAG_PGVECTOR_URL: "postgres://ragstation:@pgvector:5432/ragstation", RAG_MILVUS_ADDRESS: "milvus:19530" };
+    const pgvector = vectorStoreSettingsFor("pgvector", env, cwd, "http://chroma:8000");
+    const withPassword = withPgvectorPassword(pgvector, "a/b c");
+    assert.equal(withPassword.kind === "pgvector" && withPassword.connectionString, "postgres://ragstation:a%2Fb%20c@pgvector:5432/ragstation");
+    assert.equal(withPgvectorPassword(pgvector, null), pgvector);
+    assert.equal(isComposeVectorStore(vectorStoreSettingsFor("chroma", env, cwd, "http://chroma:8000")), true);
+    assert.equal(isComposeVectorStore(vectorStoreSettingsFor("milvus", env, cwd, "")), true);
+    assert.throws(() => vectorStoreSettingsFor("qdrant", env, cwd, ""), /RAG_QDRANT_URL is not set/);
+
+    // A server of one's own: not a container of ours, and its password stays.
+    const own = vectorStoreSettingsFor("pgvector", { RAG_PGVECTOR_URL: "postgres://me:mine@db.example.org/rag" }, cwd, "");
+    assert.equal(isComposeVectorStore(own), false);
+    assert.equal(withPgvectorPassword(own, "other"), own);
+    assert.equal(isComposeVectorStore(vectorStoreSettingsFor("lancedb", {}, cwd, "")), false);
+  });
+
   it("accepts the addresses docker-compose.yml gives the backend, for every store at once", () => {
     const compose = fs.readFileSync(path.resolve(process.cwd(), "docker-compose.yml"), "utf8");
     const env: Record<string, string> = { RAG_VECTOR_STORES: "chroma,qdrant,pgvector,weaviate,milvus,lancedb" };
@@ -107,7 +135,7 @@ describe("RAG_VECTOR_STORES and the store connections (machine settings)", () =>
     const names = Object.values(MACHINE_ENV);
     for (const name of [
       "RAG_VECTOR_STORES", "RAG_CHROMA_URL", "RAG_QDRANT_URL", "RAG_QDRANT_API_KEY", "RAG_PGVECTOR_URL", "RAG_WEAVIATE_URL",
-      "RAG_WEAVIATE_GRPC_URL", "RAG_MILVUS_ADDRESS", "RAG_MILVUS_TOKEN", "RAG_LANCEDB_DIR", "RAG_OLLAMA_URL",
+      "RAG_WEAVIATE_GRPC_URL", "RAG_MILVUS_ADDRESS", "RAG_MILVUS_TOKEN", "RAG_LANCEDB_DIR", "RAG_OLLAMA_URL", "RAG_INSTALLER_SOCKET",
     ]) {
       assert.ok(names.includes(name as never), name);
     }
@@ -145,6 +173,35 @@ function recordingFactory(log: string[], pauseMs = 15) {
 const memorySettings = (...ids: string[]): VectorStoreSettings[] => ids.map((id) => ({ id, kind: "memory", label: `Store ${id}` }));
 
 describe("vector store resolver", () => {
+  it("takes a store while the server runs: listed at once, once, with its secrets redacted from then on", async () => {
+    const before = memorySettings("a");
+    const runtimeConfig: { vectorStores: VectorStoreSettings[] } = { vectorStores: before };
+    const log: string[] = [];
+    const resolver = createVectorStoreResolver(runtimeConfig, { memory: recordingFactory(log, 1), pgvector: recordingFactory(log, 1) });
+    const added: VectorStoreSettings = { id: "pgvector", kind: "pgvector", label: "PostgreSQL", connectionString: "postgres://rag:pw-secret@pgvector/rag" };
+
+    // Trying the connection installs nothing.
+    const candidate = resolver.connect(added);
+    await candidate.ping();
+    assert.deepEqual(resolver.list().map((store) => store.id), ["a"]);
+    assert.deepEqual(log, ["start pgvector", "end pgvector"]);
+
+    assert.equal(resolver.add(added), true);
+    const store = resolver.get("pgvector");
+    assert.equal(resolver.add({ ...added, connectionString: "postgres://other/rag" }), false, "the first one stays");
+    assert.equal(resolver.get("pgvector"), store);
+    assert.deepEqual(describeVectorStores(resolver).map((info) => [info.id, info.location]), [["a", null], ["pgvector", "postgres://rag:***@pgvector/rag"]]);
+    assert.equal(redactSecretsInText("pw-secret", runtimeConfig.vectorStores), "***");
+    assert.equal(before.length, 1, "other copies of the config keep their list");
+  });
+
+  it("works without any store", async () => {
+    const resolver = createVectorStoreResolver({ vectorStores: [] });
+    assert.deepEqual([resolver.list(), resolver.describe(), defaultVectorStoreId(resolver)], [[], [], null]);
+    assert.throws(() => resolver.get("chroma"), /not installed on this server \(installed: none\)/);
+    await resolver.close();
+  });
+
   it("creates an adapter on its store's first call only, and keeps it", async () => {
     const log: string[] = [];
     const resolver = createVectorStoreResolver({ vectorStores: memorySettings("a", "b") }, { memory: recordingFactory(log, 1) });

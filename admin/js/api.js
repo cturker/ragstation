@@ -112,6 +112,16 @@ export function adminSetupWizardUrl() {
     return `${API.admin}/setup-wizard`;
 }
 
+/** The databases and models this server can install (GET) and the installation of a choice (POST). */
+export function adminInstallationsUrl() {
+    return `${API.admin}/installations`;
+}
+
+/** The installation that runs or ran last (the panel polls it every second). */
+export function adminInstallationCurrentUrl() {
+    return `${API.admin}/installations/current`;
+}
+
 export function adminAccountPasswordUrl() {
     return `${API.admin}/account/password`;
 }

@@ -29,7 +29,7 @@ export function resolveActiveVectorStore(
       503,
       "VECTOR_STORE_NOT_INSTALLED",
       `The active index of collection ${collection.id} is in vector store "${storeId}", which is not installed on this server. `
-        + `Add "${storeId}" to RAG_VECTOR_STORES (with its address) and restart, or choose an installed store and re-index the collection.`,
+        + `Install it in the admin panel (Settings), or choose an installed store and re-index the collection.`,
       { collectionId: collection.id, vectorStoreId: storeId },
     );
   }

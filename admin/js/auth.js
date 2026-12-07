@@ -200,7 +200,7 @@ export async function completeSetup(event) {
         // Normally the one-time setup wizard (default vector database and embedding model) is shown now.
         showToast(
             wizardShown
-                ? "Admin created. Choose the defaults for new collections next."
+                ? "Admin created. Choose the databases and models next."
                 : "Admin created. Next: add an embedding or chat service (Ollama, OpenAI, ...) under Embedding services and Chat services. "
                     + "The built-in model needs no setup, so you can also start with a collection right away.",
             "success",

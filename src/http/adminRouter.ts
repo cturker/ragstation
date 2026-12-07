@@ -9,6 +9,9 @@ import type { AppDependencies } from "../app.js";
 import { HttpError } from "./errors.js";
 import { DISTANCE_METRICS, config, type ResolvedConfig } from "../config.js";
 import { isServerSettingsStore } from "../settings.js";
+import { createInstallationService } from "../installations/service.js";
+import { createInstallationListing } from "./installationListing.js";
+import { registerInstallationRoutes } from "./installationRoutes.js";
 import { registerSettingsRoutes } from "./settingsRoutes.js";
 import { registerCollectionDefaultsRoutes } from "./collectionDefaultsRoutes.js";
 import { registerSetupWizardRoutes } from "./setupWizardRoutes.js";
@@ -661,22 +664,40 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
     ...defaultsRouteDeps,
     healthChecks: { checkEmbeddingTarget: deps.healthChecks?.checkEmbeddingTarget },
   }, { middleware: [requireRegistry] });
+
+  // ---- Installing databases and models (/v1/admin/installations, and what the setup wizard lists) ----
+
+  const installations = deps.installations
+    ?? createInstallationService({ runtimeConfig, vectorStores, registry: deps.registry, logEvent: deps.logEvent });
+  const listInstallations = createInstallationListing({
+    registry: deps.registry,
+    runtimeConfig,
+    vectorStores: deps.vectorStores,
+    installations,
+    modelKinds,
+    // The chat routes are registered below; this runs per request.
+    findOllamaChatService: (context) => chatRoutes.findOllamaService(context),
+    healthChecks: {
+      checkChromaHealth: deps.healthChecks?.checkChromaHealth,
+      listEmbeddingModels: deps.healthChecks?.listEmbeddingModels,
+    },
+  });
+  registerInstallationRoutes(router, {
+    registry: deps.registry,
+    vectorStores: deps.vectorStores,
+    installations,
+    list: listInstallations,
+  }, { middleware: [requireRegistry] });
   registerSetupWizardRoutes(router, {
     ...defaultsRouteDeps,
     jobRunner: deps.jobRunner,
     logEvent: deps.logEvent,
-    modelKinds,
-    // The chat routes are registered below; these run per request.
+    list: listInstallations,
     chat: {
-      findOllamaService: (context) => chatRoutes.findOllamaService(context),
       checkOllamaModel: (context, model) => chatRoutes.checkOllamaChatModel(context, model),
       chooseOllamaModel: (context, model) => chatRoutes.chooseOllamaChatModel(context, model),
     },
-    healthChecks: {
-      checkEmbeddingTarget: deps.healthChecks?.checkEmbeddingTarget,
-      checkChromaHealth: deps.healthChecks?.checkChromaHealth,
-      listEmbeddingModels: deps.healthChecks?.listEmbeddingModels,
-    },
+    healthChecks: { checkEmbeddingTarget: deps.healthChecks?.checkEmbeddingTarget },
   }, { middleware: [requireRegistry] });
 
   // ---- Embedding services (/v1/admin/embedding-services, routes shared with chat services) ----
@@ -1060,7 +1081,7 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
       // installed (422 otherwise).
       const defaults = await collectionDefaultsFor(context);
       const input: CreateCollectionInput = buildCreateCollectionInput(
-        { ...parsed.data, vectorStoreId: parsed.data.vectorStoreId ?? defaults.vectorStoreId },
+        { ...parsed.data, vectorStoreId: parsed.data.vectorStoreId ?? defaults.vectorStoreId ?? undefined },
         runtimeConfig,
         defaults.embedding,
       );
@@ -1123,10 +1144,10 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
         jobStatuses: [...JOB_STATUS_VALUES],
         embeddingProviders: [...EMBEDDING_PROVIDERS],
         distanceMetrics: [...DISTANCE_METRICS],
-        // With RAG_OLLAMA_URL (the Ollama the installer set up), the Ollama preset points at it.
+        // With RAG_OLLAMA_URL (the Ollama the setup page installed), the Ollama preset points at it.
         servicePresets: servicePresetsFor(runtimeConfig.ollamaUrl ? ollamaEndpoints(runtimeConfig.ollamaUrl).baseUrl : null),
-        // The vector databases installed on this server (RAG_VECTOR_STORES), in order: the first is the default of new
-        // collections. Their state and use: GET /v1/admin/vector-stores.
+        // The vector databases installed on this server, in order: the first is the default of new collections; none
+        // on a new install. Their state and use: GET /v1/admin/vector-stores.
         vectorStores: describeVectorStores(vectorStores).map(({ id, kind, label }) => ({ id, kind, label })),
         // The limit of answer generation, stated by the server (the LLM runs outside RAGStation). The settings
         // themselves are at GET /v1/admin/settings.
@@ -1159,8 +1180,8 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
     }
   });
 
-  // The installed vector databases (RAG_VECTOR_STORES in .env; the first is the default of new collections), each with
-  // its reachability and how many of the tenant's collections use it. Addresses are shown with secrets redacted.
+  // The installed vector databases (the first is the default of new collections; none on a new install), each with its
+  // reachability and how many of the tenant's collections use it. Addresses are shown with secrets redacted.
   router.get("/vector-stores", async (_req, res, next) => {
     try {
       const context = res.locals.requestContext as RequestContext;
@@ -1425,7 +1446,7 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
       const context = res.locals.requestContext as RequestContext;
       const defaults = await collectionDefaultsFor(context);
       const input = buildCreateCollectionInput(
-        { ...parsed.data, vectorStoreId: parsed.data.vectorStoreId ?? defaults.vectorStoreId },
+        { ...parsed.data, vectorStoreId: parsed.data.vectorStoreId ?? defaults.vectorStoreId ?? undefined },
         runtimeConfig,
         defaults.embedding,
       );

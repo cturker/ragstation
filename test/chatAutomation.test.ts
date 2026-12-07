@@ -68,7 +68,7 @@ const PULLED = {
 };
 
 describe("chat model catalog (catalog/chat-models.json)", () => {
-  it("is valid, with every model as one JSON object on a line of its own (install.sh reads it by line)", async () => {
+  it("is valid, with every model on a line of its own", async () => {
     const models = await loadChatCatalog(root);
     const text = await readFile(path.join(root, CHAT_CATALOG_PATH), "utf8");
     const lines = text.split("\n").filter((line) => line.includes('"id":'));
@@ -79,10 +79,10 @@ describe("chat model catalog (catalog/chat-models.json)", () => {
     assert.deepEqual(models.filter((model) => embedding.has(ollamaModelKey(model.model))), []);
   });
 
-  it("refuses a model listed twice and a value install.sh could not read", () => {
+  it("refuses a model listed twice and a name that breaks the command to copy", () => {
     const entry = { id: "a", provider: "ollama", model: "a:1b", label: "A", downloadMb: 1, note: "" };
     assert.throws(() => parseChatCatalog(JSON.stringify({ description: "", models: [entry, { ...entry, id: "b" }] })), /Listed twice/);
-    assert.throws(() => parseChatCatalog(JSON.stringify({ description: "", models: [{ ...entry, note: 'a "quote"' }] })), /install\.sh/);
+    assert.throws(() => parseChatCatalog(JSON.stringify({ description: "", models: [{ ...entry, model: "a b" }] })), /command to copy/);
   });
 });
 
@@ -265,10 +265,13 @@ describe("chat model automation over HTTP (setup wizard, chat settings, model su
     assert.equal(await reg.getChatSettings(context), null);
   });
 
-  it("has no chat models without RAG_OLLAMA_URL and refuses a chat choice then", async () => {
+  it("lists the catalog's chat models without an Ollama too, none installed, and refuses a chat choice then", async () => {
     const { owner } = await start(null);
     const wizard = await call("GET", "/v1/admin/setup-wizard", undefined, { cookie: owner });
-    assert.deepEqual(wizard.body.chatModels, []);
+    assert.deepEqual(
+      wizard.body.chatModels.map((model: any) => [model.model, model.installed]),
+      (await loadChatCatalog(root)).map((model) => [model.model, false]),
+    );
     const refused = await mutate(owner, "POST", "/v1/admin/setup-wizard", wizardBody({ model: "gemma3:4b", source: "ollama" }));
     assert.deepEqual([refused.status, refused.body.code], [422, "CHAT_NOT_CONFIGURED"], JSON.stringify(refused.body));
     assert.equal((await call("GET", "/v1/admin/setup-wizard", undefined, { cookie: owner })).body.required, true);

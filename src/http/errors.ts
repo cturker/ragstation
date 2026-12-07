@@ -63,6 +63,10 @@ export type ApiErrorCode =
   | "LAST_ADMIN"
   | "PASSWORD_INVALID"
   | "VECTOR_STORE_NOT_INSTALLED"
+  | "NO_VECTOR_STORE"
+  | "INSTALLATION_RUNNING"
+  | "INSTALLER_UNAVAILABLE"
+  | "OLLAMA_REQUIRED"
   | "INTERNAL_ERROR";
 
 export type ApiErrorResponse = {

@@ -1,5 +1,5 @@
 {
-  "description": "Chat models (LLMs that write the answers of Query) offered by the installer and by the setup page, in this order. Optional: without one RAGStation is retrieve-only. Keep one model per line: install.sh reads this file without a JSON parser (so no double quote inside a value). downloadMb = download size from the Ollama registry. All run in Ollama; in Docker Ollama uses the CPU.",
+  "description": "Chat models (LLMs that write the answers of Query) offered by the setup page, in this order. Optional: without one RAGStation is retrieve-only. downloadMb = download size from the Ollama registry. All run in Ollama; in Docker Ollama uses the CPU.",
   "models": [
     { "id": "gemma3-4b", "provider": "ollama", "model": "gemma3:4b", "label": "Gemma 3 4B", "downloadMb": 3350, "note": "a good default: quality for its size" },
     { "id": "gemma3-1b", "provider": "ollama", "model": "gemma3:1b", "label": "Gemma 3 1B", "downloadMb": 806, "note": "smallest and fastest, weaker answers" },

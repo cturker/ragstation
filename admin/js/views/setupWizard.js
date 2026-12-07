@@ -1,25 +1,43 @@
-import { adminMutationRequest, adminSetupWizardUrl, apiRequest, normalizeError } from "../api.js";
-import { canAdminAction } from "../auth.js";
-import { clearNode, createEl, setButtonLoading, showToast } from "../dom.js";
 import {
-    isChatModelSelectable,
-    isSelectable,
-    modelKey,
-    nothingInstalled,
-    preselectedChatModel,
-    preselectedModelKey,
-} from "../setupWizardModels.js";
+    adminInstallationsUrl,
+    adminMutationRequest,
+    adminSetupWizardUrl,
+    apiRequest,
+    normalizeError,
+} from "../api.js";
+import { canAdminAction } from "../auth.js";
+import { clearNode, createEl, showToast } from "../dom.js";
+import {
+    bodyFromInstallation,
+    buildPlan,
+    defaultOllamaWhere,
+    formatSize,
+    isModelInstalled,
+    isOllamaModel,
+    modelSizeMb,
+    needsOllamaQuestion,
+    setupWizardBody,
+} from "../installPlan.js";
+import {
+    createInstallPoller,
+    installedBadge,
+    overallText,
+    renderInstallItems,
+    renderManualBlock,
+} from "../installProgress.js";
+import { modelKey, preselectedChatModel, preselectedModelKey } from "../setupWizardModels.js";
 import { elements, state } from "../state.js";
 
-// The one-time setup wizard after the first admin (GET/POST /v1/admin/setup-wizard): which of the vector databases
-// installed on this server and which embedding model new collections use by default, optionally which chat model of
-// the server's Ollama writes the answers of Query, and whether the sample collection is created with them. Everything it lists comes from the server, and only the server stores the choice,
-// so the wizard shows once, in any browser; Settings changes the defaults later.
+// The one-time setup after the first admin, a checkout-like flow: 1 vector databases, 2 embedding model, 3 answers,
+// 4 review, 5 install. The install step posts the choice to /v1/admin/installations, shows the progress, and then
+// saves the defaults with POST /v1/admin/setup-wizard. Everything it lists comes from the server, and the server
+// keeps the choice with the installation, so a reloaded page finishes the same way.
 
-const STEPS = ["store", "model", "answers", "finish"];
+const STEPS = ["store", "model", "answers", "review", "install"];
 const OPTION = "flex cursor-pointer items-start gap-3 rounded-xl border border-slate-200 bg-white px-4 py-3 shadow-sm hover:border-indigo-300";
-const OPTION_DISABLED = "flex items-start gap-3 rounded-xl border border-slate-200 bg-slate-50 px-4 py-3";
 const NOTE = "text-xs text-slate-500";
+const BUTTON = "rounded-xl border border-slate-200 bg-white px-4 py-2 text-sm font-semibold text-slate-700 shadow-sm hover:bg-slate-50";
+const PRIMARY = "rounded-xl bg-indigo-600 px-4 py-2 text-sm font-semibold text-white shadow-sm hover:bg-indigo-700";
 // The catalog's Turkish rating of a model (the server sends the key).
 const TURKISH = {
     focused: { text: "Turkish: built for Turkish.", className: "text-xs text-emerald-700" },
@@ -28,26 +46,67 @@ const TURKISH = {
 };
 
 export function emptySetupWizardState() {
-    return { data: null, step: 0, storeId: "", modelKey: "", chatModel: "", createSample: false, finishing: false, onDone: null };
+    return {
+        data: null,
+        step: 0,
+        reached: 0,
+        stores: [],
+        defaultStore: "",
+        modelKey: "",
+        chatModel: "",
+        ollamaWhere: "",
+        createSample: false,
+        // Once the installation starts the steps before it are closed; "Change choices" opens them again.
+        locked: false,
+        // idle | starting | running | failed | error | nohelper | finishing | finishError | done
+        phase: "idle",
+        installation: null,
+        lastBody: null,
+        choices: null,
+        errorMessage: "",
+        manual: null,
+        result: null,
+        lost: false,
+        poller: null,
+        onDone: null,
+    };
+}
+
+function wizard() {
+    return state.setupWizard;
+}
+
+function models() {
+    return wizard().data?.embeddingModels || [];
 }
 
 function selectedModel() {
-    return (state.setupWizard.data?.embeddingModels || [])
-        .find((model) => isSelectable(model) && modelKey(model) === state.setupWizard.modelKey) || null;
+    return models().find((model) => modelKey(model) === wizard().modelKey) || null;
 }
 
-/** The chosen chat model of the "Answers" step; null: no answers (search only). */
 function selectedChatModel() {
-    return (state.setupWizard.data?.chatModels || [])
-        .find((model) => isChatModelSelectable(model) && model.model === state.setupWizard.chatModel) || null;
+    return (wizard().data?.chatModels || []).find((model) => model.model === wizard().chatModel) || null;
 }
 
-function selectedStore() {
-    return (state.setupWizard.data?.vectorStores || []).find((store) => store.id === state.setupWizard.storeId) || null;
+function selection() {
+    const w = wizard();
+    return { stores: w.stores, defaultStore: w.defaultStore, embedding: selectedModel(), chat: selectedChatModel(), ollamaWhere: w.ollamaWhere, createSample: w.createSample };
+}
+
+function currentPlan() {
+    return buildPlan(wizard().data, selection());
+}
+
+/** The model of the list that an installation's kept answer names. */
+function modelOfChoice(choice) {
+    if (!choice) return null;
+    return models().find((model) => (choice.provider === "builtin"
+        ? model.provider === "builtin"
+        : choice.serviceId ? model.serviceId === choice.serviceId : isOllamaModel(model)) && model.model === choice.model) || null;
 }
 
 /**
- * Shows the wizard instead of the dashboard when the server says it is pending and this user may finish it
+ * Shows the setup instead of the dashboard when the server says it is pending and this user may finish it
  * (manageSettings; the server checks it too). `onDone` runs after it was finished. True when it is shown.
  */
 export async function openSetupWizardIfRequired(onDone) {
@@ -56,30 +115,64 @@ export async function openSetupWizardIfRequired(onDone) {
     try {
         data = await apiRequest(adminSetupWizardUrl());
     } catch {
-        // The dashboard works without it; the wizard shows again on the next sign-in or reload.
+        // The dashboard works without it; the setup shows again on the next sign-in or reload.
         return false;
     }
     if (!data?.required) return false;
-    const models = Array.isArray(data.embeddingModels) ? data.embeddingModels : [];
-    const stores = Array.isArray(data.vectorStores) ? data.vectorStores : [];
+    const embeddingModels = Array.isArray(data.embeddingModels) ? data.embeddingModels : [];
+    const vectorStores = Array.isArray(data.vectorStores) ? data.vectorStores : [];
     const chatModels = Array.isArray(data.chatModels) ? data.chatModels : [];
+    const installed = vectorStores.filter((store) => store.installed).map((store) => store.id);
+    // Nothing installed: the recommended database. Else the installed ones; nothing nobody chose is downloaded.
+    const recommended = vectorStores.find((store) => store.recommended) || vectorStores[0];
+    const stores = installed.length > 0 ? installed : recommended ? [recommended.id] : [];
+    const storedDefault = data.defaults?.vectorStoreId;
     state.setupWizard = {
         ...emptySetupWizardState(),
-        data: { ...data, embeddingModels: models, vectorStores: stores, chatModels },
-        storeId: stores.some((store) => store.id === data.defaults?.vectorStoreId) ? data.defaults.vectorStoreId : stores[0]?.id || "",
-        // A model that is on the server already comes first: nothing nobody chose is downloaded.
-        modelKey: preselectedModelKey(models, data.defaults),
-        // The first chat model that is pulled already, else "No answers": nothing nobody chose is downloaded.
+        data: { ...data, embeddingModels, vectorStores, chatModels },
+        stores,
+        defaultStore: stores.includes(storedDefault) ? storedDefault : stores[0] || "",
+        modelKey: preselectedModelKey(embeddingModels, data.defaults),
         chatModel: preselectedChatModel(chatModels),
+        ollamaWhere: defaultOllamaWhere(data),
         createSample: Boolean(data.sample?.willCreate),
         onDone,
     };
+    const current = data.current;
+    if (current?.choices) resumeInstallation(current);
     setWizardVisible(true);
     renderSetupWizard();
+    focusHeading();
+    if (current?.choices) void afterResume(current);
     return true;
 }
 
+/** A page reloaded during (or after) an installation of this setup: back to the install step with what was chosen. */
+function resumeInstallation(installation) {
+    const w = wizard();
+    const choices = installation.choices;
+    if (choices.vectorStoreId) {
+        if (!w.stores.includes(choices.vectorStoreId)) w.stores = [...w.stores, choices.vectorStoreId];
+        w.defaultStore = choices.vectorStoreId;
+    }
+    const model = modelOfChoice(choices.embedding);
+    if (model) w.modelKey = modelKey(model);
+    w.chatModel = choices.chat?.model || "";
+    w.createSample = Boolean(choices.createSample);
+    w.installation = installation;
+    w.locked = true;
+    w.step = STEPS.indexOf("install");
+    w.reached = w.step;
+    w.phase = installation.status === "failed" ? "failed" : "running";
+}
+
+async function afterResume(installation) {
+    if (installation.status === "running") beginPolling();
+    else if (installation.status === "succeeded") await finalizeSetup();
+}
+
 export function closeSetupWizard() {
+    wizard().poller?.stop();
     setWizardVisible(false);
     state.setupWizard = emptySetupWizardState();
 }
@@ -95,92 +188,101 @@ function showWizardError(message) {
     elements.setupWizardError.classList.toggle("hidden", !message);
 }
 
-/** One radio option: the input and a label for it (never markup from data). */
-function radioOption({ name, id, value, checked, title, details, onSelect, disabled = false }) {
-    const row = createEl("div", disabled ? OPTION_DISABLED : OPTION);
+function focusHeading() {
+    const ids = { store: "Store", model: "Model", answers: "Answers", review: "Review", install: "Install" };
+    document.getElementById(`setupWizardHeading${ids[STEPS[wizard().step]]}`)?.focus();
+}
+
+/** A radio or checkbox with its label; the title, badge and detail lines go in as text. */
+function choiceOption({ type, name, id, value, checked, title, installed = false, details, onChange, disabled = false }) {
+    const row = createEl("div", OPTION);
     const input = createEl("input", "mt-1 h-4 w-4");
-    input.type = "radio";
-    input.name = name;
+    input.type = type;
+    if (name) input.name = name;
     input.id = id;
     input.value = value;
-    input.checked = checked && !disabled;
+    input.checked = checked;
     input.disabled = disabled;
-    input.addEventListener("change", () => { if (input.checked) onSelect(value); });
-    const label = createEl("label", disabled ? "flex-1 cursor-not-allowed" : "flex-1 cursor-pointer");
+    input.addEventListener("change", () => onChange(input.checked, value));
+    const label = createEl("label", "flex-1 cursor-pointer");
     label.htmlFor = id;
-    label.appendChild(createEl("span", `block text-sm font-semibold break-all-words ${disabled ? "text-slate-500" : "text-slate-900"}`, title));
+    const head = createEl("span", "flex flex-wrap items-center gap-2");
+    head.appendChild(createEl("span", "text-sm font-semibold break-all-words text-slate-900", title));
+    if (installed) head.appendChild(installedBadge());
+    label.appendChild(head);
     details.filter(Boolean).forEach((line) => label.appendChild(createEl("span", `mt-0.5 block ${line.className || NOTE}`, line.text)));
-    row.appendChild(input);
-    row.appendChild(label);
+    row.append(input, label);
     return row;
 }
 
 function renderStores() {
     const list = clearNode(elements.setupWizardStores);
     if (!list) return;
-    const stores = state.setupWizard.data?.vectorStores || [];
+    const w = wizard();
+    const stores = w.data?.vectorStores || [];
     if (stores.length === 0) {
-        list.appendChild(createEl("p", "text-sm text-rose-700", "The server lists no installed vector database."));
+        list.appendChild(createEl("p", "text-sm text-rose-700", "The server lists no vector database."));
         return;
     }
-    stores.forEach((store, index) => {
-        const reach = store.reachable
-            ? { text: `Reachable${Number.isFinite(store.latencyMs) ? ` (${store.latencyMs} ms)` : ""}${store.version ? `, version ${store.version}` : ""}`, className: "text-xs text-emerald-700" }
-            : { text: `Not reachable right now${store.error ? `: ${String(store.error).replace(/[.\s]+$/, "")}` : ""}. It can still be the default.`, className: "text-xs text-amber-700" };
-        list.appendChild(radioOption({
-            name: "setupWizardStore",
-            id: `setupWizardStore-${index}`,
+    const defaultBox = createEl("div", "");
+    const renderDefault = () => {
+        clearNode(defaultBox);
+        const chosen = stores.filter((store) => w.stores.includes(store.id));
+        if (chosen.length < 2) return;
+        const group = createEl("fieldset", "mt-4 rounded-xl border border-slate-200 bg-slate-50 px-4 py-3");
+        group.appendChild(createEl("legend", "px-1 text-sm font-semibold text-slate-900", "Default"));
+        group.appendChild(createEl("p", NOTE, "New collections use this one when they name none."));
+        chosen.forEach((store) => {
+            const row = createEl("div", "mt-2 flex items-center gap-2");
+            const input = createEl("input", "h-4 w-4");
+            input.type = "radio";
+            input.name = "setupWizardDefaultStore";
+            input.id = `setupWizardDefaultStore-${store.id}`;
+            input.value = store.id;
+            input.checked = store.id === w.defaultStore;
+            input.addEventListener("change", () => { if (input.checked) w.defaultStore = store.id; });
+            const label = createEl("label", "text-sm text-slate-800", store.label || store.id);
+            label.htmlFor = input.id;
+            row.append(input, label);
+            group.appendChild(row);
+        });
+        defaultBox.appendChild(group);
+    };
+    stores.forEach((store) => {
+        const facts = [];
+        if (store.container === false) facts.push({ text: "Runs inside RAGStation, no container.", className: "text-xs text-emerald-700" });
+        if (!store.installed && store.downloadMb > 0) facts.push({ text: `Download: about ${formatSize(store.downloadMb)}.` });
+        if (store.installed && store.reachable === false) {
+            facts.push({ text: `Installed, but not reachable right now${store.error ? `: ${String(store.error).replace(/[.\s]+$/, "")}` : ""}.`, className: "text-xs text-amber-700" });
+        }
+        if (store.installed && store.reachable && store.version) facts.push({ text: `Version ${store.version}.` });
+        if (store.recommended) facts.push({ text: "Recommended for a first start.", className: "text-xs text-indigo-700" });
+        list.appendChild(choiceOption({
+            type: "checkbox",
+            id: `setupWizardStore-${store.id}`,
             value: store.id,
-            checked: store.id === state.setupWizard.storeId,
+            checked: w.stores.includes(store.id),
             title: store.label || store.id,
-            details: [{ text: `id: ${store.id}` }, reach],
-            onSelect: (value) => { state.setupWizard.storeId = value; },
+            installed: store.installed === true,
+            details: [store.description ? { text: store.description } : null, ...facts],
+            onChange: (checked) => {
+                w.stores = checked ? [...w.stores, store.id] : w.stores.filter((id) => id !== store.id);
+                if (!w.stores.includes(w.defaultStore)) w.defaultStore = w.stores[0] || "";
+                renderDefault();
+            },
         }));
     });
+    list.appendChild(defaultBox);
+    renderDefault();
 }
 
-/** Size, vector length and longest text of a model, as far as the server knows them. */
 function modelFacts(model) {
-    const size = Number.isFinite(model.downloadMb) ? model.downloadMb : model.approxDownloadMb;
     const facts = [
-        Number.isFinite(size) ? `${size} MB` : "",
+        !isModelInstalled(model) && Number.isFinite(modelSizeMb(model)) ? `download about ${formatSize(modelSizeMb(model))}` : "",
         Number.isFinite(model.dimensions) ? `${model.dimensions} dimensions` : "",
         Number.isFinite(model.contextTokens) ? `texts up to ${model.contextTokens} tokens` : "",
     ].filter(Boolean);
     return facts.length > 0 ? { text: `${facts.join(", ")}.` } : null;
-}
-
-function downloadSize(model) {
-    return Number.isFinite(model?.approxDownloadMb) ? `about ${model.approxDownloadMb} MB` : "the model";
-}
-
-function modelDetails(model) {
-    const facts = [modelFacts(model), TURKISH[model.turkish] || null];
-    if (model.provider === "builtin") {
-        return [
-            { text: "Built in: runs inside the backend on the CPU; nothing leaves the server." },
-            ...facts,
-            model.downloaded
-                ? { text: "Downloaded already.", className: "text-xs text-emerald-700" }
-                : { text: `Not downloaded yet: choosing it downloads ${downloadSize(model)} at the first indexing.`, className: "text-xs text-amber-700" },
-        ];
-    }
-    if (model.source === "ollama" && model.installed === false) {
-        return [
-            ...facts,
-            { text: "Not in Ollama yet. Run this on the server, then open this page again:", className: "text-xs text-amber-700" },
-            { text: model.pullCommand || `ollama pull ${model.model}`, className: "font-mono text-xs text-slate-700" },
-        ];
-    }
-    if (model.source === "ollama") {
-        return [
-            model.serviceId
-                ? { text: `Ollama, embedding service: ${model.serviceName || model.serviceId}` }
-                : { text: "Ollama: finishing the setup adds it as an embedding service." },
-            ...facts,
-        ];
-    }
-    return [{ text: `Embedding service: ${model.serviceName || model.serviceId}` }];
 }
 
 function modelTitle(model) {
@@ -190,99 +292,150 @@ function modelTitle(model) {
 function renderModels() {
     const list = clearNode(elements.setupWizardModels);
     if (!list) return;
-    const data = state.setupWizard.data;
-    if (nothingInstalled(data?.embeddingModels)) {
-        const builtin = (data?.embeddingModels || []).find((model) => model.provider === "builtin");
-        list.appendChild(createEl("p", "text-xs text-amber-700", `No embedding model is on this server yet. The built-in model is preselected: it downloads ${downloadSize(builtin)} the first time documents are indexed.`));
-    }
-    (data?.embeddingModels || []).forEach((model, index) => {
-        list.appendChild(radioOption({
+    const w = wizard();
+    models().forEach((model, index) => {
+        const where = model.provider === "builtin" ? "Built in: runs inside RAGStation on the CPU." : isOllamaModel(model) ? "Runs in Ollama." : `Embedding service: ${model.serviceName || model.serviceId}.`;
+        list.appendChild(choiceOption({
+            type: "radio",
             name: "setupWizardModel",
             id: `setupWizardModel-${index}`,
             value: modelKey(model),
-            checked: modelKey(model) === state.setupWizard.modelKey,
+            checked: modelKey(model) === w.modelKey,
             title: modelTitle(model),
-            details: modelDetails(model),
-            onSelect: (value) => { state.setupWizard.modelKey = value; },
-            disabled: !isSelectable(model),
+            installed: isModelInstalled(model),
+            details: [
+                { text: where },
+                modelFacts(model),
+                Array.isArray(model.languages) && model.languages.length > 0 ? { text: `Languages: ${model.languages.join(", ")}.` } : null,
+                TURKISH[model.turkish] || null,
+            ],
+            onChange: (checked, value) => { if (checked) { w.modelKey = value; renderOllamaQuestion(); } },
         }));
     });
-    if (data?.ollama?.note) list.appendChild(createEl("p", "text-xs text-amber-700", data.ollama.note));
-    (data?.embeddingServices || []).filter((service) => !service.reachable || service.authOk === false).forEach((service) => {
+    (w.data?.embeddingServices || []).filter((service) => !service.reachable || service.authOk === false).forEach((service) => {
         list.appendChild(createEl("p", "text-xs text-amber-700", `${service.name} is not reachable right now${service.error ? ` (${service.error})` : ""}, so its models are not listed.`));
     });
-    if ((data?.embeddingServices || []).length === 0 && !data?.ollama?.configured) {
-        list.appendChild(createEl("p", NOTE, "To choose a model of Ollama, OpenAI or another service, add it under Embedding services first (Later, then open the panel again), or change the default under Settings afterwards."));
-    }
+    renderOllamaQuestion();
 }
 
-function megabytes(value) {
-    return value >= 1000 ? `${(value / 1000).toFixed(1)} GB` : `${value} MB`;
-}
-
-/** The "Answers (optional)" step: the chat models of the server's Ollama, and "No answers (search only)". */
 function renderAnswers() {
     const list = clearNode(elements.setupWizardChatModels);
     if (!list) return;
-    const data = state.setupWizard.data;
-    const models = data?.chatModels || [];
-    const chosen = selectedChatModel();
-    const onSelect = (value) => { state.setupWizard.chatModel = value; };
-    models.forEach((model, index) => {
-        const installed = isChatModelSelectable(model);
-        const size = Number.isFinite(model.downloadMb) ? ` (a ${megabytes(model.downloadMb)} download)` : "";
-        list.appendChild(radioOption({
-            name: "setupWizardChatModel",
-            id: `setupWizardChatModel-${index}`,
-            value: model.model,
-            checked: chosen?.model === model.model,
-            title: model.label && model.label !== model.model ? `${model.label} (${model.model})` : model.model,
-            details: [
-                installed
-                    ? { text: "In Ollama on this server: nothing to download.", className: "text-xs text-emerald-700" }
-                    : { text: `Not pulled yet${size}. To use it, run on the server: ${model.pullCommand || `ollama pull ${model.model}`}`, className: "text-xs text-amber-700" },
-                model.note ? { text: model.note } : null,
-            ],
-            onSelect,
-            disabled: !installed,
-        }));
-    });
-    list.appendChild(radioOption({
+    const w = wizard();
+    const onChange = (checked, value) => { if (checked) { w.chatModel = value; renderOllamaQuestion(); } };
+    list.appendChild(choiceOption({
+        type: "radio",
         name: "setupWizardChatModel",
         id: "setupWizardChatModel-none",
         value: "",
-        checked: !chosen,
-        title: "No answers (search only)",
-        details: [{ text: "Search works without a chat model. Add one later under Chat services." }],
-        onSelect,
+        checked: !selectedChatModel(),
+        title: "Search only",
+        details: [{ text: "No answers are written: a search finds the passages. Add a chat model later under Chat services or Settings." }],
+        onChange,
     }));
-    if (!data?.ollama?.configured) {
-        list.appendChild(createEl("p", NOTE, "This server has no Ollama address (RAG_OLLAMA_URL), so no chat model is offered here. To get answers, add a chat service (Ollama, OpenAI or another one) under Chat services afterwards."));
-    } else if (data.ollama.reachable === false) {
-        list.appendChild(createEl("p", "text-xs text-amber-700", "Ollama does not answer right now, so no chat model can be chosen here. Add one later under Chat services."));
-    } else if (!models.some(isChatModelSelectable)) {
-        list.appendChild(createEl("p", NOTE, "No chat model is pulled into Ollama yet. Pull one on the server and open the panel again (Later), or choose a model under Chat services afterwards."));
-    }
+    (w.data?.chatModels || []).forEach((model, index) => {
+        list.appendChild(choiceOption({
+            type: "radio",
+            name: "setupWizardChatModel",
+            id: `setupWizardChatModel-${index}`,
+            value: model.model,
+            checked: model.model === w.chatModel,
+            title: modelTitle(model),
+            installed: isModelInstalled(model),
+            details: [
+                !isModelInstalled(model) && Number.isFinite(model.downloadMb) ? { text: `Download: about ${formatSize(model.downloadMb)}.` } : null,
+                model.note ? { text: model.note } : null,
+            ],
+            onChange,
+        }));
+    });
+    renderOllamaQuestion();
 }
 
-function renderFinish() {
-    const summary = clearNode(elements.setupWizardSummary);
-    if (summary) {
-        const store = selectedStore();
-        const model = selectedModel();
-        const chat = selectedChatModel();
-        [
-            ["Vector database", store ? `${store.label || store.id} (${store.id})` : "-"],
-            ["Embedding model", model ? `${model.model} (${model.provider === "builtin" ? "built in" : model.serviceName || model.serviceId})` : "-"],
-            ["Answers", chat ? `${chat.model} (Ollama)` : "No answers (search only)"],
-        ].forEach(([term, value]) => {
-            summary.appendChild(createEl("dt", "text-xs font-semibold uppercase tracking-wider text-slate-500", term));
-            summary.appendChild(createEl("dd", "mb-2 text-sm text-slate-900 break-all-words", value));
-        });
+/** "Where does Ollama run?", shown under the model list that picked an Ollama model (and nothing is configured). */
+function renderOllamaQuestion() {
+    const w = wizard();
+    const data = w.data;
+    const asked = needsOllamaQuestion(data, selectedModel(), selectedChatModel());
+    [elements.setupWizardOllamaModel, elements.setupWizardOllamaAnswers].forEach((box) => clearNode(box));
+    if (!asked) return;
+    const box = STEPS[w.step] === "answers" ? elements.setupWizardOllamaAnswers : elements.setupWizardOllamaModel;
+    if (!box) return;
+    const ollama = data.ollama || {};
+    if (!ollama.hostAvailable && w.ollamaWhere === "host") w.ollamaWhere = "docker";
+    const group = createEl("fieldset", "space-y-2 rounded-xl border border-indigo-200 bg-indigo-50 px-4 py-3");
+    group.appendChild(createEl("legend", "px-1 text-sm font-semibold text-slate-900", "Where does Ollama run?"));
+    group.appendChild(createEl("p", NOTE, "The model you chose runs in Ollama, and this server has none yet."));
+    const onChange = (checked, value) => { if (checked) w.ollamaWhere = value; };
+    group.appendChild(choiceOption({
+        type: "radio",
+        name: "setupWizardOllama",
+        id: "setupWizardOllama-host",
+        value: "host",
+        checked: w.ollamaWhere === "host",
+        title: "Ollama on this computer",
+        disabled: !ollama.hostAvailable,
+        details: [
+            ollama.hostAvailable
+                ? { text: "Found on this computer. Uses a GPU if there is one, nothing to download." }
+                : { text: "Not found on this computer right now. Start Ollama there, then open this page again." , className: "text-xs text-amber-700" },
+        ],
+        onChange,
+    }));
+    group.appendChild(choiceOption({
+        type: "radio",
+        name: "setupWizardOllama",
+        id: "setupWizardOllama-docker",
+        value: "docker",
+        checked: w.ollamaWhere === "docker",
+        title: "Ollama in Docker",
+        details: [{ text: `Adds a download of about ${formatSize(ollama.imageDownloadMb)}. Runs on the CPU, so it is slower.` }],
+        onChange,
+    }));
+    if (ollama.note) group.appendChild(createEl("p", "text-xs text-amber-700", ollama.note));
+    box.appendChild(group);
+}
+
+function section(parent, title) {
+    const box = createEl("div", "rounded-xl border border-slate-200 bg-white px-4 py-3");
+    box.appendChild(createEl("h3", "text-xs font-semibold uppercase tracking-wider text-slate-500", title));
+    parent.appendChild(box);
+    return box;
+}
+
+function line(parent, text, detail, className = "text-slate-900") {
+    const row = createEl("div", "mt-1 flex flex-wrap items-baseline justify-between gap-x-3 text-sm");
+    row.appendChild(createEl("span", `break-all-words ${className}`, text));
+    if (detail) row.appendChild(createEl("span", "text-xs text-slate-500", detail));
+    parent.appendChild(row);
+}
+
+function renderReview() {
+    const box = clearNode(elements.setupWizardReview);
+    if (!box) return;
+    const w = wizard();
+    const plan = currentPlan();
+    const downloads = section(box, "Will be downloaded");
+    if (plan.downloads.length === 0) line(downloads, "Nothing to download.", "", "text-slate-600");
+    plan.downloads.forEach((entry) => line(downloads, entry.label, [entry.mb > 0 ? formatSize(entry.mb) : "", entry.note].filter(Boolean).join(", ")));
+    if (plan.downloads.length > 0) line(downloads, "Total", `about ${(plan.totalMb / 1000).toFixed(1)} GB`, "font-semibold text-slate-900");
+    plan.notes.forEach((note) => downloads.appendChild(createEl("p", "mt-1 text-xs text-slate-500", note)));
+    downloads.appendChild(createEl("p", "mt-2 text-xs font-medium text-slate-700", "Only the things listed here are downloaded. Nothing else is."));
+    if (plan.present.length > 0) {
+        const present = section(box, "Installed already");
+        plan.present.forEach((entry) => line(present, entry.label, "nothing to download", "text-slate-900"));
     }
-    const sample = state.setupWizard.data?.sample;
+    const defaults = section(box, "Defaults for new collections");
+    const store = (w.data?.vectorStores || []).find((entry) => entry.id === w.defaultStore);
+    const model = selectedModel();
+    const chat = selectedChatModel();
+    line(defaults, "Vector database", store ? store.label || store.id : "-");
+    line(defaults, "Embedding model", model ? model.model : "-");
+    line(defaults, "Answers", chat ? chat.model : "Search only");
+
+    const sample = w.data?.sample;
     if (elements.setupWizardSample) {
-        elements.setupWizardSample.checked = state.setupWizard.createSample;
+        elements.setupWizardSample.checked = w.createSample;
         elements.setupWizardSample.disabled = !sample?.willCreate;
     }
     if (elements.setupWizardSampleNote) {
@@ -290,120 +443,329 @@ function renderFinish() {
             ? `"${sample.name}": a few documents about RAGStation, indexed with these defaults, so you can try a search right away. Delete it any time.`
             : "The sample collection is not offered here: this server has collections already, has no sample documents, or it is turned off.";
     }
+    // No helper and a container is needed: say so, with the manual lines; choices that need no helper still work.
+    const blocked = plan.containerNeeded && w.data?.installer?.available === false;
+    const manual = elements.setupWizardManual;
+    manual?.classList.toggle("hidden", !blocked);
+    if (blocked) renderManualBlock(manual, w.data.installer, (button) => void checkInstaller(button));
+    else clearNode(manual);
+    if (elements.setupWizardFinish) {
+        elements.setupWizardFinish.textContent = plan.hasWork ? "Install and finish" : "Finish";
+        elements.setupWizardFinish.disabled = blocked;
+    }
+}
+
+/** "Check again": the installer helper may be running by now. */
+async function checkInstaller(button) {
+    if (button) button.disabled = true;
+    try {
+        const fresh = await apiRequest(adminInstallationsUrl());
+        Object.assign(wizard().data, fresh);
+        showWizardError("");
+        if (wizard().phase === "nohelper") {
+            wizard().phase = fresh.installer?.available ? "error" : "nohelper";
+            wizard().errorMessage = fresh.installer?.available ? "The installer helper is available now." : "";
+        }
+        renderSetupWizard();
+    } catch (error) {
+        const normalized = normalizeError(error);
+        if (!normalized.sessionExpired) showWizardError(normalized.message);
+    } finally {
+        if (button) button.disabled = false;
+    }
+}
+
+function actionButton(text, className, onClick) {
+    const button = createEl("button", className, text);
+    button.type = "button";
+    button.addEventListener("click", onClick);
+    return button;
+}
+
+function renderInstall() {
+    const w = wizard();
+    const status = elements.setupWizardInstallStatus;
+    const actions = clearNode(elements.setupWizardInstallActions);
+    let text = "";
+    switch (w.phase) {
+    case "starting": text = "Starting the installation..."; break;
+    case "running":
+    case "failed": text = overallText(w.installation); break;
+    case "finishing": text = "Everything is installed. Saving your choices..."; break;
+    case "finishError":
+    case "error": text = w.errorMessage || "The installation could not be started."; break;
+    case "nohelper": text = "The installer helper is not available."; break;
+    case "done": text = "Setup finished."; break;
+    default: break;
+    }
+    if (status && status.textContent !== text) status.textContent = text;
+    renderInstallItems(elements.setupWizardInstallItems, w.installation);
+    elements.setupWizardInstallLost?.classList.toggle("hidden", !w.lost);
+    const manual = elements.setupWizardInstallManual;
+    manual?.classList.toggle("hidden", w.phase !== "nohelper");
+    if (w.phase === "nohelper") renderManualBlock(manual, { ...w.data.installer, ...(w.manual || {}) }, (button) => void checkInstaller(button));
+    const result = elements.setupWizardInstallResult;
+    result?.classList.toggle("hidden", w.phase !== "done");
+    if (w.phase === "done" && result) {
+        clearNode(result);
+        const summary = w.result;
+        result.appendChild(createEl("p", "font-semibold", "Your choices are saved."));
+        const store = (w.data?.vectorStores || []).find((entry) => entry.id === summary?.vectorStoreId);
+        result.appendChild(createEl("p", "mt-1", `New collections use ${store?.label || summary?.vectorStoreId || w.defaultStore} and ${summary?.embedding?.model || selectedModel()?.model || "the chosen model"}${summary?.chat ? `; answers are written by ${summary.chat.model}` : "; answers are off (search only)"}.`));
+        const sample = describeSample(summary?.sample);
+        if (sample) result.appendChild(createEl("p", "mt-1", sample));
+    }
+    const change = () => changeChoices();
+    if (w.phase === "failed" || w.phase === "error" || w.phase === "nohelper") {
+        actions.appendChild(actionButton("Change choices", BUTTON, change));
+        if (w.phase !== "nohelper") actions.appendChild(actionButton("Try again", PRIMARY, () => void retryInstall()));
+    }
+    if (w.phase === "finishError") actions.appendChild(actionButton("Try again", PRIMARY, () => void finalizeSetup()));
+    if (w.phase === "done") {
+        const open = actionButton("Open the panel", PRIMARY, () => finishAndOpen());
+        open.dataset.openPanel = "true";
+        actions.appendChild(open);
+    }
+}
+
+function describeSample(sample) {
+    switch (sample?.status) {
+    case "created-and-indexing": return "The sample collection is being indexed.";
+    case "created-not-indexed": return `The sample collection was created but not indexed: ${sample.reason}`;
+    case "failed": return `The sample collection could not be created: ${sample.reason}`;
+    default: return "";
+    }
 }
 
 export function renderSetupWizard() {
-    const wizard = state.setupWizard;
-    if (!wizard.data) return;
-    const step = STEPS[wizard.step] || STEPS[0];
-    elements.setupWizardStepStore?.classList.toggle("hidden", step !== "store");
-    elements.setupWizardStepModel?.classList.toggle("hidden", step !== "model");
-    elements.setupWizardStepAnswers?.classList.toggle("hidden", step !== "answers");
-    elements.setupWizardStepFinish?.classList.toggle("hidden", step !== "finish");
-    elements.setupWizardBack?.classList.toggle("invisible", wizard.step === 0);
-    elements.setupWizardNext?.classList.toggle("hidden", step === "finish");
-    elements.setupWizardFinish?.classList.toggle("hidden", step !== "finish");
-    elements.setupWizardSteps?.querySelectorAll("[data-step]").forEach((item) => {
-        const active = item.dataset.step === step;
-        item.classList.toggle("font-semibold", active);
-        item.classList.toggle("text-indigo-700", active);
-        if (active) item.setAttribute("aria-current", "step");
-        else item.removeAttribute("aria-current");
+    const w = wizard();
+    if (!w.data) return;
+    const step = STEPS[w.step] || STEPS[0];
+    const panels = { store: "Store", model: "Model", answers: "Answers", review: "Review", install: "Install" };
+    Object.entries(panels).forEach(([key, name]) => {
+        elements[`setupWizardStep${name}`]?.classList.toggle("hidden", step !== key);
+    });
+    const installing = step === "install";
+    elements.setupWizardNav?.classList.toggle("hidden", installing);
+    elements.setupWizardBack?.classList.toggle("invisible", w.step === 0);
+    elements.setupWizardNext?.classList.toggle("hidden", step === "review");
+    elements.setupWizardFinish?.classList.toggle("hidden", step !== "review");
+    elements.setupWizardSteps?.querySelectorAll("[data-step]").forEach((button) => {
+        const index = STEPS.indexOf(button.dataset.step);
+        const active = index === w.step;
+        const done = index < w.step || (w.phase === "done" && index === STEPS.length - 1);
+        if (active) button.setAttribute("aria-current", "step");
+        else button.removeAttribute("aria-current");
+        button.dataset.done = String(done);
+        button.disabled = w.locked || index > w.reached;
+        const mark = button.querySelector(".setup-step__mark");
+        if (mark) mark.textContent = done ? "✓" : String(index + 1);
+        button.setAttribute("aria-label", `Step ${index + 1}: ${button.querySelector("span:last-child")?.textContent || ""}${done ? ", done" : ""}`);
     });
     if (step === "store") renderStores();
     if (step === "model") renderModels();
     if (step === "answers") renderAnswers();
-    if (step === "finish") renderFinish();
+    if (step === "review") renderReview();
+    if (step === "install") renderInstall();
 }
 
-function goToStep(next) {
-    const wizard = state.setupWizard;
-    if (next > wizard.step) {
-        if (STEPS[wizard.step] === "store" && !selectedStore()) {
-            showWizardError("Choose a vector database.");
+function goToStep(next, { validate = true } = {}) {
+    const w = wizard();
+    if (w.locked && next < STEPS.length - 1) return;
+    if (validate && next > w.step) {
+        if (STEPS[w.step] === "store" && w.stores.length === 0) {
+            showWizardError("Choose at least one vector database.");
             return;
         }
-        if (STEPS[wizard.step] === "model" && !selectedModel()) {
+        if (STEPS[w.step] === "model" && !selectedModel()) {
             showWizardError("Choose an embedding model.");
             return;
         }
     }
     showWizardError("");
-    wizard.step = Math.max(0, Math.min(STEPS.length - 1, next));
+    w.step = Math.max(0, Math.min(STEPS.length - 1, next));
+    w.reached = Math.max(w.reached, w.step);
     renderSetupWizard();
+    focusHeading();
 }
 
-function describeSample(sample) {
-    switch (sample?.status) {
-    case "created-and-indexing":
-        return "The sample collection is being indexed.";
-    case "created-not-indexed":
-        return `The sample collection was created but not indexed: ${sample.reason}`;
-    case "failed":
-        return `The sample collection could not be created: ${sample.reason}`;
-    default:
-        return "";
-    }
+function changeChoices() {
+    const w = wizard();
+    w.poller?.stop();
+    w.locked = false;
+    w.phase = "idle";
+    w.lost = false;
+    w.step = STEPS.indexOf("review");
+    showWizardError("");
+    renderSetupWizard();
+    focusHeading();
 }
 
-async function finishSetupWizard(event) {
+async function submitReview(event) {
     event?.preventDefault?.();
-    const wizard = state.setupWizard;
-    if (wizard.finishing) return;
-    const store = selectedStore();
-    const model = selectedModel();
-    const chat = selectedChatModel();
-    if (!store || !model) {
+    const w = wizard();
+    if (w.step !== STEPS.indexOf("review") || w.locked) return;
+    if (!selectedModel() || !w.defaultStore) {
         showWizardError("Choose a vector database and an embedding model.");
         return;
     }
-    wizard.finishing = true;
+    const plan = currentPlan();
+    if (plan.containerNeeded && w.data?.installer?.available === false) return;
+    w.lastBody = plan.body;
+    w.choices = plan.choices;
+    if (!plan.hasWork) {
+        await finalizeSetup(plan.choices, { direct: true });
+        return;
+    }
+    await startInstall(plan.body);
+}
+
+async function startInstall(body) {
+    const w = wizard();
     showWizardError("");
-    setButtonLoading(elements.setupWizardFinish, true, "Finishing...");
-    const onDone = wizard.onDone;
+    w.locked = true;
+    w.phase = "starting";
+    w.installation = null;
+    w.lost = false;
+    w.step = STEPS.indexOf("install");
+    w.reached = w.step;
+    renderSetupWizard();
+    focusHeading();
     try {
-        const result = await adminMutationRequest(adminSetupWizardUrl(), {
-            method: "POST",
-            body: JSON.stringify({
-                vectorStoreId: store.id,
-                // An Ollama model without a service yet: the server finds or adds the service of its Ollama.
-                embedding: {
-                    provider: model.provider,
-                    model: model.model,
-                    ...(model.serviceId ? { serviceId: model.serviceId } : model.source === "ollama" ? { source: "ollama" } : {}),
-                },
-                // No chat model: search only. The server adds the chat service of its Ollama when there is none.
-                chat: chat ? { model: chat.model, source: "ollama" } : null,
-                createSample: Boolean(elements.setupWizardSample?.checked),
-            }),
-        });
-        closeSetupWizard();
-        showToast(`Setup finished: new collections use ${store.label || store.id} and ${model.model}${result?.chat ? `; answers are written by ${result.chat.model}` : ""}. ${describeSample(result?.sample)}`.trim(), "success");
-        onDone?.(result);
+        const response = await adminMutationRequest(adminInstallationsUrl(), { method: "POST", body: JSON.stringify(body) });
+        w.installation = response?.installation || null;
+        w.phase = "running";
+        renderSetupWizard();
+        beginPolling();
+    } catch (error) {
+        const normalized = normalizeError(error);
+        if (normalized.sessionExpired) return;
+        if (normalized.code === "INSTALLATION_RUNNING") {
+            // Another page started it: follow that one.
+            w.phase = "running";
+            renderSetupWizard();
+            beginPolling();
+        } else if (normalized.code === "INSTALLER_UNAVAILABLE") {
+            w.phase = "nohelper";
+            w.manual = { reason: normalized.message, ...(normalized.details?.manual ? { manual: normalized.details.manual } : {}) };
+            renderSetupWizard();
+        } else {
+            w.phase = "error";
+            w.errorMessage = normalized.message;
+            renderSetupWizard();
+        }
+    }
+}
+
+async function retryInstall() {
+    const w = wizard();
+    // The same request again: what is installed already is skipped. After a reload there is no request, only the items.
+    await startInstall(w.lastBody || bodyFromInstallation(w.installation, w.data));
+}
+
+function beginPolling() {
+    const w = wizard();
+    w.poller?.stop();
+    w.poller = createInstallPoller({
+        onUpdate: (installation) => {
+            w.installation = installation;
+            w.phase = "running";
+            renderInstallIfShown();
+        },
+        onLost: (lost) => { w.lost = lost; renderInstallIfShown(); },
+        onGone: () => {
+            // The server restarted: what it had installed stays, so ask for the same again.
+            w.phase = "error";
+            w.errorMessage = "The server restarted during the installation. Try again: what is installed already is skipped.";
+            renderInstallIfShown();
+        },
+        onDone: (installation) => {
+            w.installation = installation;
+            if (installation.status === "succeeded") void finalizeSetup();
+            else {
+                w.phase = "failed";
+                renderInstallIfShown();
+            }
+        },
+    });
+    w.poller.start();
+}
+
+function renderInstallIfShown() {
+    if (wizard().data) renderSetupWizard();
+}
+
+/** Saves the defaults (POST /v1/admin/setup-wizard) with the answers kept with the installation. */
+async function finalizeSetup(choicesArg, { direct = false } = {}) {
+    const w = wizard();
+    const choices = choicesArg || w.installation?.choices || w.choices;
+    if (!choices?.embedding || !choices.vectorStoreId) {
+        w.phase = "finishError";
+        w.errorMessage = "The choices of this installation are not known. Go back and choose again.";
+        renderSetupWizard();
+        return;
+    }
+    const onDone = w.onDone;
+    if (!direct) {
+        w.phase = "finishing";
+        renderSetupWizard();
+    } else if (elements.setupWizardFinish) {
+        elements.setupWizardFinish.disabled = true;
+    }
+    try {
+        const result = await adminMutationRequest(adminSetupWizardUrl(), { method: "POST", body: JSON.stringify(setupWizardBody(choices)) });
+        if (direct) {
+            closeSetupWizard();
+            showToast(`Setup finished. ${describeSample(result?.sample)}`.trim(), "success");
+            onDone?.(result);
+            return;
+        }
+        w.result = result;
+        w.phase = "done";
+        renderSetupWizard();
+        elements.setupWizardInstallActions?.querySelector("[data-open-panel]")?.focus();
     } catch (error) {
         const normalized = normalizeError(error);
         if (normalized.code === "SETUP_DONE") {
-            // Another admin finished it meanwhile: the dashboard, with their choice.
             closeSetupWizard();
             showToast("The setup was finished by another admin meanwhile. The defaults are under Settings.", "info");
             onDone?.(null);
             return;
         }
-        if (!normalized.sessionExpired) showWizardError(normalized.message);
-    } finally {
-        wizard.finishing = false;
-        setButtonLoading(elements.setupWizardFinish, false, "Finish setup");
+        if (normalized.sessionExpired) return;
+        if (direct) {
+            showWizardError(normalized.message);
+            renderSetupWizard();
+        } else {
+            w.phase = "finishError";
+            w.errorMessage = normalized.message;
+            renderSetupWizard();
+        }
     }
+}
+
+function finishAndOpen() {
+    const w = wizard();
+    const onDone = w.onDone;
+    const result = w.result;
+    closeSetupWizard();
+    onDone?.(result);
 }
 
 export function bindSetupWizardEvents() {
     elements.setupWizardLater?.addEventListener("click", () => {
-        // Nothing is saved: the server keeps the wizard pending, so it shows again on the next sign-in or reload.
+        // Nothing is saved: the server keeps the setup pending, so it shows again on the next sign-in or reload.
         closeSetupWizard();
-        showToast("Setup postponed: it shows again the next time you open the panel. Until then new collections use the built-in model.", "info");
+        showToast("Setup postponed: it shows again the next time you open the panel.", "info");
     });
-    elements.setupWizardBack?.addEventListener("click", () => goToStep(state.setupWizard.step - 1));
-    elements.setupWizardNext?.addEventListener("click", () => goToStep(state.setupWizard.step + 1));
-    elements.setupWizardSample?.addEventListener("change", () => { state.setupWizard.createSample = elements.setupWizardSample.checked; });
-    elements.setupWizardForm?.addEventListener("submit", (event) => { void finishSetupWizard(event); });
+    elements.setupWizardBack?.addEventListener("click", () => goToStep(wizard().step - 1));
+    elements.setupWizardNext?.addEventListener("click", () => goToStep(wizard().step + 1));
+    elements.setupWizardSteps?.addEventListener("click", (event) => {
+        const button = event.target.closest?.("[data-step]");
+        if (!button || button.disabled) return;
+        const index = STEPS.indexOf(button.dataset.step);
+        if (index !== wizard().step) goToStep(index, { validate: false });
+    });
+    elements.setupWizardSample?.addEventListener("change", () => { wizard().createSample = elements.setupWizardSample.checked; });
+    elements.setupWizardForm?.addEventListener("submit", (event) => { void submitReview(event); });
 }

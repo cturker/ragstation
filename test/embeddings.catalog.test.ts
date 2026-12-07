@@ -15,13 +15,13 @@ import { BUILTIN_EMBEDDING_MODELS, DEFAULT_BUILTIN_EMBEDDING_MODEL } from "../sr
 const root = fileURLToPath(new URL("..", import.meta.url));
 
 describe("embedding model catalog (catalog/embedding-models.json)", () => {
-  it("is valid, with every model as one JSON object on a line of its own (install.sh reads it by line)", async () => {
+  it("is valid, with every model on a line of its own", async () => {
     const models = await loadEmbeddingCatalog(root);
     const text = await readFile(path.join(root, EMBEDDING_CATALOG_PATH), "utf8");
     const lines = text.split("\n").filter((line) => line.includes('"id":'));
     assert.deepEqual(lines.map((line) => JSON.parse(line.trim().replace(/,$/, ""))), models);
 
-    assert.equal(models[0]?.provider, "builtin", "install.sh's default answer is model 1");
+    assert.equal(models[0]?.provider, "builtin", "the setup page proposes the first model");
     assert.ok(models.some((model) => model.provider === "ollama"));
     for (const model of models) {
       assert.ok(model.dimensions && model.dimensions > 0, `${model.id}: dimensions`);
@@ -44,7 +44,7 @@ describe("embedding model catalog (catalog/embedding-models.json)", () => {
     }
   });
 
-  it("refuses unknown fields, a model listed twice and values install.sh cannot read", () => {
+  it("refuses unknown fields, a model listed twice and a name that breaks the command to copy", () => {
     const model = {
       id: "one", provider: "ollama", model: "one", label: "One", downloadMb: 10, contextTokens: 512, dimensions: 8,
       languages: "English", turkish: "no", license: "MIT", note: "",
@@ -54,7 +54,7 @@ describe("embedding model catalog (catalog/embedding-models.json)", () => {
     assert.throws(() => parseEmbeddingCatalog(catalog([{ ...model, sourcePath: "/etc" }])), /Invalid embedding model catalog/);
     assert.throws(() => parseEmbeddingCatalog(catalog([model, { ...model, model: "ONE", id: "two" }])), /Listed twice: model ollama one/);
     assert.throws(() => parseEmbeddingCatalog(catalog([model, { ...model, model: "two" }])), /Listed twice: id one/);
-    assert.throws(() => parseEmbeddingCatalog(catalog([{ ...model, note: 'a "quoted" note' }])), /models\.0\.note/);
+    assert.throws(() => parseEmbeddingCatalog(catalog([{ ...model, model: 'one"; rm' }])), /models\.0\.model/);
     assert.throws(() => parseEmbeddingCatalog(catalog([{ ...model, turkish: "great" }])), /models\.0\.turkish/);
     assert.throws(() => parseEmbeddingCatalog(catalog([])), /models/);
   });

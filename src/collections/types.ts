@@ -623,6 +623,8 @@ export type ServerStateEntry = { key: string; value: string; updatedBy: string; 
 export const SETUP_WIZARD_STATE_KEY = "setup_wizard";
 export const SETUP_WIZARD_PENDING = "pending";
 export const SETUP_WIZARD_DONE = "done";
+/** What was installed while the server ran and its environment does not say yet (src/installations/additions.ts). */
+export const INSTALLED_ADDITIONS_KEY = "installed_additions";
 
 export interface ServerStateStore {
   getServerState(key: string): Promise<ServerStateEntry | null>;
@@ -782,6 +784,8 @@ export interface CollectionRegistry extends Partial<LocalModelStore> {
   collectionExists(collectionId: string): Promise<boolean>;
   /** Distinct rerank models of all tenants' live collections (to start them at server start). */
   listRerankModelsInUse?(): string[];
+  /** Vector store ids that a live collection uses or that still hold an index (all tenants); for an update of an old install. */
+  listVectorStoresInUse?(): string[];
   /** Records the fingerprint (and, when given, the file list) of the source an index job saw. */
   setIndexJobSourceFingerprint(jobId: string, fingerprint: string, files?: SourceFileStamp[]): void;
   /** Records what the job changed in the file set compared with the last succeeded job (null = unknown). */

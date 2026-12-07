@@ -99,12 +99,12 @@ export function assertVectorStoreInstalled(stores: InstalledVectorStore[], vecto
   throw new HttpError(
     422,
     "VECTOR_STORE_NOT_INSTALLED",
-    `The vector database "${vectorStoreId}" is not installed on this server (installed: ${installed.join(", ")}).`,
+    `The vector database "${vectorStoreId}" is not installed on this server (installed: ${installed.join(", ") || "none"}).`,
     {
       vectorStoreId,
       installed,
       recommendedActions: [
-        "Pick one of the installed vector databases. Another one is installed on the server machine, not in the admin panel.",
+        "Pick one of the installed vector databases, or install this one first (admin panel: setup page or Settings; POST /v1/admin/installations).",
       ],
     },
   );
@@ -160,7 +160,7 @@ async function ollamaEmbeddingServiceId(deps: CollectionDefaultsRouteDeps, conte
         embeddingModel: model,
         recommendedActions: [
           "Add Ollama as an embedding service (admin panel: Embedding services, or POST /v1/admin/embedding-services) "
-            + "and send its id as serviceId, or set RAG_OLLAMA_URL on the server (install.sh does) and restart it.",
+            + "and send its id as serviceId, or install one from the setup page or Settings (POST /v1/admin/installations).",
         ],
       },
     );
