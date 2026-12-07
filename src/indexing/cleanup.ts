@@ -23,7 +23,7 @@ export async function cleanupRetiredPhysicalCollections(input: {
   log?: (message: string) => void;
   logEvent?: OperationalLogSink;
   deletePhysicalCollection?: DeletePhysicalCollectionFn;
-  /** Its table of a retired collection is dropped with the Chroma collection (hybrid search). */
+  /** Its table of a retired collection is dropped with the index in its store (hybrid search). */
   keywordIndex?: KeywordIndex;
   /** The installed stores; each index is deleted in its own record's store (default: the runtime config's stores). */
   vectorStores?: VectorStoreResolver;
@@ -35,7 +35,7 @@ export async function cleanupRetiredPhysicalCollections(input: {
   const deletePhysicalCollection = input.deletePhysicalCollection ?? deletePhysicalChromaCollection;
   const vectorStores = vectorStoresFor(runtimeConfig, input.vectorStores);
 
-  // Never throws: a keyword index problem must not block the Chroma cleanup bookkeeping.
+  // Never throws: a keyword index problem must not block the cleanup bookkeeping.
   const dropKeywordTable = (name: string) => {
     try {
       input.keywordIndex?.dropTable(name);

@@ -4667,12 +4667,12 @@ components:
         searchMs:
           type: integer
           description: >-
-            The vector search in Chroma (with hybrid search, the keyword part is in keywordSearchMs).
+            The vector search in the vector store (with hybrid search, the keyword part is in keywordSearchMs).
         keywordSearchMs:
           type: integer
           description: >-
-            The keyword search of hybrid search: the keyword index, loading the passages only it found from Chroma,
-            and merging the two rankings. Only when the collection has hybrid search, also when the keyword search
+            The keyword search of hybrid search: the keyword index, loading the passages only it found from the
+            vector store, and merging the two rankings. Only when the collection has hybrid search, also when the keyword search
             did not apply.
         rerankMs:
           type: integer

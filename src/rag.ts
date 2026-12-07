@@ -140,7 +140,7 @@ export type RetrievalTimings = {
   /** Waiting before the query embedding started: a free slot, the model loading, the model's queue. */
   queueMs: number;
   embeddingMs: number;
-  /** The vector search in Chroma (with hybrid search, the keyword part is in keywordSearchMs). */
+  /** The vector search in the vector store (with hybrid search, the keyword part is in keywordSearchMs). */
   searchMs: number;
   /** Only when the collection has hybrid search (also when the keyword search did not apply): the keyword search, loading the passages only it found, merging the two rankings. */
   keywordSearchMs?: number;

@@ -588,7 +588,7 @@ A collection can rerank its search results with a built-in cross-encoder model: 
 
 ## Hybrid search
 
-A collection can search by keywords as well as by meaning. Next to the vector search in Chroma, every index also gets a keyword index (SQLite FTS5, BM25 ranking), built while indexing. When a collection has hybrid search on, a search runs both and merges the two rankings (weighted Reciprocal Rank Fusion, constant 60). It helps when questions contain exact terms: product codes, article numbers, names, abbreviations. Both fields are optional on create and `PATCH`, apply at once and never need a re-index:
+A collection can search by keywords as well as by meaning. Next to the vector search in its vector database (any of them), every index also gets a keyword index (SQLite FTS5, BM25 ranking), built while indexing. When a collection has hybrid search on, a search runs both and merges the two rankings (weighted Reciprocal Rank Fusion, constant 60). It helps when questions contain exact terms: product codes, article numbers, names, abbreviations. Both fields are optional on create and `PATCH`, apply at once and never need a re-index:
 
 | Field | Meaning |
 | --- | --- |
