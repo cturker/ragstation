@@ -21,6 +21,7 @@ Before 1.0, a release may change the API or settings in ways that need action; i
 - **Answers no longer echo a source label.** The prompt's source labels carried the reader type (`type=markdown`), which a small model returned as its answer.
 - **Hybrid search and neighbouring passages work on every vector database.** Passages only the keyword search found get their distance from the stored vector, and the neighbouring chunks are read by id, so nothing depends on what one database can filter by; existing indexes need no re-index for it.
 - **LanceDB indexes are compacted after a build.** Every write to LanceDB adds a fragment file; after its last write a build merges them and removes the older table versions, so searches open few files and the table is not on disk twice.
+- **A failed index job no longer leaves a half-built index in the vector database.** A job that fails removes what it wrote, but it could not when the database did not answer at that moment (often the reason it failed) or the server stopped, and the half-built index then stayed until the collection was deleted. The cleanup cycle now makes one pass over every failed, cancelled or interrupted build and tries again later while the database is down; found by a real move from Chroma to Qdrant with Qdrant stopped in the middle. An index left by a job that failed before this update stays until its collection is deleted (or remove it in that database by hand).
 
 ### To do after updating
 

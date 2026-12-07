@@ -58,6 +58,7 @@ function build(options: {
   onAnalyze?: () => void;
   onPlan?: (plan: IndexJobPlan) => void;
   deleted?: string[];
+  signal?: AbortSignal;
 }) {
   let embedded = 0;
   return buildPhysicalCollection({
@@ -67,6 +68,7 @@ function build(options: {
     targetVectorStoreId: options.targetVectorStoreId,
     runtimeConfig: config,
     log: () => {},
+    signal: options.signal,
     onPlan: options.onPlan,
     deps: {
       vectorStores: createStaticVectorStoreResolver(options.stores),
@@ -163,6 +165,45 @@ describe("building in a selected vector store", () => {
       build({ stores: [a], documentCount: 3, vectorOf: (_text, index) => (index === 1 ? [1, 0] : [1, 0, 0]) }),
       /different lengths/,
     );
+  });
+
+  it("a build whose index is dropped under it (the cleanup pass after a cancel) fails and never creates the index again", async () => {
+    const name = "rag_default_col-stores_v2";
+    const memory = createMemoryVectorStore({ id: "a" });
+    const controller = new AbortController();
+    let created = 0;
+    let writes = 0;
+    let secondWriteStarted: () => void = () => {};
+    const started = new Promise<void>((resolve) => { secondWriteStarted = resolve; });
+    let release: () => void = () => {};
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    const store: VectorStore = {
+      ...memory,
+      createIndex: async (spec, options) => { created += 1; await memory.createIndex(spec, options); },
+      upsert: async (index, chunks, options) => {
+        writes += 1;
+        if (writes === 2) {
+          // The second slice's write is on its way when the job is cancelled.
+          secondWriteStarted();
+          await held;
+        }
+        await memory.upsert(index, chunks, options);
+      },
+    };
+    const building = build({ stores: [store], targetVectorStoreId: "a", documentCount: 200, signal: controller.signal });
+    const outcome = building.then(() => "built", (error: unknown) => (error instanceof Error ? error.message : String(error)));
+    await started;
+    assert.equal(await memory.count(name), 64, "the first slice is written");
+
+    // A cancel marks the record at once; the cleanup's pass may then drop the index before the build has ended.
+    controller.abort();
+    await memory.dropIndex(name);
+    release();
+
+    assert.notEqual(await outcome, "built");
+    assert.equal(memory.indexes.has(name), false, "the write in flight did not bring the index back");
+    assert.equal(created, 1, "the index is created once");
+    assert.equal(writes, 2, "no slice starts after the cancel");
   });
 
   it("rebuilds everything when the active index's store is not installed any more", async () => {

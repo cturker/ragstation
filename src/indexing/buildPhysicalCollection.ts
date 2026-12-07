@@ -916,6 +916,9 @@ export async function buildPhysicalCollection(input: {
     const message = error instanceof Error ? error.message : String(error);
     log(`Build failed: ${message}. Attempting to clean up target physical collection...`);
     try {
+      // Best effort (the store may be the reason the build failed): the cleanup cycle makes one more pass over the
+      // record of a failed build. That pass may also come while a cancelled build is still ending: the index is
+      // created once (targetCreation) and no write creates one, so a dropped index stays dropped.
       // Only in the job's own store; a store that is not installed holds nothing of this job.
       if (targetResolved) {
         // A creation still in flight finishes (or fails) first, so the drop cannot run before it.

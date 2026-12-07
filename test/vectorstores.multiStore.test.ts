@@ -15,9 +15,10 @@ import { checkChromaHealth } from "../src/rag.js";
 import { buildPhysicalCollection } from "../src/indexing/buildPhysicalCollection.js";
 import { createIndexJobRunner, type IndexJobRunner } from "../src/indexing/jobRunner.js";
 import { inProcessParser } from "../src/ingestion/parsingWorkerHost.js";
+import { VectorStoreError } from "../src/vectorstores/errors.js";
 import { createMemoryVectorStore, type MemoryVectorStore } from "../src/vectorstores/memory.js";
 import { createStaticVectorStoreResolver } from "../src/vectorstores/resolver.js";
-import type { CreateIndexSpec, VectorStoreMatch } from "../src/vectorstores/types.js";
+import type { CreateIndexSpec, VectorStoreChunk, VectorStoreMatch } from "../src/vectorstores/types.js";
 import { openTestAdminAuth } from "./helpers/testAdminAuth.js";
 
 /**
@@ -426,6 +427,101 @@ describe("a collection moves between two installed vector stores", () => {
       assert.equal(system.indexReady, true, "indexing into an installed store still works");
     } finally {
       await new Promise<void>((resolve) => other.close(() => resolve()));
+    }
+  });
+
+  it("a move into b that fails while b is unreachable leaves its half-built index; cleanup removes it once b answers again", async () => {
+    // A second collection, indexed in a and then moved to b.
+    const created = await send("POST", "/v1/admin/collections", {
+      displayName: "Interrupted move",
+      vectorStoreId: "a",
+      chunkSize: 100,
+      chunkOverlap: 0,
+      retrievalDistanceThreshold: 1000,
+    });
+    assert.equal(created.status, 201, JSON.stringify(created.body));
+    const id: string = created.body.collection.id;
+    const form = new FormData();
+    form.append("files", new Blob([longDocument("Gamma")]), "gamma.txt");
+    const uploaded = await fetch(`${baseUrl}/v1/admin/collections/${id}/files`, { method: "POST", body: form });
+    assert.equal(uploaded.status, 201, await uploaded.text());
+    await reindex(id);
+    const indexInA: string = (await getCollection(id)).activePhysicalCollection;
+    const chunksInA = await storeA.count(indexInA);
+    assert.equal((await send("PATCH", `/v1/admin/collections/${id}`, { vectorStoreId: "b" })).status, 200);
+
+    // b takes the first slice of the copy and then stops answering: no further write, and no delete either.
+    let down = false;
+    let writes = 0;
+    const refused = () => new VectorStoreError("unreachable", "connect ECONNREFUSED");
+    const upsert = storeB.upsert.bind(storeB);
+    const dropIndex = storeB.dropIndex.bind(storeB);
+    const mocks = [
+      mock.method(storeB, "upsert", async (name: string, chunks: VectorStoreChunk[]): Promise<void> => {
+        writes += 1;
+        if (writes > 1) down = true;
+        if (down) throw refused();
+        await upsert(name, chunks);
+      }),
+      mock.method(storeB, "dropIndex", async (name: string): Promise<void> => {
+        if (down) throw refused();
+        await dropIndex(name);
+      }),
+    ];
+    const cleanup = (now: Date) => cleanupRetiredPhysicalCollections({
+      registry,
+      runtimeConfig,
+      vectorStores: createStaticVectorStoreResolver([storeA, storeB]),
+      now,
+      log: () => {},
+    });
+    try {
+      const started = await send("POST", `/v1/admin/collections/${id}/reindex`);
+      assert.equal(started.status, 202, JSON.stringify(started.body));
+      await runner.drain();
+      const job = await registry.getJob(started.body.job.id);
+      assert.equal(job?.status, "failed");
+      assert.equal(job?.targetVectorStoreId, "b");
+      assert.match(job?.error ?? "", /ECONNREFUSED/);
+      const halfBuilt = job!.targetPhysicalCollection;
+
+      // The build could not remove what it had written: the half-built index is still in b.
+      const left = await storeB.count(halfBuilt);
+      assert.ok(left > 0 && left < chunksInA, `${left} of ${chunksInA} chunks`);
+      const failed = await registry.getPhysicalCollection(halfBuilt);
+      assert.equal(failed?.status, "failed_build");
+      assert.equal(failed?.vectorStoreId, "b");
+      assert.equal(failed?.cleanupError, job?.error);
+      assert.equal(failed?.deleteAfter, job?.finishedAt, "due for one cleanup pass");
+
+      // b is still down: the pass fails and is tried again later (not at the next tick); the record says what happened to the job.
+      assert.equal(await cleanup(new Date()), 0);
+      assert.ok(storeB.indexes.has(halfBuilt));
+      const waiting = await registry.getPhysicalCollection(halfBuilt);
+      assert.equal(waiting?.status, "failed_build");
+      assert.equal(waiting?.cleanupError, job?.error);
+      const nextAttempt = new Date(waiting?.deleteAfter ?? "");
+      assert.ok(nextAttempt.getTime() > Date.now() + 5 * 60_000, waiting?.deleteAfter);
+      assert.equal(await cleanup(new Date(Date.now() + 60_000)), 0);
+
+      // b answers again: the next attempt removes the half-built index, in b only.
+      down = false;
+      assert.equal(await cleanup(nextAttempt), 1);
+      assert.equal(storeB.indexes.has(halfBuilt), false);
+      const cleaned = await registry.getPhysicalCollection(halfBuilt);
+      assert.equal(cleaned?.status, "failed_build");
+      assert.equal(cleaned?.cleanupError, job?.error);
+      assert.equal(cleaned?.deleteAfter, undefined);
+      assert.equal(await cleanup(new Date(nextAttempt.getTime() + 24 * 60 * 60_000)), 0, "never due again");
+
+      // Nothing else was touched: the collection still reads its index in a, and the other collection's index in b is there.
+      const collection = await getCollection(id);
+      assert.equal(collection.activePhysicalCollection, indexInA);
+      assert.equal(collection.activeVectorStoreId, "a");
+      assert.equal(await storeA.count(indexInA), chunksInA);
+      assert.ok(storeB.indexes.has(secondIndex));
+    } finally {
+      for (const item of mocks) item.mock.restore();
     }
   });
 });
