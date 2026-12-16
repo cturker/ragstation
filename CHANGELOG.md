@@ -4,6 +4,12 @@ What each release changed. The Docker image `ghcr.io/kmkarakaya/ragstation:lates
 
 Before 1.0, a release may change the API or settings in ways that need action; its notes then say what to do (for example re-index a collection).
 
+## Unreleased
+
+- **PostgreSQL with pgvector as the vector database.** A server can keep its vectors in PostgreSQL instead of Chroma: set `RAG_VECTOR_STORE=pgvector` and `RAG_PGVECTOR_URL` (a connection string) in `.env`. Chroma stays the default, and `docker compose up -d` is unchanged; `docker-compose.yml` has an optional `pgvector` service (`docker compose --profile pgvector up -d`), or use your own PostgreSQL. One database per server. Search, scores, the distance threshold, hybrid search and neighbouring passages behave the same on both. Setup: [docs/configuration.md](docs/configuration.md#the-vector-database).
+- **A collection's index records its vector database.** The index snapshot (`indexState.activeSnapshot` / `desiredSnapshot`) has a new field `vectorStore` (`chroma` or `pgvector`). After a server switches databases, every collection shows `reindex_required` with `changedFields: ["vectorStore"]`, and its next re-index is a full one (new `fullReason`: `vector_store_changed`). Indexes built before this release count as `chroma`: **nothing to do after updating**, and no collection needs a re-index.
+- **For contributors:** `src/vectorStores/pgvector.ts` is the pgvector adapter (writing and searching through `@langchain/pgvector`'s `PGVectorStore`, `pg` only for what it does not offer); `src/vectorStores/index.ts` is the one place that chooses the adapter; `VectorStoreAdapter` has an optional `close()`, called on shutdown. CI runs the integration tests and the conformance suite against pgvector too. Details: [docs/architecture.md](docs/architecture.md#vector-store-adapter).
+
 ## 0.11.1 (2026-12-15)
 
 Maintenance only: nothing to do after updating, and no collection needs a re-index.

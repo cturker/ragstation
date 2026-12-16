@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { after, before, describe, it } from "node:test";
 import { createSqliteCollectionRegistry } from "../../src/collections/sqliteRegistry.js";
-import { createChromaVectorStoreAdapter } from "../../src/vectorStores/chroma.js";
+import { vectorStoreAdapterFor } from "../../src/vectorStores/index.js";
 import { config } from "../../src/config.js";
 import { collectionFolder } from "../../src/documents/collectionFiles.js";
 import { defaultEmbeddingTarget } from "../../src/embeddings/index.js";
@@ -13,9 +13,10 @@ import { keywordIndexPath, SqliteKeywordIndex } from "../../src/keywordIndex/ind
 import { retrieveSources } from "../../src/rag.js";
 import type { CollectionRegistry } from "../../src/collections/types.js";
 
-// End to end on the real pieces: the index CLI builds a collection with the built-in model into Chroma and writes
-// the keyword index next to the registry; a hybrid search then finds a product code through both.
-describe("hybrid search end to end (Chroma + built-in model + keyword index)", () => {
+// End to end on the real pieces: the index CLI builds a collection with the built-in model into the configured vector
+// store (RAG_VECTOR_STORE: Chroma by default, pgvector in CI's pgvector job) and writes the keyword index next to the
+// registry; a hybrid search then finds a product code through both.
+describe("hybrid search end to end (vector store + built-in model + keyword index)", () => {
   let dir: string;
   let dbPath: string;
   let registry: CollectionRegistry;
@@ -25,12 +26,14 @@ describe("hybrid search end to end (Chroma + built-in model + keyword index)", (
   before(async () => {
     dir = await mkdtemp(path.join(os.tmpdir(), "ragstation-hybrid-"));
     dbPath = path.join(dir, "registry.sqlite");
-    registry = createSqliteCollectionRegistry({ dbPath });
+    registry = createSqliteCollectionRegistry({ dbPath, vectorStore: config.vectorStore });
     runtimeConfig = { ...config, registryPath: dbPath, uploadsDir: path.join(dir, "collections") };
   });
 
   after(async () => {
-    for (const name of physicalCollections) await createChromaVectorStoreAdapter(runtimeConfig).deleteCollection({ name });
+    const adapter = vectorStoreAdapterFor(runtimeConfig);
+    for (const name of physicalCollections) await adapter.deleteCollection({ name });
+    await adapter.close?.();
     registry.close?.();
     await rm(dir, { recursive: true, force: true });
   });
@@ -60,6 +63,9 @@ describe("hybrid search end to end (Chroma + built-in model + keyword index)", (
     const physical = collection.activePhysicalCollection!;
     physicalCollections.push(physical);
     assert.equal(collection.hybridSearch, true);
+    // The index records the database it was built in, and is in sync with this server's.
+    assert.equal(collection.indexState?.activeSnapshot?.vectorStore, config.vectorStore);
+    assert.equal(collection.indexState?.status, "synced");
 
     const keywordIndex = new SqliteKeywordIndex(keywordIndexPath(dbPath));
     try {

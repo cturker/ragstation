@@ -11,6 +11,7 @@ const INDEX_SNAPSHOT_FIELDS = [
   "embeddingModel",
   "embeddingServiceId",
   "sourceFolder",
+  "vectorStore",
 ] as const satisfies Array<keyof CollectionIndexSnapshot>;
 
 /**
@@ -25,7 +26,7 @@ export function normalizeEmbeddingServiceId(provider: EmbeddingProvider, service
 export function buildCollectionIndexSnapshot(collection: Pick<
   RagCollection,
   "distanceMetric" | "chunkSize" | "chunkOverlap" | "embeddingProvider" | "embeddingModel"
-> & { embeddingServiceId?: string | null; sourceFolder?: string | null }): CollectionIndexSnapshot {
+> & { embeddingServiceId?: string | null; sourceFolder?: string | null; vectorStore?: string }): CollectionIndexSnapshot {
   return {
     distanceMetric: collection.distanceMetric,
     chunkSize: collection.chunkSize,
@@ -34,8 +35,12 @@ export function buildCollectionIndexSnapshot(collection: Pick<
     embeddingModel: collection.embeddingModel,
     embeddingServiceId: normalizeEmbeddingServiceId(collection.embeddingProvider, collection.embeddingServiceId),
     sourceFolder: collection.sourceFolder ?? null,
+    vectorStore: collection.vectorStore ?? DEFAULT_VECTOR_STORE,
   };
 }
+
+/** The database of a snapshot that names none: every index built before snapshots recorded it was in Chroma. */
+const DEFAULT_VECTOR_STORE = "chroma";
 
 export function parseCollectionIndexSnapshot(input: unknown): CollectionIndexSnapshot | null {
   if (!input || typeof input !== "object" || Array.isArray(input)) return null;
@@ -66,6 +71,8 @@ export function parseCollectionIndexSnapshot(input: unknown): CollectionIndexSna
     ),
     // Snapshots from before folder collections have none: uploaded documents.
     sourceFolder: typeof value.sourceFolder === "string" && value.sourceFolder ? value.sourceFolder : null,
+    // Snapshots from before it was recorded: Chroma, the only database there was.
+    vectorStore: typeof value.vectorStore === "string" && value.vectorStore ? value.vectorStore : DEFAULT_VECTOR_STORE,
     // Only indexes built since incremental re-index carry it (older ones are rebuilt fully once).
     ...(typeof value.formatVersion === "number" ? { formatVersion: value.formatVersion } : {}),
     ...(typeof value.formatFingerprint === "string" ? { formatFingerprint: value.formatFingerprint } : {}),
@@ -79,7 +86,7 @@ export function buildCollectionIndexState(
   collection: Pick<
     RagCollection,
     "distanceMetric" | "chunkSize" | "chunkOverlap" | "embeddingProvider" | "embeddingModel" | "activePhysicalCollection"
-  > & { documentsChanged?: boolean; embeddingServiceId?: string | null; sourceFolder?: string | null },
+  > & { documentsChanged?: boolean; embeddingServiceId?: string | null; sourceFolder?: string | null; vectorStore?: string },
   activeSnapshot: CollectionIndexSnapshot | null,
   currentFormatVersion: number = INDEX_FORMAT_VERSION,
 ): CollectionIndexState {
@@ -112,7 +119,10 @@ export function buildCollectionIndexState(
 
   // Every reason is listed; the note explains the first one.
   // An absent value (a snapshot from before folder collections) counts as null (uploaded documents).
-  const changedFields = INDEX_SNAPSHOT_FIELDS.filter((field) => (activeSnapshot[field] ?? null) !== (desiredSnapshot[field] ?? null));
+  // An absent vectorStore (a snapshot from before it was recorded) counts as chroma.
+  const value = (snapshot: CollectionIndexSnapshot, field: (typeof INDEX_SNAPSHOT_FIELDS)[number]) =>
+    snapshot[field] ?? (field === "vectorStore" ? DEFAULT_VECTOR_STORE : null);
+  const changedFields = INDEX_SNAPSHOT_FIELDS.filter((field) => value(activeSnapshot, field) !== value(desiredSnapshot, field));
   const reasons: CollectionIndexReason[] = [];
   if (changedFields.length > 0) reasons.push("settings_changed");
   if (documentsChanged) reasons.push("documents_changed");

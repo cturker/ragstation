@@ -71,6 +71,11 @@ import { DEFAULT_MAX_PARALLEL_REQUESTS } from "./types.js";
 
 type SqliteRegistryOptions = {
   dbPath: string;
+  /**
+   * The vector database this server uses (RAG_VECTOR_STORE; default chroma): the one a collection's desired index
+   * snapshot names, so a collection whose active index was built in another shows reindex_required.
+   */
+  vectorStore?: string;
 };
 
 type CollectionRow = {
@@ -269,7 +274,7 @@ export function createSqliteCollectionRegistry(options: SqliteRegistryOptions): 
   const db = openDatabase(options.dbPath);
   initializeSchema(db);
 
-  return new SqliteCollectionRegistry(db);
+  return new SqliteCollectionRegistry(db, options.vectorStore ?? "chroma");
 }
 
 function openDatabase(dbPath: string): SqliteDatabase {
@@ -615,7 +620,7 @@ function dropColumnIfExists(db: SqliteDatabase, tableName: string, columnName: s
 }
 
 class SqliteCollectionRegistry implements CollectionRegistry, AdminUserStore, ServerSettingsStore, LocalModelStore {
-  constructor(private readonly db: SqliteDatabase) {}
+  constructor(private readonly db: SqliteDatabase, private readonly vectorStore: string = "chroma") {}
 
   // ---- Server settings (admin panel: Settings; see src/settings.ts). A missing row means the default. ----
 
@@ -891,7 +896,7 @@ class SqliteCollectionRegistry implements CollectionRegistry, AdminUserStore, Se
     const rows = this.db
       .prepare("SELECT * FROM collections WHERE source_folder IS NOT NULL AND status != 'archived' ORDER BY created_at, id")
       .all() as CollectionRow[];
-    return rows.map(mapCollectionRow);
+    return rows.map((row) => mapCollectionRow(row, this.vectorStore));
   }
 
   async listVisibleCollections(context: RequestContext): Promise<RagCollection[]> {
@@ -899,7 +904,7 @@ class SqliteCollectionRegistry implements CollectionRegistry, AdminUserStore, Se
       .prepare("SELECT * FROM collections WHERE tenant_id = ? AND status != 'archived' ORDER BY updated_at DESC")
       .all(context.tenantId) as CollectionRow[];
 
-    return rows.map(mapCollectionRow);
+    return rows.map((row) => mapCollectionRow(row, this.vectorStore));
   }
 
   async listEmbeddingServices(context: RequestContext): Promise<ServiceConnection[]> {
@@ -1205,7 +1210,7 @@ class SqliteCollectionRegistry implements CollectionRegistry, AdminUserStore, Se
       .prepare("SELECT * FROM collections WHERE tenant_id = ? AND id = ? AND status != 'archived'")
       .get(context.tenantId, collectionId) as CollectionRow | undefined;
 
-    return row ? mapCollectionRow(row) : null;
+    return row ? mapCollectionRow(row, this.vectorStore) : null;
   }
 
   async listPhysicalCollectionsForCollection(
@@ -2305,6 +2310,8 @@ class SqliteCollectionRegistry implements CollectionRegistry, AdminUserStore, Se
             embeddingModel: existing.target_embedding_model,
             embeddingServiceId: existing.target_embedding_service_id,
             sourceFolder: collection.source_folder,
+            // The database the build wrote to (its adapter's type); a build that reports none is in this server's.
+            vectorStore: result.indexSettings?.vectorStore ?? this.vectorStore,
           }),
           ...(result.indexSettings ? { formatVersion: result.indexSettings.formatVersion } : {}),
           ...(result.indexSettings?.formatFingerprint ? { formatFingerprint: result.indexSettings.formatFingerprint } : {}),
@@ -2950,7 +2957,7 @@ function mapLocalModelRow(row: LocalModelRow): LocalModelRecord {
   };
 }
 
-function mapCollectionRow(row: CollectionRow): RagCollection {
+function mapCollectionRow(row: CollectionRow, vectorStore: string): RagCollection {
   const activeSnapshot = parseCollectionIndexSnapshotJson(row.indexed_snapshot_json);
   const collection: RagCollection = {
     id: row.id,
@@ -2993,7 +3000,7 @@ function mapCollectionRow(row: CollectionRow): RagCollection {
 
   return {
     ...collection,
-    indexState: buildCollectionIndexState(collection, activeSnapshot),
+    indexState: buildCollectionIndexState({ ...collection, vectorStore }, activeSnapshot),
   };
 }
 

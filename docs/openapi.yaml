@@ -3749,7 +3749,7 @@ components:
       enum: [building, failed_build, active, retired, delete_pending, deleted, cleanup_failed]
     CollectionIndexSnapshot:
       type: object
-      required: [distanceMetric, chunkSize, chunkOverlap, embeddingProvider, embeddingModel, embeddingServiceId, sourceFolder]
+      required: [distanceMetric, chunkSize, chunkOverlap, embeddingProvider, embeddingModel, embeddingServiceId, sourceFolder, vectorStore]
       properties:
         distanceMetric:
           $ref: "#/components/schemas/DistanceMetric"
@@ -3772,6 +3772,14 @@ components:
             The server folder the index was built from (relative to the server folders root); null = uploaded
             documents. Always present. A change of it makes indexState reindex_required (changedFields contains
             sourceFolder) and the next re-index rebuilds everything.
+        vectorStore:
+          type: string
+          enum: [chroma, pgvector]
+          description: >-
+            The vector database the index was built in (activeSnapshot) or that this server uses (desiredSnapshot,
+            the machine setting RAG_VECTOR_STORE). Always present; an index built before it was recorded counts as
+            chroma. After a server switches databases, indexState is reindex_required (changedFields contains
+            vectorStore) and the next re-index rebuilds everything (fullReason vector_store_changed).
         formatVersion:
           type: integer
           description: >-
@@ -6446,6 +6454,7 @@ components:
             - embedding_changed
             - chunk_settings_changed
             - distance_metric_changed
+            - vector_store_changed
             - active_index_unreadable
             - active_index_incomplete
             - null

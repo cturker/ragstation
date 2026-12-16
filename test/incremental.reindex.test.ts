@@ -58,6 +58,9 @@ describe("decideIndexMode", () => {
       [{ ...same, chunkSize: 300 }, "chunk_settings_changed"],
       [{ ...same, chunkOverlap: 0 }, "chunk_settings_changed"],
       [{ ...same, distanceMetric: "cosine" }, "distance_metric_changed"],
+      // The server now writes to another database: the active index is not there to copy from.
+      [{ ...same, vectorStore: "pgvector" }, "vector_store_changed"],
+      [{ ...same, activeSnapshot: { ...snapshot, vectorStore: "pgvector" }, vectorStore: "chroma" }, "vector_store_changed"],
       // A loader or splitter package upgrade, or a snapshot from before the fingerprint.
       [{ ...same, formatFingerprint: `${indexFormatFingerprint()};pdf-parse@99.0.0` }, "format_version_changed"],
       [{ ...same, activeSnapshot: { ...snapshot, formatFingerprint: undefined } }, "format_version_changed"],
@@ -78,6 +81,11 @@ describe("decideIndexMode", () => {
     for (const [input, reason] of cases) {
       assert.deepEqual(decideIndexMode(input), { mode: "full", fullReason: reason }, reason);
     }
+  });
+
+  it("copies from an index in the same database; a snapshot without one is chroma", () => {
+    assert.equal(decideIndexMode({ ...same, vectorStore: "chroma" }).mode, "incremental");
+    assert.equal(decideIndexMode({ ...same, activeSnapshot: { ...snapshot, vectorStore: "pgvector" }, vectorStore: "pgvector" }).mode, "incremental");
   });
 
   it("copies from an openai-compatible index built on the same endpoint", () => {
@@ -374,6 +382,8 @@ describe("incremental re-index", () => {
       formatVersion: INDEX_FORMAT_VERSION,
       formatFingerprint: indexFormatFingerprint(),
       embeddingEndpoint: null,
+      // The database the build wrote to (the default adapter of this test's config).
+      vectorStore: "chroma",
     });
   });
 

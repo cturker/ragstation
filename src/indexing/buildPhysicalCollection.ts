@@ -2,7 +2,8 @@ import path from "node:path";
 import { analyzeIndexingSource, SUPPORTED_EXTENSIONS, type LoadedFile } from "../ingestion/pipeline.js";
 import { resolveCollectionSource, sourceSnapshot, type SourceFileStamp } from "../documents/collectionFiles.js";
 import { getSharedParser, type SourceParser } from "../ingestion/parsingWorkerHost.js";
-import { chromaVectorStoreAdapter, distanceMetricOf } from "../vectorStores/chroma.js";
+import { distanceMetricOf } from "../vectorStores/chroma.js";
+import { vectorStoreAdapterFor } from "../vectorStores/index.js";
 import type { IndexReader, StoredChunk, VectorStoreAdapter } from "../vectorStores/types.js";
 import { assertCollectionReadable, createVectorStore } from "../rag.js";
 import type {
@@ -168,7 +169,7 @@ export async function buildPhysicalCollection(input: {
   const log = input.log ?? console.log;
   const deps = input.deps ?? {};
   const startedAt = Date.now();
-  const adapter = input.vectorStoreAdapter ?? chromaVectorStoreAdapter(runtimeConfig);
+  const adapter = input.vectorStoreAdapter ?? vectorStoreAdapterFor(runtimeConfig);
   const loadSource = deps.analyzeIndexingSource ?? analyzeIndexingSource;
   const createCollection = deps.createCollection ?? ((collectionInput: Parameters<VectorStoreAdapter["createCollection"]>[0]) => adapter.createCollection(collectionInput));
   const assertReadable = deps.assertReadable ?? ((readableInput: Parameters<VectorStoreAdapter["assertReadable"]>[0]) => adapter.assertReadable(readableInput));
@@ -203,6 +204,8 @@ export async function buildPhysicalCollection(input: {
     embeddingEndpoint: embeddingTarget.provider === "openai-compatible"
       ? normalizeEmbeddingEndpoint(connectionForTarget(runtimeConfig, embeddingTarget)?.baseUrl)
       : null,
+    // The database the index is built in: recorded in the snapshot, so a server switched to another one shows it.
+    vectorStore: adapter.type,
   };
 
   emitOperationalLog(input.logEvent, {

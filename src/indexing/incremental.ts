@@ -27,12 +27,16 @@ export function decideIndexMode(input: {
   formatFingerprint?: string;
   /** openai-compatible: the normalized base URL this build embeds with; when given, the snapshot must match. */
   embeddingEndpoint?: string | null;
+  /** The vector database this build writes to; when given, the snapshot's must match (absent there = chroma). */
+  vectorStore?: string;
 }): IndexModeDecision {
   const full = (fullReason: FullReindexReason): IndexModeDecision => ({ mode: "full", fullReason });
   if (input.requestedMode === "full") return full("requested");
   if (!input.activePhysicalCollection) return full("no_active_index");
   const snapshot = input.activeSnapshot;
   if (!snapshot) return full("snapshot_missing");
+  // The active index is in another database (the server's RAG_VECTOR_STORE changed): nothing can be copied from it.
+  if (input.vectorStore !== undefined && (snapshot.vectorStore ?? "chroma") !== input.vectorStore) return full("vector_store_changed");
   if (snapshot.formatVersion !== (input.formatVersion ?? INDEX_FORMAT_VERSION)) return full("format_version_changed");
   // A loader or splitter upgrade can turn the same file into other chunks (snapshots without a fingerprint: rebuild).
   if (input.formatFingerprint !== undefined && snapshot.formatFingerprint !== input.formatFingerprint) {
