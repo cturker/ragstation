@@ -3774,7 +3774,7 @@ components:
             sourceFolder) and the next re-index rebuilds everything.
         vectorStore:
           type: string
-          enum: [chroma, pgvector]
+          enum: [chroma, pgvector, qdrant]
           description: >-
             The vector database the index was built in (activeSnapshot) or that this server uses (desiredSnapshot,
             the machine setting RAG_VECTOR_STORE). Always present; an index built before it was recorded counts as
