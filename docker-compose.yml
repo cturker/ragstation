@@ -13,9 +13,9 @@
 # PostgreSQL or start the `pgvector` service below with `docker compose --profile pgvector up -d` (then
 # RAG_PGVECTOR_URL=postgres://ragstation:<PGVECTOR_PASSWORD>@pgvector:5432/ragstation). Qdrant the same way:
 # RAG_VECTOR_STORE=qdrant and RAG_QDRANT_URL (your own Qdrant, or `docker compose --profile qdrant up -d` and
-# RAG_QDRANT_URL=http://qdrant:6333), and Weaviate: RAG_VECTOR_STORE=weaviate and RAG_WEAVIATE_URL (your own, or
-# `docker compose --profile weaviate up -d` and RAG_WEAVIATE_URL=http://weaviate:8080). Existing collections show that they need a re-index after a switch; see
-# docs/configuration.md.
+# RAG_QDRANT_URL=http://qdrant:6333), and Weaviate the same way: RAG_VECTOR_STORE=weaviate and RAG_WEAVIATE_URL
+# (your own, or `docker compose --profile weaviate up -d` and RAG_WEAVIATE_URL=http://weaviate:8080). Existing
+# collections show that they need a re-index after a switch; see docs/configuration.md.
 #
 # First start: `docker compose logs backend` shows a setup code. Open http://localhost:3010/admin and create the
 # first admin with it. A "Sample documents" collection is created and indexed on the first start. Create your own
@@ -84,6 +84,8 @@ services:
       - "127.0.0.1:${WEAVIATE_HOST_PORT:-8080}:8080"
       - "127.0.0.1:${WEAVIATE_GRPC_HOST_PORT:-50051}:50051"
     environment:
+      # No API key: this is Weaviate's own "run without one" setting, and the ports above are on this computer's
+      # loopback only. RAGStation does not send a key yet, so a Weaviate that requires one is not supported.
       AUTHENTICATION_ANONYMOUS_ACCESS_ENABLED: "true"
       DEFAULT_VECTORIZER_MODULE: none
       PERSISTENCE_DATA_PATH: /var/lib/weaviate
