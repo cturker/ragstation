@@ -13,6 +13,7 @@ import {
   normalizeEmbeddingServiceId,
   parseCollectionIndexSnapshot,
 } from "./indexState.js";
+import { normalizeOcrLanguages } from "../ocr/settings.js";
 import { BUILTIN_EMBEDDING_SERVICE_ID } from "../embeddings/models.js";
 import type { OperationalLogEvent } from "../observability/logger.js";
 import { AdminUserError, type AdminRole, type AdminUser, type AdminUserStore } from "../admin/users.js";
@@ -92,6 +93,8 @@ type CollectionRow = {
   keyword_weight: number | null;
   neighbour_passages: number;
   neighbour_window: number | null;
+  ocr: number | null;
+  ocr_languages: string | null;
   status: CollectionStatus;
   active_physical_collection: string | null;
   active_version: string | null;
@@ -310,6 +313,8 @@ function initializeSchema(db: SqliteDatabase): void {
       keyword_weight REAL,
       neighbour_passages INTEGER NOT NULL DEFAULT 0,
       neighbour_window INTEGER,
+      ocr INTEGER NOT NULL DEFAULT 0,
+      ocr_languages TEXT,
       status TEXT NOT NULL,
       active_physical_collection TEXT,
       active_version TEXT,
@@ -565,6 +570,9 @@ function migrateSchema(db: SqliteDatabase): void {
   ensureColumn(db, "collections", "keyword_weight", "REAL");
   ensureColumn(db, "collections", "neighbour_passages", "INTEGER NOT NULL DEFAULT 0");
   ensureColumn(db, "collections", "neighbour_window", "INTEGER");
+  // OCR of scanned PDF pages and image files at indexing time (off for collections that existed before it).
+  ensureColumn(db, "collections", "ocr", "INTEGER NOT NULL DEFAULT 0");
+  ensureColumn(db, "collections", "ocr_languages", "TEXT");
   // Incremental re-index (mode, full rebuild reason, reuse counts).
   ensureColumn(db, "index_jobs", "requested_mode", "TEXT NOT NULL DEFAULT 'auto'");
   ensureColumn(db, "index_jobs", "index_mode", "TEXT");
@@ -1662,6 +1670,8 @@ class SqliteCollectionRegistry implements CollectionRegistry, AdminUserStore, Se
         keyword_weight,
         neighbour_passages,
         neighbour_window,
+        ocr,
+        ocr_languages,
         status,
         embedding_provider,
         embedding_model,
@@ -1689,6 +1699,8 @@ class SqliteCollectionRegistry implements CollectionRegistry, AdminUserStore, Se
         @keywordWeight,
         @neighbourPassages,
         @neighbourWindow,
+        @ocr,
+        @ocrLanguages,
         'creating',
         @embeddingProvider,
         @embeddingModel,
@@ -1717,6 +1729,8 @@ class SqliteCollectionRegistry implements CollectionRegistry, AdminUserStore, Se
       keywordWeight: input.keywordWeight ?? null,
       neighbourPassages: input.neighbourPassages ? 1 : 0,
       neighbourWindow: input.neighbourWindow ?? null,
+      ocr: input.ocr ? 1 : 0,
+      ocrLanguages: JSON.stringify(normalizeOcrLanguages(input.ocrLanguages)),
       embeddingProvider: input.embeddingProvider ?? "builtin",
       embeddingModel: input.embeddingModel,
       embeddingServiceId: input.embeddingProvider === "openai-compatible" ? input.embeddingServiceId ?? null : null,
@@ -1773,6 +1787,14 @@ class SqliteCollectionRegistry implements CollectionRegistry, AdminUserStore, Se
     addNullablePatch("keywordWeight", "keyword_weight", patch.keywordWeight, updates, values);
     addPatch("neighbourPassages", "neighbour_passages", patch.neighbourPassages === undefined ? undefined : patch.neighbourPassages ? 1 : 0, updates, values);
     addNullablePatch("neighbourWindow", "neighbour_window", patch.neighbourWindow, updates, values);
+    addPatch("ocr", "ocr", patch.ocr === undefined ? undefined : patch.ocr ? 1 : 0, updates, values);
+    addNullablePatch(
+      "ocrLanguages",
+      "ocr_languages",
+      patch.ocrLanguages === undefined ? undefined : JSON.stringify(normalizeOcrLanguages(patch.ocrLanguages)),
+      updates,
+      values,
+    );
     addPatch("status", "status", patch.status, updates, values);
     addPatch("embeddingProvider", "embedding_provider", patch.embeddingProvider, updates, values);
     addPatch("embeddingModel", "embedding_model", patch.embeddingModel, updates, values);
@@ -2298,6 +2320,8 @@ class SqliteCollectionRegistry implements CollectionRegistry, AdminUserStore, Se
             embeddingModel: existing.target_embedding_model,
             embeddingServiceId: existing.target_embedding_service_id,
             sourceFolder: collection.source_folder,
+            ocr: result.indexSettings?.ocr ?? (collection.ocr === 1),
+            ocrLanguages: result.indexSettings?.ocrLanguages ?? parseOcrLanguagesJson(collection.ocr_languages),
             // The database the build wrote to (its adapter's type); a build that reports none is in this server's.
             vectorStore: result.indexSettings?.vectorStore ?? this.vectorStore,
           }),
@@ -2956,6 +2980,16 @@ function mapLocalModelRow(row: LocalModelRow): LocalModelRecord {
   };
 }
 
+function parseOcrLanguagesJson(json: string | null): string[] {
+  if (!json) return normalizeOcrLanguages(null);
+  try {
+    const parsed = JSON.parse(json) as unknown;
+    return Array.isArray(parsed) ? normalizeOcrLanguages(parsed.filter((language): language is string => typeof language === "string")) : normalizeOcrLanguages(null);
+  } catch {
+    return normalizeOcrLanguages(null);
+  }
+}
+
 function mapCollectionRow(row: CollectionRow, vectorStore: string): RagCollection {
   const activeSnapshot = parseCollectionIndexSnapshotJson(row.indexed_snapshot_json);
   const collection: RagCollection = {
@@ -2972,6 +3006,8 @@ function mapCollectionRow(row: CollectionRow, vectorStore: string): RagCollectio
     keywordWeight: row.keyword_weight ?? null,
     neighbourPassages: row.neighbour_passages === 1,
     neighbourWindow: row.neighbour_window ?? null,
+    ocr: row.ocr === 1,
+    ocrLanguages: parseOcrLanguagesJson(row.ocr_languages),
     status: row.status,
     activePhysicalCollection: row.active_physical_collection ?? undefined,
     activeVersion: row.active_version ?? undefined,
