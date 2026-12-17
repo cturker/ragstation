@@ -84,6 +84,13 @@ export type CollectionIndexSnapshot = {
    * Only compared by the incremental re-index check.
    */
   embeddingEndpoint?: string | null;
+  /**
+   * Whether scanned PDF pages and image files were OCR'd, and the languages used when it was on (null when off).
+   * Absent in older snapshots = OCR off. Changing either one needs a full rebuild: unchanged files cannot be copied,
+   * because their scanned pages were never read (or were read in another language).
+   */
+  ocr?: boolean;
+  ocrLanguages?: string[] | null;
   /** Source folder the index was built from (null = uploaded documents). Absent in older snapshots = null. */
   sourceFolder?: string | null;
   /**
@@ -166,6 +173,12 @@ export type RagCollection = {
    */
   neighbourPassages: boolean;
   neighbourWindow: number | null;
+  /**
+   * OCR of scanned PDF pages and image files at indexing time. `ocrLanguages` is the normalized language list
+   * (tesseract.js-data codes such as `eng` and `tur`); it only affects the index while `ocr` is on.
+   */
+  ocr: boolean;
+  ocrLanguages: string[];
   /** Embedding the active index was built with; queries must use it. */
   activeEmbeddingProvider?: EmbeddingProvider;
   activeEmbeddingModel?: string;
@@ -197,6 +210,7 @@ export type FullReindexReason =
   | "chunk_settings_changed"
   | "distance_metric_changed"
   | "vector_store_changed"
+  | "ocr_changed"
   | "active_index_unreadable"
   | "active_index_incomplete";
 
@@ -368,6 +382,9 @@ export type CreateCollectionInput = {
   keywordWeight?: number | null;
   neighbourPassages?: boolean;
   neighbourWindow?: number | null;
+  ocr?: boolean;
+  /** OCR languages; absent or null = the default list. The server normalizes them. */
+  ocrLanguages?: string[] | null;
 };
 
 export type UpdateCollectionPatch = {
@@ -397,6 +414,9 @@ export type UpdateCollectionPatch = {
   neighbourPassages?: RagCollection["neighbourPassages"];
   /** null: back to the default window. */
   neighbourWindow?: RagCollection["neighbourWindow"];
+  ocr?: RagCollection["ocr"];
+  /** null: back to the default OCR languages. */
+  ocrLanguages?: RagCollection["ocrLanguages"] | null;
   activeEmbeddingProvider?: RagCollection["activeEmbeddingProvider"] | null;
   activeEmbeddingModel?: RagCollection["activeEmbeddingModel"] | null;
   activeEmbeddingServiceId?: RagCollection["activeEmbeddingServiceId"] | null;
@@ -442,6 +462,9 @@ export type IndexBuildSettings = {
   embeddingEndpoint?: string | null;
   /** The vector database the index was built in (the adapter's type). */
   vectorStore?: string;
+  ocr: boolean;
+  /** The normalized languages OCR used; null when OCR was off. */
+  ocrLanguages: string[] | null;
 };
 
 export type PhysicalCollectionRecord = {
@@ -694,9 +717,21 @@ export interface CollectionRegistry extends Partial<LocalModelStore> {
     version: string;
     storeConfiguration: Record<string, unknown>;
   }): Promise<PhysicalCollectionRecord>;
+  /**
+   * Records a finished cleanup: a `delete_pending` or `cleanup_failed` record becomes `deleted`. A due `failed_build`
+   * record keeps its status and the job's error (`cleanupError`); only its `deleteAfter` is cleared, so it is never
+   * due again. Any other record is an error.
+   */
   markPhysicalCollectionDeleted(name: string): Promise<void>;
-  /** Records a failed cleanup; `retryAfter` (ISO) postpones the next attempt (backoff), else it stays due. */
+  /**
+   * Records a failed cleanup; `retryAfter` (ISO) postpones the next attempt (backoff), else it stays due. The record
+   * becomes `cleanup_failed` with the error, except a due `failed_build` one: it keeps its status and the job's error.
+   */
   markPhysicalCollectionCleanupFailed(name: string, error: string, retryAfter?: string): Promise<void>;
+  /**
+   * What the cleanup has to delete now, oldest due first: `delete_pending` and `cleanup_failed` records, and
+   * `failed_build` records that have not had their one pass yet (a build that failed may have left its index).
+   */
   listDuePhysicalCollectionsForCleanup(nowIso: string, limit: number): Promise<PhysicalCollectionRecord[]>;
   /**
    * Names of the physical collections that still have (or are about to have) data: every status except `deleted` and

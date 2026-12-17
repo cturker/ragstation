@@ -101,8 +101,8 @@ jobs:
           - store: pgvector
             ready: docker compose --profile pgvector exec -T pgvector pg_isready -U ragstation -d ragstation
             env: |
-              RAG_PGVECTOR_URL=postgres://ragstation:ragstation@localhost:5432/ragstation
-              RAG_TEST_PGVECTOR_URL=postgres://ragstation:ragstation@localhost:5432/ragstation
+              RAG_PGVECTOR_URL=postgres://ragstation:ci-not-a-secret@localhost:5432/ragstation
+              RAG_TEST_PGVECTOR_URL=postgres://ragstation:ci-not-a-secret@localhost:5432/ragstation
           - store: qdrant
             ready: curl -sf http://localhost:6333/readyz
             env: |
@@ -126,6 +126,10 @@ jobs:
           path: models
           key: models-${{ runner.os }}-embeddinggemma-2-ONNX-v1
       - name: Start Chroma and ${{ matrix.store }}
+        # The versions come from docker-compose.yml only (each database is its optional profile). The pgvector
+        # service has no default password; this container lives and dies with the runner.
+        env:
+          PGVECTOR_PASSWORD: ci-not-a-secret
         run: docker compose --profile ${{ matrix.store }} up -d chroma ${{ matrix.store }}
       - name: Wait for Chroma and ${{ matrix.store }}
         env:

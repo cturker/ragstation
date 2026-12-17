@@ -69,6 +69,9 @@ export type RagSource = SourceLocation & {
    */
   contextChunkStart?: number;
   contextChunkEnd?: number;
+  /** True when the passage's text came from OCR; `ocrConfidence` is Tesseract's mean confidence (0-100) when known. */
+  ocr?: boolean;
+  ocrConfidence?: number;
   content: string;
 };
 
@@ -238,6 +241,9 @@ export type ContextPassage = SourceLocation & {
   documentId?: string;
   chunkStart?: number;
   chunkEnd?: number;
+  /** True when OCR text is part of the passage; confidence is the lowest OCR confidence it carries. */
+  ocr?: boolean;
+  ocrConfidence?: number;
   content: string;
 };
 
@@ -308,6 +314,8 @@ export async function addNeighbouringPassages(input: {
         ...(block.documentId !== undefined ? { documentId: block.documentId } : {}),
         ...(range ? { chunkStart: range.start, chunkEnd: range.end } : {}),
         ...sourceLocation({ ...block }),
+        ...(block.ocr === true ? { ocr: true } : {}),
+        ...(typeof block.ocrConfidence === "number" ? { ocrConfidence: block.ocrConfidence } : {}),
         content: block.content,
       };
     });
@@ -740,6 +748,10 @@ export function removeOverlappingSources(sources: RagSource[]): RagSource[] {
   });
 }
 
+/**
+ * The label of a source names its file and location only. The reader type (`type=markdown`) is not in it: the file
+ * name says as much, and a small chat model answered "Which file formats can I index?" with that label.
+ */
 function formatContext(sources: RagSource[]): string {
   return sources
     .map((source, index) => {
@@ -748,7 +760,6 @@ function formatContext(sources: RagSource[]): string {
         `Source ${index + 1}`,
         source.sourcePath ? `file=${source.sourcePath}` : undefined,
         location ? `location=${location}` : undefined,
-        source.sourceType ? `type=${source.sourceType}` : undefined,
       ]
         .filter(Boolean)
         .join(" | ");
@@ -870,6 +881,8 @@ function chunkToSource(doc: Document, runtimeConfig: ResolvedConfig, distanceSco
     ...(keywordRank !== undefined ? { keywordRank } : {}),
     content: doc.pageContent,
     ...sourceLocation(doc.metadata),
+    ...(doc.metadata.ocr === true ? { ocr: true } : {}),
+    ...(typeof doc.metadata.ocrConfidence === "number" ? { ocrConfidence: doc.metadata.ocrConfidence } : {}),
   };
 }
 
@@ -1123,7 +1136,7 @@ export async function retrieveSources(
         // More than k, so passages left out as repeats (removeOverlappingSources) can be replaced.
         vectorStore.similaritySearchVectorWithScore(queryVector, overFetchCount(rerankCount)),
         runtimeConfig.ragTimeoutMs,
-        "Chroma vector search",
+        "Vector store search",
         options.abortSignal,
       );
     } catch (error) {

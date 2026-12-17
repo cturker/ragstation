@@ -32,6 +32,7 @@ describe("buildPhysicalCollection", () => {
         tenantId: "default",
         hybridSearch: false, keywordWeight: null,
         neighbourPassages: false, neighbourWindow: null,
+        ocr: false, ocrLanguages: ["eng"],
         displayName: "Test",
         status: "indexing",
         documentsChanged: false, sourceFolder: null,
@@ -136,6 +137,7 @@ describe("buildPhysicalCollection", () => {
         tenantId: "default",
         hybridSearch: false, keywordWeight: null,
         neighbourPassages: false, neighbourWindow: null,
+        ocr: false, ocrLanguages: ["eng"],
         displayName: "Files",
         status: "indexing",
         documentsChanged: false, sourceFolder: null,
@@ -212,6 +214,7 @@ describe("buildPhysicalCollection", () => {
         id: "collection-cap", tenantId: "default", displayName: "Cap", status: "indexing", documentsChanged: false, sourceFolder: null,
         hybridSearch: false, keywordWeight: null,
         neighbourPassages: false, neighbourWindow: null,
+        ocr: false, ocrLanguages: ["eng"],
         embeddingProvider: "builtin" as const, embeddingModel: "m", distanceMetric: "l2", storeConfiguration: {},
         chunkSize: 100, chunkOverlap: 0, retrievalK: 5, retrievalDistanceThreshold: 0.5, createdBy: "system",
         createdAt: "2026-06-04T00:00:00.000Z", updatedAt: "2026-06-04T00:00:00.000Z",
@@ -266,6 +269,7 @@ describe("buildPhysicalCollection", () => {
         tenantId: "t1",
         hybridSearch: false, keywordWeight: null,
         neighbourPassages: false, neighbourWindow: null,
+        ocr: false, ocrLanguages: ["eng"],
         displayName: "Test",
         status: "indexing",
         documentsChanged: false, sourceFolder: null,
@@ -327,6 +331,7 @@ describe("buildPhysicalCollection", () => {
           tenantId: "t1",
           hybridSearch: false, keywordWeight: null,
           neighbourPassages: false, neighbourWindow: null,
+        ocr: false, ocrLanguages: ["eng"],
           displayName: "Test",
           status: "indexing",
           documentsChanged: false, sourceFolder: null,
@@ -385,6 +390,7 @@ describe("buildPhysicalCollection", () => {
           tenantId: "default",
           hybridSearch: false, keywordWeight: null,
           neighbourPassages: false, neighbourWindow: null,
+        ocr: false, ocrLanguages: ["eng"],
           displayName: "Test",
           status: "indexing",
           documentsChanged: false, sourceFolder: null,
@@ -426,6 +432,78 @@ describe("buildPhysicalCollection", () => {
     assert.ok(messages.some((message) => message.includes("Best-effort target physical cleanup failed")));
   });
 
+  it("drops the new index only after a creation still in flight has settled (a cancel during the creation)", async () => {
+    // The drop must not overtake the creation: a drop first, then the creation, would leave the index behind.
+    for (const creationFails of [false, true]) {
+      const order: string[] = [];
+      const controller = new AbortController();
+      let finishCreation!: () => void;
+      const creation = new Promise<void>((resolve, reject) => {
+        finishCreation = () => (creationFails ? reject(new Error("store went away")) : resolve());
+      });
+
+      const build = buildPhysicalCollection({
+        collection: {
+          id: "collection-1",
+          tenantId: "default",
+          hybridSearch: false, keywordWeight: null,
+          neighbourPassages: false, neighbourWindow: null,
+          ocr: false, ocrLanguages: ["eng"],
+          displayName: "Test",
+          status: "indexing",
+          documentsChanged: false, sourceFolder: null,
+          embeddingProvider: "builtin" as const,
+          embeddingModel: "embed-build-specific",
+          distanceMetric: "l2",
+          storeConfiguration: { hnsw: { space: "l2" } },
+          chunkSize: 100,
+          chunkOverlap: 0,
+          retrievalK: 5,
+          retrievalDistanceThreshold: 0.5,
+          createdBy: "system",
+          createdAt: "2026-06-04T00:00:00.000Z",
+          updatedAt: "2026-06-04T00:00:00.000Z",
+        },
+        targetPhysicalCollection: "rag_default_collection-1_20260604t120000_003z",
+        targetVersion: "20260604t120000_003z",
+        runtimeConfig: config,
+        signal: controller.signal,
+        log: () => {},
+        deps: {
+          createCollection: async () => {
+            order.push("create:start");
+            try {
+              await creation;
+            } finally {
+              order.push("create:settled");
+            }
+          },
+          analyzeIndexingSource: async () => {
+            order.push("source");
+            throw new Error("source must not be read after a cancel");
+          },
+          deleteCollection: async ({ name }) => {
+            order.push(`delete:${name}`);
+          },
+        },
+      });
+
+      // Cancel while the creation is still running, then let it finish (or fail).
+      await new Promise((resolve) => setImmediate(resolve));
+      controller.abort();
+      await new Promise((resolve) => setImmediate(resolve));
+      assert.deepEqual(order, ["create:start"], "nothing is dropped while the creation is in flight");
+      finishCreation();
+
+      await assert.rejects(build, creationFails ? /store went away/ : /Build aborted/);
+      assert.deepEqual(order, [
+        "create:start",
+        "create:settled",
+        "delete:rag_default_collection-1_20260604t120000_003z",
+      ]);
+    }
+  });
+
   it("fails if no documents are found and cleans up the collection", async () => {
     let deleteCalledWith: string | null = null;
     const collection = {
@@ -433,6 +511,7 @@ describe("buildPhysicalCollection", () => {
       tenantId: "t1",
       hybridSearch: false, keywordWeight: null,
       neighbourPassages: false, neighbourWindow: null,
+        ocr: false, ocrLanguages: ["eng"],
       displayName: "Empty Docs",
       status: "indexing" as const,
       documentsChanged: false, sourceFolder: null,
@@ -520,6 +599,7 @@ describe("buildPhysicalCollection", () => {
       tenantId: "t1",
       hybridSearch: false, keywordWeight: null,
       neighbourPassages: false, neighbourWindow: null,
+        ocr: false, ocrLanguages: ["eng"],
       displayName: "Empty Chunks",
       status: "indexing" as const,
       documentsChanged: false, sourceFolder: null,
@@ -877,6 +957,7 @@ describe("buildPhysicalCollection: server folder collections", () => {
     tenantId: "default",
     hybridSearch: false, keywordWeight: null,
     neighbourPassages: false, neighbourWindow: null,
+        ocr: false, ocrLanguages: ["eng"],
     displayName: "Folder",
     status: "indexing" as const,
     documentsChanged: false,
