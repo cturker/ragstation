@@ -197,8 +197,8 @@ function readVector(vectorsOf: unknown): number[] | null {
   return Array.isArray(vector) && vector.every((value) => typeof value === "number") ? vector as number[] : null;
 }
 
-/** What this file knows about a collection: its Weaviate name, metric, properties and, once it holds objects, its dimension. */
-type CollectionInfo = { collection: string; metric: DistanceMetric; properties: string[]; dimensions: number | null };
+/** What this file knows about a collection: its Weaviate name, metric and, once it holds objects, its dimension. */
+type CollectionInfo = { collection: string; metric: DistanceMetric; dimensions: number | null };
 
 type WeaviateState = {
   /** The shared client, made on first use. */
@@ -340,7 +340,7 @@ export function createWeaviateVectorStoreAdapter(runtimeConfig: ResolvedConfig):
   /** Collections whose dimension is fixed (they hold objects); their info changes only by new properties. */
   const fixed = new Map<string, CollectionInfo>();
 
-  /** The collection's metric, properties and, when it holds objects, its dimension; `CollectionNotFoundError` when it is gone. */
+  /** The collection's metric and, when it holds objects, its dimension; `CollectionNotFoundError` when it is gone. */
   async function describe(name: string): Promise<CollectionInfo> {
     const cached = fixed.get(name);
     if (cached) return cached;
@@ -353,12 +353,7 @@ export function createWeaviateVectorStoreAdapter(runtimeConfig: ResolvedConfig):
     if (!metric) throw new Error(`The Weaviate collection ${collection} has no single vector with cosine, dot or l2-squared distance.`);
     const { objects } = await handle.query.fetchObjects({ limit: 1, includeVector: true, returnProperties: [] });
     const vector = objects[0] ? readVector(objects[0].vectors) : null;
-    const described: CollectionInfo = {
-      collection,
-      metric,
-      properties: config.properties.map((property) => property.name),
-      dimensions: vector ? vector.length : null,
-    };
+    const described: CollectionInfo = { collection, metric, dimensions: vector ? vector.length : null };
     if (described.dimensions !== null) fixed.set(name, described);
     return described;
   }
