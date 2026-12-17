@@ -40,7 +40,7 @@ Who it is for:
 - **Settings in the panel, applied at once.** Limits, upload size, chunking defaults and answer parameters change without a restart; only the machine settings (port, folders) are in `.env`.
 - **Chroma or PostgreSQL for the vectors.** Chroma by default; set two lines in `.env` to keep the vectors in PostgreSQL with pgvector instead (your own database, or the optional one in `docker-compose.yml`). Search works the same on both ([configuration](docs/configuration.md#the-vector-database)).
 - **Your data stays with you.** Self-hosted: with the built-in embedding model and a local chat model (for example Ollama), documents and questions never leave your machine.
-- **One command to run.** `docker compose up -d` starts RAGStation and Chroma (amd64 and arm64), and a sample collection is ready to search on the first start. The few machine settings (ports, the shared folder) come as a ready `.env` file, every value optional.
+- **One command to run.** `docker compose up -d` starts RAGStation and Chroma (amd64 and arm64), and a sample collection covering every supported file format is ready to search on the first start. The few machine settings (ports, the shared folder) come as a ready `.env` file, every value optional.
 - **A documented API.** REST with an OpenAPI description, step-by-step HTTP examples and a guide for building apps with AI coding agents ([docs/](docs/README.md)).
 - **Open source** under the Apache-2.0 license.
 
