@@ -112,7 +112,10 @@ jobs:
           path: models
           key: models-${{ runner.os }}-embeddinggemma-2-ONNX-v1
       - name: Start Chroma and pgvector
-        # The versions come from docker-compose.yml only (the pgvector service is its optional profile).
+        # The versions come from docker-compose.yml only (the pgvector service is its optional profile). The
+        # service has no default password; this container lives and dies with the runner.
+        env:
+          PGVECTOR_PASSWORD: ci-not-a-secret
         run: docker compose --profile pgvector up -d chroma pgvector
       - name: Wait for Chroma and PostgreSQL
         run: |
@@ -127,8 +130,8 @@ jobs:
         env:
           RAG_CHROMA_URL: http://localhost:8000
           RAG_VECTOR_STORE: pgvector
-          RAG_PGVECTOR_URL: postgres://ragstation:ragstation@localhost:5432/ragstation
-          RAG_TEST_PGVECTOR_URL: postgres://ragstation:ragstation@localhost:5432/ragstation
+          RAG_PGVECTOR_URL: postgres://ragstation:ci-not-a-secret@localhost:5432/ragstation
+          RAG_TEST_PGVECTOR_URL: postgres://ragstation:ci-not-a-secret@localhost:5432/ragstation
       - name: Database logs
         if: failure()
         run: docker compose --profile pgvector logs chroma pgvector

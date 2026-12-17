@@ -50,8 +50,10 @@ services:
     environment:
       POSTGRES_USER: ragstation
       POSTGRES_DB: ragstation
-      # Change it in .env (PGVECTOR_PASSWORD) before the first start; it is set when the data folder is created.
-      POSTGRES_PASSWORD: ${PGVECTOR_PASSWORD:-ragstation}
+      # Set it in .env before the first start (it is fixed when the data folder is created). No default: with none
+      # set this container refuses to start and says why in its logs (`docker compose logs pgvector`), instead of
+      # running a database that everyone on this computer can read with a password printed in this file.
+      POSTGRES_PASSWORD: ${PGVECTOR_PASSWORD:-}
     ports:
       - "127.0.0.1:${PGVECTOR_HOST_PORT:-5432}:5432"
     volumes:
