@@ -71,9 +71,10 @@ These are decisions the project has made. They decide what fits RAGStation. A pu
 
 ### Settings and setup
 
-- **Two places for settings.** `.env` holds only the machine's settings: port, paths, the Chroma address. Everything else is a setting in the admin panel, stored in the registry. There is no config file.
+- **Two places for settings.** `.env` holds only the machine's settings: port, paths, the vector database and its address. Everything else is a setting in the admin panel, stored in the registry. There is no config file.
 - **Settings apply at once.** A setting, a service or a model changed in the panel (or through `/v1/admin`) takes effect immediately. No restart of the server or of Docker.
-- **No keys in `.env`.** Service API keys are entered in the panel, stored in the registry and never returned by the API.
+- **No service keys in `.env`.** Service API keys are entered in the panel, stored in the registry and never returned by the API.
+- **One password is allowed in `.env`: the vector database's.** Which database a server keeps its vectors in, and where it is, is part of the machine — `RAG_VECTOR_STORE=pgvector` with `RAG_PGVECTOR_URL=postgres://user:password@host:5432/ragstation`, next to `RAG_CHROMA_URL` — so the connection string carries the database user and password like any connection string does. The rule is about AI service keys, not about the machine's own databases: a service key is a per-organisation secret entered in the panel, a database address belongs to whoever runs the server. Nothing echoes the password back: `GET /ready` shows the address without it, and `.env` is gitignored (only [.env.example](.env.example), with placeholders, is committed). See [configuration.md](docs/configuration.md#the-vector-database).
 - **No setup wizard and no onboarding script.** On the first start the server prints a one-time setup code in its log; the first admin is created with it in the panel. Services, models and access keys are added in the panel afterwards.
 - **The panel never touches the machine.** It does not write `.env`, does not control Docker and has no access to the Docker socket. A machine setting is changed by whoever runs the server, followed by a restart.
 - **One command to run.** `docker compose up -d` always gives a working server with the sample collection, with no other service to install.
@@ -94,7 +95,7 @@ These are decisions the project has made. They decide what fits RAGStation. A pu
 - Every registry query is scoped to the tenant.
 - `.env` is for machine settings only (see [Design principles](#design-principles)). Do not add environment variables for anything else.
 - An API change updates `docs/openapi.yaml` and the endpoint document (`docs/user_api_endpoints.md` or `docs/admin_api_endpoints.md`).
-- A change to how files are read or chunked bumps `INDEX_FORMAT_VERSION` and needs an `npm run eval` run.
+- A change to how files are read or chunked for the same settings bumps `INDEX_FORMAT_VERSION` and needs an `npm run eval` run. A setting-dependent reading change (OCR, for example) must instead become part of the index snapshot and fingerprint so collections that do not use it are not rebuilt.
 - Every fact has one home in the docs. The table in the "Docs & knowledge graph" section of CLAUDE.md says which document to update for which change.
 
 ## Tests

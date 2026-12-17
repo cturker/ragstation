@@ -367,7 +367,8 @@ export function assertNoRemovedSettings(env: NodeJS.ProcessEnv = process.env, cw
   }
   if (found.length > 0) {
     throw new Error(
-      "These settings moved (.env keeps only the machine settings: port, Chroma address, data and model folders, "
+      "These settings moved (.env keeps only the machine settings: port, the vector database and its address, "
+        + "data and model folders, "
         + `CPU threads, the sample collection):\n${found.join("\n")}`,
     );
   }
