@@ -98,7 +98,7 @@ The second line downloads the settings file and saves it as `.env`; if a `.env` 
 
 Good to know:
 
-- Everything lives next to `docker-compose.yml`: your uploaded documents (`./data/collections`) and the registry in `./data`, the vectors in `./chroma_data`, the downloaded model in `./models`. `docker compose down` stops the stack and keeps all of it; `docker compose up -d` starts it again in seconds.
+- Everything lives next to `docker-compose.yml`: your uploaded documents (`./data/collections`) and the registry in `./data`, the vectors in `./chroma_data` (or `./pgvector_data`, `./qdrant_data`, `./weaviate_data` when the server keeps them in that database instead: [configuration](docs/configuration.md#the-vector-database)), the downloaded model in `./models`. `docker compose down` stops the stack and keeps all of it; `docker compose up -d` starts it again in seconds.
 - A new version is out? See [Update to a new version](#update-to-a-new-version) below.
 - Port already in use? Open the `.env` next to `docker-compose.yml` and set `BACKEND_HOST_PORT=3020` (and/or `CHROMA_HOST_PORT=8020`) and open that port instead. The startup log still prints `localhost:3010`, its port inside the container.
 - Prefer the source code? `git clone https://github.com/kmkarakaya/ragstation.git`, `cd ragstation`, `docker compose up -d`. `docker compose up -d --build` builds the image from your working copy.
@@ -150,7 +150,7 @@ cd ragstation
 docker compose down
 ```
 
-**Remove it completely.** This deletes your documents, users, collections, vectors and the downloaded model, and cannot be undone. To keep anything, copy the `data` folder first. All data lives in the folder of `docker-compose.yml` (`./data`, `./chroma_data`, `./models`; there are no separate Docker volumes), so deleting the folder deletes it; `--rmi all` also removes the RAGStation and Chroma images (about 1-2 GB).
+**Remove it completely.** This deletes your documents, users, collections, vectors and the downloaded model, and cannot be undone. To keep anything, copy the `data` folder first. All data lives in the folder of `docker-compose.yml` (`./data`, `./chroma_data` — or `./pgvector_data`, `./qdrant_data`, `./weaviate_data` for that database — `./models`; there are no separate Docker volumes), so deleting the folder deletes it; `--rmi all` also removes the RAGStation and Chroma images (about 1-2 GB).
 
 macOS / Linux (Terminal; `sudo`, because the files the containers wrote belong to root on Linux):
 
@@ -473,7 +473,7 @@ The two places for settings (`.env` for the machine, the admin panel for the res
 - [docs/README.md](docs/README.md) — index of all docs: public and admin API, HTTP workflows, OpenAPI, architecture.
 - [docs/roadmap.md](docs/roadmap.md) — planned features; [CHANGELOG.md](CHANGELOG.md) — release notes.
 - [RELEASING.md](RELEASING.md) — how a new version is released (for maintainers).
-- Stack: Node.js, TypeScript, Express 5, LangChain, Chroma (or PostgreSQL with pgvector, or Qdrant), SQLite (`better-sqlite3`), transformers.js (built-in embeddings).
+- Stack: Node.js, TypeScript, Express 5, LangChain, Chroma (or PostgreSQL with pgvector, Qdrant or Weaviate), SQLite (`better-sqlite3`), transformers.js (built-in embeddings).
 
 ## Contributing
 

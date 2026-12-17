@@ -43,7 +43,7 @@ This repo builds Vanilla RAG as a backend on these principles:
 - The HTTP API layer and the RAG orchestration are separated.
 - The indexing flow and the query flow are separated.
 - LangChain is used as the retrieval and model integration layer.
-- The vectors live in one vector database per server, chosen by `RAG_VECTOR_STORE`: Chroma (the default), PostgreSQL with pgvector, or Qdrant. Each is reached through the vector store adapter of [src/vectorStores/](../src/vectorStores/) ([Vector store adapter](#vector-store-adapter) below).
+- The vectors live in one vector database per server, chosen by `RAG_VECTOR_STORE`: Chroma (the default), PostgreSQL with pgvector, Qdrant or Weaviate. Each is reached through the vector store adapter of [src/vectorStores/](../src/vectorStores/) ([Vector store adapter](#vector-store-adapter) below).
 - Embeddings come through the LangChain `Embeddings` interface from one of two providers: `builtin` (the default; `onnx-community/embeddinggemma-2-ONNX`, q8, ~346 MB with the tokenizer, runs on the CPU inside the backend process with transformers.js v4, and is downloaded once on first use into the `RAG_EMBEDDING_CACHE_DIR` folder (default `models/`); no external service is needed) or `openai-compatible` (the project's own `OpenAICompatibleEmbeddings` client with any OpenAI-compatible `/v1/embeddings` API: Ollama `http://localhost:11434/v1`, OpenAI, LM Studio, vLLM...). The backend no longer depends on Ollama; Ollama is only one of the possible targets of the `openai-compatible` provider (or of the chat LLM).
 - The built-in embedding and reranker models come from two places: a fixed catalog in code (EmbeddingGemma, the multilingual reranker; these cannot be removed) and the registry table `local_models` (models an admin added from Hugging Face; server-wide, not per tenant). The synchronous lookups (`src/embeddings/models.ts`, `src/reranking/models.ts`) see both, and the worker threads get the full model spec (pooling, prefixes, weights) with each load, so they need no registry access. Details: [src/localModels/](../src/localModels/) and [Retrieval models](./admin_api_endpoints.md#retrieval-models).
 - Answer generation is optional: the chat LLM connects through LangChain `ChatOpenAICompletions` (`@langchain/openai`) to any OpenAI-compatible chat completions API (Ollama `http://localhost:11434/v1`, LM Studio, vLLM, OpenAI, OpenRouter...). The chat LLM belongs to the tenant, not to the collection: `/query` is answered only by the tenant's choice (`/v1/admin/chat-settings`: a chat service + a model); with no choice it returns `503 CHAT_NOT_CONFIGURED` (retrieve-only); `DELETE /v1/admin/chat-settings` turns answer generation off again. There is no chat LLM that comes from `.env`. Chat services (`/v1/admin/chat-services`, "Chat services" in the admin panel) use the same API contract and the same route code as embedding services; if the chosen service has been deleted, the system does not fall back to another service, and `/query` returns `503 CHAT_NOT_CONFIGURED` with the reason. The default state is retrieve-only.
@@ -844,7 +844,7 @@ Architectural reading:
 
 Role:
 
-- To bring Chroma and the backend up together. For the backend, the ready-made `ghcr.io/kmkarakaya/ragstation` image that GitHub Actions ([.github/workflows/ci.yml](../.github/workflows/ci.yml)) publishes after the tests pass is pulled (`latest` is the newest release, `edge` the main branch); this way the compose file works on its own (without cloning the repo). `docker compose up -d --build` builds from the working copy.
+- To bring Chroma and the backend up together, and (only with `--profile pgvector`, `--profile qdrant` or `--profile weaviate`) one optional vector database service, so `docker compose up -d` is unchanged. For the backend, the ready-made `ghcr.io/kmkarakaya/ragstation` image that GitHub Actions ([.github/workflows/ci.yml](../.github/workflows/ci.yml)) publishes after the tests pass is pulled (`latest` is the newest release, `edge` the main branch); this way the compose file works on its own (without cloning the repo). `docker compose up -d --build` builds from the working copy.
 - To mount the `./data` and `./models` folders (there is no config folder).
 
 Architectural reading:
@@ -854,9 +854,9 @@ Architectural reading:
 
 Persistence note:
 
-- Docker Compose bind-mounts the Chroma data to the `chroma_data/` folder in the repo root.
-- The persistent Chroma data directory inside the container is used as `/data`.
-- `chroma_data/` is not added to Git; the indexed vector store stays as local operational state.
+- Docker Compose bind-mounts the vector database's data to a folder in the repo root: `chroma_data/` for Chroma, `pgvector_data/`, `qdrant_data/` or `weaviate_data/` for the database an optional profile starts.
+- The persistent data directory inside each container is `/data` (Chroma), `/var/lib/postgresql/data` (pgvector), `/qdrant/storage` (Qdrant) or `/var/lib/weaviate` (Weaviate).
+- None of those folders is added to Git; the indexed vector store stays as local operational state.
 
 ### [package.json](../package.json)
 
