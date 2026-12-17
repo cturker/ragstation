@@ -3322,8 +3322,8 @@ components:
                     type:
                       type: string
                       description: >-
-                        The kind of vector database in use (chroma, pgvector or qdrant); another adapter reports its own.
-                        It comes from the adapter the server runs, never from a fixed value.
+                        The kind of vector database in use (chroma, pgvector, qdrant or weaviate); another adapter
+                        reports its own. It comes from the adapter the server runs, never from a fixed value.
             chat:
               type: object
               required: [ok, configured]
@@ -3494,7 +3494,7 @@ components:
               properties:
                 type:
                   type: string
-                  description: The kind of vector database in use (chroma, pgvector or qdrant), from the running adapter.
+                  description: The kind of vector database in use (chroma, pgvector, qdrant or weaviate), from the running adapter.
               additionalProperties: true
             registry:
               type: object
