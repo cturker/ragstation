@@ -517,7 +517,7 @@ export async function buildPhysicalCollection(input: {
     });
     await input.onPlan?.({ mode: decision.mode, fullReason: decision.fullReason, reusedFileCount, reusedChunkCount });
     if (signal?.aborted) throw new Error("Build aborted");
-    log(`Split documents into ${indexedChunks.length} chunks. Indexing into Chroma...`);
+    log(`Split documents into ${indexedChunks.length} chunks. Indexing into the vector store...`);
     await onEvent?.({
       status: "running",
       stage: "indexing",

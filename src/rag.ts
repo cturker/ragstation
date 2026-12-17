@@ -1126,7 +1126,7 @@ export async function retrieveSources(
         // More than k, so passages left out as repeats (removeOverlappingSources) can be replaced.
         vectorStore.similaritySearchVectorWithScore(queryVector, overFetchCount(rerankCount)),
         runtimeConfig.ragTimeoutMs,
-        "Chroma vector search",
+        "Vector store search",
         options.abortSignal,
       );
     } catch (error) {
