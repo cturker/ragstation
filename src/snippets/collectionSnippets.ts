@@ -683,7 +683,7 @@ export function buildCollectionSnippets(input: CollectionSnippetInput): Collecti
       title: "Claude Code (MCP)",
       language: "bash",
       description: sentence(
-        "For AI assistants: adds the collection to Claude Code as an MCP server, so the assistant searches it as a tool and cites the files it finds. Run it in a terminal (bash or zsh; PowerShell takes the same line), then start claude.",
+        "For AI assistants: adds the collection to Claude Code as an MCP server, so the assistant searches it as a tool and cites the files it finds. Run it in a terminal (bash or zsh; PowerShell takes the same line), then start claude. The command needs the Claude Code command-line tool to be installed, and on Windows it should be run in PowerShell, since cmd.exe does not take the single quotes.",
         "It searches the passages whatever the choice above, and it is not bound by the key's websites.",
         "The key is kept in Claude Code's settings: whoever can read them can search the collection.",
       ),
