@@ -293,6 +293,16 @@ The app sends the key as `Authorization: Bearer <key>`. A key reads only its col
 
 > **Security:** the public API needs an access key by default (Settings > Apps & websites > *Public API needs an access key*, on). If an admin turns it off, `/v1/rag` also answers requests without a key (with only an `x-tenant-id` header), so anyone who can reach the port can read every collection; that is only fine on your own computer or a trusted network. Behind a proxy or a domain, set Settings > Apps & websites > *Public address* (the address written into the code). Checklist: [docs/operations.md](docs/operations.md#publishing-a-collection-to-apps-and-websites).
 
+### Connect an AI assistant (MCP)
+
+An AI assistant such as Claude Code, Cursor or VS Code can search your collection itself while you work, instead of you writing an app for it; the [Model Context Protocol](https://modelcontextprotocol.io) (MCP) is how, and RAGStation serves it at `POST /v1/rag/mcp`. There is nothing to install or switch on in the server, and it uses the same **access key** as [the app above](#put-a-collection-into-an-app-or-a-website): one key opens one collection.
+
+1. **Take the setup from the panel.** Open the collection, choose **Use in your app**, pick a key, and copy one of the two AI-assistant samples: **Claude Code (MCP)** is a terminal line, **MCP settings (.mcp.json)** is the same server as a settings file. Both are already filled in with the server's address and that key, and the server is named after the collection, so give each collection its own name.
+2. **Connect the assistant.** Run the Claude Code line in a terminal — on Windows use PowerShell, since `cmd.exe` does not take its quotes — and start `claude`. In Cursor, VS Code or another editor, save the file as `.mcp.json` in the project, or paste the server into its own MCP settings. Use an address the assistant's computer reaches: `localhost` works only on the server's own computer.
+3. **Test it in the panel.** The same tab has an **MCP test** (admins only, like the keys): pick a key, press **Connect and list tools**, then **Call tool** with a question. Every request and every answer is shown, so you can see what the assistant will get before you hand it a key.
+
+The assistant reads the passages of that one collection and nothing else — but the documents in it are text the assistant's model will read, so give a key only for collections whose documents you trust, and never commit an `.mcp.json` that holds a key. The two tools, what the assistant's model sees and the limits: [docs/user_api_endpoints.md](docs/user_api_endpoints.md#mcp-server-post-v1ragmcp); what to watch for when you build with an agent: [docs/building_with_ai.md](docs/building_with_ai.md#an-ai-assistant-instead-of-an-app-mcp).
+
 ## Level 4 — Get written answers (optional)
 
 The backend can also write an answer from the retrieved passages (`POST /v1/rag/collections/<collection-id>/query`, the **Query** button in the Playground). It needs a chat model behind any OpenAI-compatible API. Add a **chat service** (the connection) and choose it with a model; both take effect at once, with no restart and no file to edit. Nothing comes from `.env`.
