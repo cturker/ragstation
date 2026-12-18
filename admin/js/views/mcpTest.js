@@ -1,11 +1,11 @@
 import { clearNode, createEl, setButtonLoading } from "../dom.js";
 import { mcpToolArguments, parseMcpResponse } from "../mcpProtocol.js";
-import { elements, state } from "../state.js";
+import { API, elements, state } from "../state.js";
 
 // ---- "MCP test" in the "Use in your app" tab: the panel as an MCP client of POST /v1/rag/mcp ----
 // The server is stateless (no MCP session), so every call is one JSON-RPC request with the chosen access key.
 
-const MCP_URL = "/v1/rag/mcp";
+const MCP_URL = `${API.rag}/mcp`;
 const PROTOCOL_VERSION = "2025-06-18";
 
 const mcp = { collectionId: null, keyId: "", tools: [], nextId: 1 };

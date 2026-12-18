@@ -67,7 +67,7 @@ describe("admin panel MCP test", () => {
     }
     assert.ok(tab.includes('id="useMcpSection" class="hidden'), "hidden until the keys are known to be manageable");
     assert.ok(useInApp.includes("renderMcpTest(manage)"), "shown only to those who manage access keys");
-    assert.ok(view.includes('const MCP_URL = "/v1/rag/mcp";'));
+    assert.ok(view.includes("const MCP_URL = `${API.rag}/mcp`;"), "the address comes from the panel's API base, not a copy of the path");
     assert.ok(view.includes("Authorization: `Bearer ${key.key}`"), "signs in with the access key");
     assert.ok(view.includes('credentials: "omit"'), "never with the admin's session");
     assert.ok(view.includes('rpc("initialize"') && view.includes('rpc("tools/list"') && view.includes('rpc("tools/call"'));
