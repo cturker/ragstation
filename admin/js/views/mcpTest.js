@@ -59,7 +59,11 @@ function renderKeys() {
     const select = elements.useMcpKey;
     clearNode(select);
     const keys = state.useInApp.keys;
-    if (!keys.some((key) => key.id === mcp.keyId)) mcp.keyId = keys.at(-1)?.id || "";
+    if (!keys.some((key) => key.id === mcp.keyId)) {
+        // The chosen key is gone: the tools listed with it are not the next key's, so connect again first.
+        mcp.keyId = keys.at(-1)?.id || "";
+        resetTools();
+    }
     if (keys.length === 0) {
         const option = createEl("option", "", "No access key: create one above");
         option.value = "";
