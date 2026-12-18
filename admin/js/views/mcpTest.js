@@ -5,7 +5,9 @@ import { API, elements, state } from "../state.js";
 // ---- "MCP test" in the "Use in your app" tab: the panel as an MCP client of POST /v1/rag/mcp ----
 // The server is stateless (no MCP session), so every call is one JSON-RPC request with the chosen access key.
 
-const MCP_URL = `${API.rag}/mcp`;
+// Read when a call is made, not when this module loads: state.js imports the views that import this one, so
+// API is still being initialised here.
+const mcpUrl = () => `${API.rag}/mcp`;
 const PROTOCOL_VERSION = "2025-06-18";
 
 const mcp = { collectionId: null, keyId: "", tools: [], nextId: 1 };
@@ -29,7 +31,7 @@ async function rpc(method, params) {
     if (!key) throw new Error("Choose an access key first.");
     const body = { jsonrpc: "2.0", id: mcp.nextId++, method, params };
     log(`→ ${method}`, body);
-    const response = await fetch(MCP_URL, {
+    const response = await fetch(mcpUrl(), {
         method: "POST",
         headers: {
             Authorization: `Bearer ${key.key}`,
