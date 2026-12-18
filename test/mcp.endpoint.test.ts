@@ -76,7 +76,7 @@ describe("the MCP endpoint", () => {
     retrieveOverride = undefined;
   });
 
-  async function start(overrides: Partial<ResolvedConfig> = {}) {
+  async function start(overrides: Partial<ResolvedConfig> = {}, store = fakeVectorStoreAdapter({ count: 3 })) {
     registry = createSqliteCollectionRegistry({ dbPath: ":memory:" });
     const runtimeConfig: ResolvedConfig = { ...config, chat: { ...config.chat }, ...overrides };
     const app = createApp({
@@ -86,7 +86,7 @@ describe("the MCP endpoint", () => {
       adminAuth: openTestAdminAuth(),
       logEvent: (event) => { logs.push(event); },
       // The real readability check runs, on a store that holds the active index.
-      vectorStoreAdapter: fakeVectorStoreAdapter({ count: 3 }),
+      vectorStoreAdapter: store,
       ragHandlers: {
         retrieveSources: async (question, options) => {
           searches.push({ question, options });
@@ -297,6 +297,39 @@ describe("the MCP endpoint", () => {
     const busy = await legacy("tools/call", { name: SEARCH, arguments: { question: "q" } }, bearer);
     assert.equal(busy.message.result.isError, true);
     assert.match(busy.message.result.content[0].text, /^MODEL_BACKPRESSURE: The server is busy\. Try again in 7 seconds\. \(request id [^)]+\)$/);
+  });
+
+  it("checks the collection is readable before every search: a lost index is never searched", async () => {
+    // searchCollection skips the readability check of retrieveSources (collectionVerified), so the tool must run
+    // resolveReadableCollectionById first. A registry that names an index the vector store no longer holds is
+    // answered as /retrieve answers it (503 COLLECTION_STORAGE_INCONSISTENT), and nothing is searched.
+    const store = fakeVectorStoreAdapter({ missing: true });
+    const { registry: reg } = await start({}, store);
+    const { own, bearer } = await seed(reg);
+
+    const called = await legacy("tools/call", { name: SEARCH, arguments: { question: "q" } }, bearer);
+    assert.equal(called.status, 200);
+    assert.equal(called.message.result.isError, true);
+    const text = called.message.result.content[0].text;
+    assert.match(text, /^COLLECTION_STORAGE_INCONSISTENT: The collection's index cannot be read right now\./);
+    assert.ok(!text.includes("phys_own"), "the physical collection stays out of the model's text");
+    assert.equal(store.readableCalls, 1, "the readability check ran");
+    assert.equal(searches.length, 0, "nothing was searched");
+
+    const [row] = searchRows();
+    assert.equal(row!.status, "failed");
+    assert.equal(row!.errorCode, "COLLECTION_STORAGE_INCONSISTENT");
+    assert.equal(row!.details?.statusCode, 503);
+    assert.ok(logs.some((event) => event.operation === "collection_readiness" && event.collectionId === own.id
+      && event.errorCode === "COLLECTION_STORAGE_INCONSISTENT"), "the readiness failure is logged");
+
+    // The check runs on every call, not once per key: the same collection, readable again, is searched.
+    const readable = fakeVectorStoreAdapter({ count: 3 });
+    store.assertReadable = readable.assertReadable.bind(readable);
+    const again = await legacy("tools/call", { name: SEARCH, arguments: { question: "q" } }, bearer, 2);
+    assert.notEqual(again.message.result.isError, true);
+    assert.equal(searches.length, 1);
+    assert.equal(searches[0]!.options.collectionVerified, true, "the search relies on the check that ran before it");
   });
 
   it("tells the model no error's own text: no service address, model, path or physical collection", async () => {
