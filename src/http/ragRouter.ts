@@ -16,6 +16,7 @@ import { loadCollectionSystemPrompt } from "../systemPrompts.js";
 import { buildCollectionReadinessPayload } from "./collectionReadiness.js";
 import type { RagCollection } from "../collections/types.js";
 import { openStageStream, wantsStageStream, type StageStream } from "./stageStream.js";
+import { createMcpEndpoint } from "../mcp/server.js";
 
 function mapToPublicCollectionDTO(c: RagCollection) {
   return {
@@ -294,6 +295,11 @@ export function createRagRouter(deps: AppDependencies, runtimeConfig: ResolvedCo
       else next(error);
     }
   });
+
+  // The MCP server (AI assistants list and search the key's collection as tools); GET and DELETE get the protocol's 405.
+  const mcp = createMcpEndpoint(deps, runtimeConfig);
+  router.post("/mcp", requireRegistry, mcp);
+  router.all("/mcp", mcp);
 
   return router;
 }
