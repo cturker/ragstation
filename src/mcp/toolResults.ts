@@ -274,7 +274,6 @@ export function toolError(error: unknown, context: RequestContext): {
 
 /** Text an administrator typed (a collection's name or description), fit to quote to a model: one line, bounded. */
 export function quotedAdminText(value: string, maxChars: number): string {
-  // eslint-disable-next-line no-control-regex
   const oneLine = value.replace(/[\u0000-\u001f\u007f\u2028\u2029]+/g, " ").replace(/\s+/g, " ").trim();
   const bounded = oneLine.length > maxChars ? `${oneLine.slice(0, maxChars - 1).trimEnd()}…` : oneLine;
   return JSON.stringify(bounded);

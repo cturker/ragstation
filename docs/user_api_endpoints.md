@@ -715,7 +715,7 @@ AI assistants that speak the [Model Context Protocol](https://modelcontextprotoc
 
 | Tool | Input | Returns |
 | --- | --- | --- |
-| `ragstation_search` | `question` and `k` as in `retrieve` (`k` 1-50, optional: the collection's own *passages to return* when left out) | `collectionId`, `collectionDisplayName`, `k` and `passages`, best first |
+| `ragstation_search` | `question` and `k` as in `retrieve` (`k` 1-50, optional: the collection's own `retrievalK` — its **Results per search (K)** — when left out) | `collectionId`, `collectionDisplayName`, `k` and `passages`, best first |
 | `ragstation_list_collections` | none | `collections`: the key's collection with `id`, `displayName`, `description`, `status`, `searchable` (it has an index) and `documentsChanged` (documents added since the last index, not searchable yet) |
 
 `ragstation_search` runs the search of [`retrieve`](#post-v1ragcollectionscollectionidretrieve) with the collection's own settings (threshold, reranker, hybrid search, neighbouring passages). Each passage has:
