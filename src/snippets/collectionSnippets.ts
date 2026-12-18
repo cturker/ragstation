@@ -81,9 +81,13 @@ export function psString(value: string): string {
   return `'${value.replace(/['\u2018\u2019\u201A\u201B]/g, (quote) => quote + quote)}'`;
 }
 
-/** A comment line's text: no line breaks, so a name cannot end the comment. */
+/**
+ * A comment line's text: no line break, so a name cannot end the comment, and no other control character, so a name
+ * cannot move a terminal's cursor when the line is pasted. Text that went through JSON.stringify first has none of
+ * them left to replace.
+ */
 function commentText(value: string): string {
-  return value.replace(/[\r\n\u2028\u2029]+/g, " ");
+  return value.replace(/[\p{Cc}\p{Zl}\p{Zp}]+/gu, " ");
 }
 
 function endpoint(input: CollectionSnippetInput, mode: SnippetMode = input.mode): string {

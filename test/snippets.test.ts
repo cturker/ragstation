@@ -123,6 +123,22 @@ describe("generated code samples", () => {
     ]);
   });
 
+  it("lets no control character of a collection name reach any sample", () => {
+    // A collection name has no character rule (src/http/collectionSchemas.ts), so it can carry a NUL, an escape or a
+    // backspace. A sample is pasted into a terminal or an editor, so only a line break may reach it raw: the rest of
+    // the C0 range and the two Unicode line separators are escaped, in a comment and in a string alike.
+    const control = ["Docs", String.fromCharCode(0, 8, 27, 9, 13, 0x2028, 0x2029), "下一页"].join("");
+    for (const mode of ["query", "retrieve"] as const) {
+      for (const sample of buildCollectionSnippets({ ...input, displayName: control, mode })) {
+        const raw = [...sample.code].filter((character) => {
+          const code = character.codePointAt(0)!;
+          return code !== 10 && (code < 32 || code === 0x2028 || code === 0x2029);
+        });
+        assert.deepEqual(raw.map((c) => `U+${c.codePointAt(0)!.toString(16).toUpperCase()}`), [], `${sample.id} in ${mode}`);
+      }
+    }
+  });
+
   it("names the MCP server after the collection, in plain ASCII", () => {
     assert.equal(mcpServerName("Vergi Kararları İzmir"), "vergi-kararlari-izmir");
     assert.equal(mcpServerName("Şirket Çalışma Kuralları (2025)"), "sirket-calisma-kurallari-2025");
